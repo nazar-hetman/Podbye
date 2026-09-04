@@ -35,6 +35,16 @@ def _runtime_tr_keys() -> set[str]:
     for section, items in Sidebar.NAV_ITEMS.items():
         keys.add(section)
         keys.update(name for name, _icon, _shortcut in items)
+
+    # startup_control.describe_unsupported() returns the sentence and the
+    # inspector wraps it in tr(). The AST scan sees tr(<call>) and learns
+    # nothing, so without this these ship in English on every locale and the
+    # coverage report still reads 100% - the exact failure this function was
+    # written for.
+    from app.services import startup_control
+    for source in ("run_hklm", "run_hklm_wow", "startup_folder_common",
+                   "scheduled_task", "service"):
+        keys.add(startup_control.describe_unsupported(source))
     return keys
 
 

@@ -674,6 +674,9 @@ class StartupListRow(QFrame):
 class StartupInspectorPanel(QFrame):
     # Emitted when the user asks for the place the change is actually made.
     task_manager_requested = Signal()
+    # (entry, should_be_enabled). The panel asks; the screen performs the
+    # write and re-reads Windows, so the button never decides the state.
+    toggle_requested = Signal(object, bool)
 
     def __init__(self, parent=None, compact: bool = False, ask_ai_cb=None):
         super().__init__(parent)
@@ -917,24 +920,45 @@ class StartupInspectorPanel(QFrame):
         # Disable button that changed nothing outside Podbye's memory; this
         # is where the change is really made, offered next to the entry the
         # user has just read about.
+        # Podbye's own switch, for the two sources it can change without
+        # asking for administrator rights. Everything else still goes to
+        # Task Manager, and says why.
+        self._toggle_btn = QPushButton("")
+        self._toggle_btn.setObjectName("Subtle")
+        self._toggle_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
+        self._toggle_btn.setCursor(Qt.PointingHandCursor)
+        self._toggle_btn.setVisible(False)
+        self._toggle_btn.clicked.connect(self._on_toggle_clicked)
+
         self._tm_btn = QPushButton(tr("Change in Task Manager ↗"))
         self._tm_btn.setObjectName("Subtle")
         self._tm_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
         self._tm_btn.setCursor(Qt.PointingHandCursor)
         self._tm_btn.clicked.connect(self.task_manager_requested.emit)
+        # Its own line, like the Task Manager hand-off below it. The comment
+        # on file_actions above says why: three actions do not fit side by side
+        # in this panel at the application's minimum width, and the translated
+        # labels are wider still. Putting the switch beside the hand-off gave
+        # the panel a 360px minimum inside a 279px viewport, in every language
+        # except English.
+        toggle_action = QHBoxLayout()
+        toggle_action.addWidget(self._toggle_btn)
+        toggle_action.addStretch()
+
         task_manager_action = QHBoxLayout()
         task_manager_action.addWidget(self._tm_btn)
         task_manager_action.addStretch()
         action_layout.addLayout(file_actions)
+        action_layout.addLayout(toggle_action)
         action_layout.addLayout(task_manager_action)
 
-        note = QLabel(tr("Podbye does not change startup entries. It explains "
-                         "what each one does so you can decide, and Windows "
-                         "makes the change."))
-        note.setObjectName("Muted")
-        note.setWordWrap(True)
-        note.setStyleSheet("font-size: 9px;")
-        action_layout.addWidget(note)
+        # Set per entry: what Podbye may do here depends on where the entry
+        # lives, and one fixed sentence cannot be true for all of them.
+        self._change_note = QLabel("")
+        self._change_note.setObjectName("Muted")
+        self._change_note.setWordWrap(True)
+        self._change_note.setStyleSheet("font-size: 9px;")
+        action_layout.addWidget(self._change_note)
 
         self._action_frame.setVisible(False)
         layout.addWidget(self._action_frame)
@@ -952,6 +976,31 @@ class StartupInspectorPanel(QFrame):
         if not entry:
             return ""
         return entry.path or entry.command or ""
+
+    def _on_toggle_clicked(self):
+        """Ask for the opposite of what Windows currently says."""
+        entry = self._current_entry
+        if entry is None:
+            return
+        self.toggle_requested.emit(entry, not entry.enabled)
+
+    def _sync_change_controls(self, entry):
+        """Show the switch only where Podbye can really operate it."""
+        from app.services import startup_control as sc
+
+        supported = sc.is_supported(entry.source)
+        self._toggle_btn.setVisible(supported)
+        if supported:
+            self._toggle_btn.setText(
+                tr("Enable at startup") if not entry.enabled
+                else tr("Disable at startup"))
+            self._change_note.setText(tr(
+                "Podbye switches this the way Windows does - the entry is kept, "
+                "so turning it back on restores it exactly."))
+        else:
+            self._change_note.setText(
+                tr(sc.describe_unsupported(entry.source)) + " "
+                + tr("Podbye explains it here and Windows makes the change."))
 
     def _on_open_location(self):
         """Reveal the launch target in Explorer, selecting the file itself."""
@@ -1148,6 +1197,7 @@ class StartupInspectorPanel(QFrame):
         # Actions operate on the launch path, so they only make sense once
         # there is one to act on.
         self._action_frame.setVisible(bool(entry.path or entry.command))
+        self._sync_change_controls(entry)
         self._name_lbl.setText(entry.name)
         self._publisher_lbl.setText(entry.publisher_display)
         self._state_lbl.setText(tr(entry.status_label).upper())
@@ -1554,6 +1604,8 @@ class StartupsScreen(QWidget):
         body_layout.addWidget(left_panel, stretch=7)
 
         self._right_sidebar = StartupRightSidebar(ask_ai_cb=self._on_ask_ai_startup)
+        self._right_sidebar.detail_widget.toggle_requested.connect(
+            self._on_toggle_startup)
         self._right_sidebar.detail_widget.task_manager_requested.connect(
             self._open_task_manager)
         self._detail_widget = self._right_sidebar.detail_widget
@@ -1838,6 +1890,48 @@ class StartupsScreen(QWidget):
             _log.exception("startup inspector failed to show entry %r",
                            getattr(entry, "key", None))
             self._clear_detail_sidebar()
+
+    def _on_toggle_startup(self, entry, enable: bool):
+        """Switch one entry, then believe Windows rather than the click.
+
+        The state shown afterwards is re-read from the registry, so a write
+        that half-worked, or a change someone made in Task Manager in the
+        meantime, cannot leave the row claiming something untrue.
+        """
+        from app.services import startup_control as sc
+
+        code, detail = sc.set_enabled(entry, enable)
+        if code == sc.OK:
+            confirmed = sc.read_state(entry)
+            if confirmed is not None:
+                entry.enabled = confirmed
+            self._refresh_one_entry(entry)
+            return
+
+        if code == sc.UNSUPPORTED:
+            message = tr("Podbye cannot change this kind of startup entry.")
+        elif code == sc.DENIED:
+            message = tr("Windows refused the change. Nothing was altered.")
+        else:
+            message = tr("The change did not take effect. Nothing was altered.")
+        # Re-read regardless: if the write partly landed, the row must show
+        # what is actually there rather than what was asked for.
+        confirmed = sc.read_state(entry)
+        if confirmed is not None:
+            entry.enabled = confirmed
+        self._refresh_one_entry(entry)
+        panel = getattr(self._right_sidebar, "detail_widget", None)
+        if panel is not None:
+            panel._change_note.setText(message)
+
+    def _refresh_one_entry(self, entry):
+        """Redraw the row and the inspector for one entry, in place."""
+        row = self._row_widgets.get(entry.key)
+        if row is not None:
+            row.update_entry(entry)
+        if (self._right_sidebar is not None
+                and self._selected_key == entry.key):
+            self._right_sidebar.set_entry(entry)
 
     def _clear_detail_sidebar(self):
         if self._right_sidebar is None:
