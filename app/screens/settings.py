@@ -113,6 +113,17 @@ def _panel_title(title: str, subtitle: str = "") -> QHBoxLayout:
 # place in every row of a panel rather than wherever the text happened to end.
 _VALUE_COL_WIDTH = 280      # matches the endpoint input; a minimum, not a cap
 _ACTION_COL_WIDTH = 100
+
+# The whole action column, wide enough for the longest translated button label,
+# so that whatever follows it starts in the same place in every language.
+_ACTION_COL_FULL_WIDTH = 180
+# The model facts caption, to the right of the model row. The minimum keeps it
+# readable, and is the last thing sized in the widest row on the page: at 210
+# the AI section asked for 1094px inside a 1092px viewport at the 1100px
+# minimum window width. The maximum stops a long capability list from running
+# the full width of a maximised window.
+_FACTS_COL_MIN_WIDTH = 200
+_FACTS_COL_MAX_WIDTH = 430
 # Scan's value blocks are prose rather than fields, so they get their own,
 # wider column — one width for both, so the page has a single value edge.
 _SCAN_VALUE_WIDTH = 360
@@ -600,6 +611,11 @@ class SettingsScreen(QWidget):
         if caps:
             parts.append(", ".join(str(c) for c in caps))
         self._model_facts_lbl.setText(" · ".join(parts))
+        # Reserved once the text exists. Doing it at construction reserved the
+        # height of an empty string, and a wrapped capability list then ran
+        # past the bottom of its own row in the longer languages.
+        self._model_facts_lbl.setMinimumHeight(
+            self._model_facts_lbl.heightForWidth(_FACTS_COL_MIN_WIDTH))
         self._model_facts_lbl.setVisible(bool(parts))
 
     def _confirm_remove_model(self):
@@ -1123,7 +1139,7 @@ class SettingsScreen(QWidget):
         # ids live in the row's description instead, which keeps arbitrary ids
         # first-class rather than hidden behind an "other" entry.
         self._pull_input = QLineEdit()
-        self._pull_input.setFixedWidth(252)
+        self._pull_input.setFixedWidth(_VALUE_COL_WIDTH)
         self._pull_input.setPlaceholderText(tr("model id, e.g. gemma3:4b"))
         self._pull_input.setStyleSheet(self._endpoint_input.styleSheet())
         self._pull_input.returnPressed.connect(self._start_pull)
@@ -1192,7 +1208,7 @@ class SettingsScreen(QWidget):
         self._register_styled_panel(model_panel)
 
         self._model_combo = TacticalComboBox()
-        self._model_combo.setFixedWidth(252)
+        self._model_combo.setFixedWidth(_VALUE_COL_WIDTH)
         self._apply_combo_style(self._model_combo)
         self._model_combo.currentTextChanged.connect(lambda _: self._save_model())
         self._model_combo.currentIndexChanged.connect(lambda _: self._update_model_meta())
@@ -1214,13 +1230,20 @@ class SettingsScreen(QWidget):
         self._btn_remove_model.setMinimumHeight(_ACTION_HEIGHT)
         self._btn_remove_model.setVisible(False)
         self._btn_remove_model.clicked.connect(self._confirm_remove_model)
-        model_row.addWidget(self._btn_remove_model)
-        model_row.addStretch()
-        model_v.addLayout(model_row)
+        # A fixed holder, not the bare button: "Remove" is 100px in English
+        # and 122px in German, and anything placed after it would start
+        # somewhere different in each language.
+        remove_holder = QWidget()
+        remove_holder.setFixedWidth(_ACTION_COL_FULL_WIDTH)
+        remove_lay = QHBoxLayout(remove_holder)
+        remove_lay.setContentsMargins(0, 0, 0, 0)
+        remove_lay.setSpacing(0)
+        remove_lay.addWidget(self._btn_remove_model)
+        remove_lay.addStretch()
+        model_row.addWidget(remove_holder)
         self._model_meta_lbl = QLabel("")
         self._model_meta_lbl.setObjectName("Muted")
         self._model_meta_lbl.setStyleSheet(self._helper_style())
-        model_v.addWidget(self._model_meta_lbl)
         # Only what /api/show returns for this model. Empty when the server
         # has not been asked or does not say - there is nothing to fall back
         # to, and a made-up parameter count would be worse than a blank line.
@@ -1228,7 +1251,16 @@ class SettingsScreen(QWidget):
         self._model_facts_lbl.setObjectName("Muted")
         self._model_facts_lbl.setStyleSheet(self._helper_style())
         self._model_facts_lbl.setWordWrap(True)
-        model_v.addWidget(self._model_facts_lbl)
+        self._model_facts_lbl.setMinimumWidth(_FACTS_COL_MIN_WIDTH)
+        self._model_facts_lbl.setMaximumWidth(_FACTS_COL_MAX_WIDTH)
+        # Beside the control rather than under it. This row was a 280px
+        # dropdown and a button in a window most often 1900px wide, with the
+        # facts stacked underneath in a narrow ribbon and the whole right of
+        # the row empty.
+        model_row.addWidget(self._model_facts_lbl, 1, Qt.AlignLeft | Qt.AlignVCenter)
+        model_row.addStretch()
+        model_v.addLayout(model_row)
+        model_v.addWidget(self._model_meta_lbl)
         # Freshness guidance — explanation quality is bounded by the model's
         # knowledge cutoff. A model trained before an app existed can't identify
         # it and falls back to restating the folder name.
@@ -1237,12 +1269,14 @@ class SettingsScreen(QWidget):
         model_hint1.setStyleSheet(self._helper_style())
         model_hint1.setWordWrap(True)
         model_hint1.setMaximumWidth(_HELPER_MAX_WIDTH)
+        model_hint1.setMinimumHeight(model_hint1.heightForWidth(_HELPER_MAX_WIDTH))
         model_v.addWidget(model_hint1)
         model_hint2 = QLabel(tr("A model trained before an app existed may not identify it correctly."))
         model_hint2.setObjectName("Dim")
         model_hint2.setStyleSheet(self._helper_style())
         model_hint2.setWordWrap(True)
         model_hint2.setMaximumWidth(_HELPER_MAX_WIDTH)
+        model_hint2.setMinimumHeight(model_hint2.heightForWidth(_HELPER_MAX_WIDTH))
         model_v.addWidget(model_hint2)
         mod_lay.addLayout(_setting_row(tr("Active model"), tr("Choose the local model used for explanations."), model_w))
         self._show_no_models()
