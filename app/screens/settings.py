@@ -41,6 +41,38 @@ _LABEL_COL_WIDTH = 320
 # state, wrapped to whatever width the control above it happened to have.
 _HELPER_MAX_WIDTH = 460
 
+_ROW_SPACING = 14
+
+# Where a description goes when the window is wide enough to put it beside the
+# controls instead of under the label. Same measure as the label column, so the
+# page reads as two prose columns rather than two arbitrary ones.
+_DESC_COL_WIDTH = _LABEL_COL_WIDTH
+
+# The control column the description column starts after. Wide enough for the
+# widest row on any page — the model row, at 676px in every shipped language —
+# so that every description begins at the same x instead of trailing whatever
+# its own row happens to contain.
+#
+# It is a floor for the controls, never a cap: a row that needs more than this
+# gets more, and moves its own description right rather than being squeezed to
+# fit one. Nothing does today, in any state or language, including the one row
+# whose control is sized by a message chosen at runtime — the connection
+# status. That is an invariant rather than an accident, so it is asserted in
+# test_settings_description_column rather than enforced here by capping a
+# sentence that a reader in trouble needs all of.
+_CONTROL_COL_WIDTH = 676
+
+# Below this width the description goes back under its label: both prose
+# columns and the control column, plus what the page costs around them.
+# Measured, not estimated - 74px of page and panel margins, 8px of vertical
+# scrollbar, and 6px of slack so that a small style change does not put the
+# widest row one pixel past the edge. At 80 it was two pixels short and the AI
+# section overflowed at exactly the breakpoint width in all six languages;
+# test_settings_fits_its_viewport is what says so.
+_ROW_CHROME = 88
+_DESC_SIDE_MIN_WIDTH = (_LABEL_COL_WIDTH + _ROW_SPACING + _CONTROL_COL_WIDTH
+                        + _ROW_SPACING + _DESC_COL_WIDTH + _ROW_CHROME)
+
 
 def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
     """A setting row: label col + widget col, with optional description."""
@@ -50,7 +82,7 @@ def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
     outer.setContentsMargins(0, 0, 0, 0)
 
     row = QHBoxLayout()
-    row.setSpacing(14)
+    row.setSpacing(_ROW_SPACING)
 
     # Label column
     label_col = QVBoxLayout()
@@ -85,7 +117,26 @@ def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
         widget.setStyleSheet(
             f"font-family: 'JetBrains Mono'; font-size: 11px; color: {p.get('text_dim', '#8a9b8f')};"
         )
-    row.addWidget(widget, 0, Qt.AlignLeft | Qt.AlignTop)
+    if desc:
+        # The control goes in a holder so the description column can be given a
+        # floor to start after without that floor touching the control itself.
+        # The holder is only built for rows that have a description, so rows
+        # without one keep exactly the layout they had.
+        holder = QWidget()
+        holder_lay = QHBoxLayout(holder)
+        holder_lay.setContentsMargins(0, 0, 0, 0)
+        holder_lay.setSpacing(0)
+        holder_lay.addWidget(widget, 0, Qt.AlignLeft | Qt.AlignTop)
+        holder_lay.addStretch()
+        row.addWidget(holder, 0, Qt.AlignLeft | Qt.AlignTop)
+        # Both homes, so _apply_description_layout can move it between them
+        # without having to rebuild or duplicate the label.
+        d.setProperty("pbDescription", True)
+        d.pb_row = row
+        d.pb_label_col = label_col
+        d.pb_holder = holder
+    else:
+        row.addWidget(widget, 0, Qt.AlignLeft | Qt.AlignTop)
     row.addStretch()
 
     outer.addLayout(row)
@@ -253,6 +304,13 @@ def _add_localized_enum_items(combo: TacticalComboBox, values: list[str]) -> Non
 class SettingsScreen(QWidget):
 
     settings_saved = Signal()
+
+    # Class attributes, so a resizeEvent arriving while __init__ is
+    # still running finds them rather than an AttributeError. Each is
+    # rebound per instance, never mutated in place.
+    _rows_built = False
+    _desc_labels = None
+    _desc_beside = None
 
     def __init__(self, theme_callback=None, settings_store=None,
                  is_busy_callback=None, parent=None):
@@ -824,6 +882,9 @@ class SettingsScreen(QWidget):
         # Default to General
         self._switch_section("general")
 
+        self._rows_built = True
+        self._apply_description_layout()
+
     def open_section(self, sec_id: str):
         """Show one settings section by id, for callers outside this screen.
 
@@ -835,6 +896,54 @@ class SettingsScreen(QWidget):
         """
         if sec_id in dict(_SECTIONS):
             self._switch_section(sec_id)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_description_layout()
+
+    def _description_labels(self) -> list:
+        """Every row description on the screen, found once and kept.
+
+        _setting_row is a module function and cannot reach the screen, so it
+        marks what it builds and the screen collects the marks afterwards.
+        """
+        if self._desc_labels is None:
+            self._desc_labels = [d for d in self.findChildren(QLabel)
+                                 if d.property("pbDescription")]
+        return self._desc_labels
+
+    def _apply_description_layout(self):
+        """Put descriptions beside the controls, or back under their labels.
+
+        One decision for the whole screen rather than one per row: the point of
+        the right-hand column is that every description starts at the same x,
+        and a row that decided for itself would start wherever its own control
+        ended.
+        """
+        if not getattr(self, "_rows_built", False):
+            return
+        beside = self.width() >= _DESC_SIDE_MIN_WIDTH
+        if beside == self._desc_beside:
+            return
+        self._desc_beside = beside
+        width = _DESC_COL_WIDTH if beside else _LABEL_COL_WIDTH
+        for d in self._description_labels():
+            if beside:
+                d.pb_label_col.removeWidget(d)
+                d.pb_holder.setMinimumWidth(_CONTROL_COL_WIDTH)
+                # Before the row's trailing stretch, not after it.
+                d.pb_row.insertWidget(d.pb_row.count() - 1, d, 0,
+                                      Qt.AlignLeft | Qt.AlignTop)
+            else:
+                d.pb_row.removeWidget(d)
+                d.pb_holder.setMinimumWidth(0)
+                d.pb_label_col.addWidget(d)
+            d.setFixedWidth(width)
+            # Re-reserved on every move: a QLabel in a box layout is offered
+            # its one-line size hint, and the height it needs is not a property
+            # of the text alone.
+            d.setMinimumHeight(d.heightForWidth(width))
+            d.setVisible(True)
 
     def _switch_section(self, sec_id: str):
         """Switch active section in nav rail and stacked widget."""
@@ -1051,11 +1160,22 @@ class SettingsScreen(QWidget):
         conn_top.setContentsMargins(0, 0, 0, 0)
         conn_top.setSpacing(8)
         self._conn_status_lbl = QLabel("")
-        # Minimum, never fixed. The status line runs to "offline · no Ollama,
-        # LM Studio or llama.cpp server found" — 672px of text. A fixed column
-        # would align the button by truncating the sentence that explains why
-        # the button is there. Short states still reserve the column, so the
-        # action lands on the same axis in every case that fits.
+        # Minimum, never fixed. The status line runs to whatever the state has
+        # to say. A fixed column would align the button by truncating the
+        # sentence that explains why the button is there. Short states still
+        # reserve the column, so the action lands on the same axis in every
+        # case that fits.
+        #
+        # This is the one control on the page whose width comes from a message
+        # chosen at runtime, and every other row's description now starts after
+        # the widest control, so it is worth saying what keeps it in bounds:
+        # nothing here, by construction - the widest message any state produces
+        # in any shipped language is "połączono · lm studio · brak
+        # zainstalowanych modeli" at 357px, and 357 plus the button is well
+        # inside the control column. Capping the label would trade that for a
+        # wrapped or cut sentence in the states that need reading most, so the
+        # invariant is asserted in test_settings_description_column instead,
+        # over every state in every language.
         self._conn_status_lbl.setMinimumWidth(_VALUE_COL_WIDTH)
         self._conn_status_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
         conn_top.addWidget(self._conn_status_lbl)

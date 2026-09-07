@@ -54,10 +54,12 @@ def _overflows(screen, qapp):
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
-@pytest.mark.parametrize("width", [1100, 1900])
+@pytest.mark.parametrize("width", [1100, se._DESC_SIDE_MIN_WIDTH, 1900])
 def test_no_section_is_wider_than_its_viewport(dressed, language, width):
     """1100 is the application's minimum window width, so it is the case that
-    has to fit; 1900 is the common maximised one."""
+    has to fit, and 1900 is the common maximised one. The third is the width
+    at which descriptions move beside the controls: the tightest the wide
+    layout is ever asked to be, and the one an estimated margin got wrong."""
     set_language(language)
     screen = se.SettingsScreen()
     screen.resize(width, 900)
