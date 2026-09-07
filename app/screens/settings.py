@@ -174,6 +174,16 @@ class _StorageResult(QObject):
     result = Signal(dict)
 
 
+class _ModelFactsResult(QObject):
+    """Carries /api/show output from the worker thread. (model name, facts)."""
+    result = Signal(str, dict)
+
+
+class _DeleteResult(QObject):
+    """Carries a removal outcome. (DELETE_* code, detail, model name)."""
+    result = Signal(str, str, str)
+
+
 class _PullResult(QObject):
     """Carries model-download progress from the worker thread to the UI.
 
@@ -246,6 +256,10 @@ class SettingsScreen(QWidget):
         self._styled_radios: list[QRadioButton] = []
         self._conn_result = _ConnectionResult(self)
         self._pull_result = _PullResult(self)
+        self._facts_result = _ModelFactsResult(self)
+        self._facts_result.result.connect(self._on_model_facts)
+        self._delete_result = _DeleteResult(self)
+        self._delete_result.result.connect(self._on_model_deleted)
         self._pull_result.progress.connect(self._on_pull_progress)
         self._pull_result.done.connect(self._on_pull_done)
         self._pull_cancel = False
@@ -539,6 +553,126 @@ class SettingsScreen(QWidget):
         # coerced to 0, which means "the server told us it has no size".
         size_bytes = self._model_combo.itemData(idx, Qt.UserRole)
         self._model_meta_lbl.setText(self._model_level_label(size_bytes))
+        # Removal only makes sense for something the server actually holds.
+        # itemData is None for a model restored from settings but never
+        # confirmed against a server, and that must not offer a Remove button.
+        installed = size_bytes is not None
+        if hasattr(self, "_btn_remove_model"):
+            self._btn_remove_model.setVisible(installed)
+        self._refresh_model_facts()
+
+    def _refresh_model_facts(self):
+        """Ask the server what it knows about the selected model.
+
+        Off the UI thread: /api/show is a request, and a stopped server makes
+        it wait for the timeout. Nothing is displayed unless the server said
+        it - no defaults, no guesses from the name.
+        """
+        name = self._model_combo.currentText().strip()
+        self._model_facts_lbl.setText("")
+        self._model_facts_lbl.setVisible(False)
+        if not name or self._model_combo.currentIndex() < 0:
+            return
+        endpoint = self._endpoint_input.text().strip()
+
+        def _worker():
+            from app.services.ollama_client import model_details
+            facts = model_details(endpoint, name)
+            try:
+                self._facts_result.result.emit(name, facts)
+            except RuntimeError:
+                pass        # the screen went away while the request was open
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_model_facts(self, name: str, facts: dict):
+        """Render only the fields Ollama returned."""
+        if name != self._model_combo.currentText().strip():
+            return          # the selection moved while the request was open
+        parts = []
+        if facts.get("parameter_size"):
+            parts.append(tr("{n} parameters", n=facts["parameter_size"]))
+        if facts.get("quantization"):
+            parts.append(str(facts["quantization"]))
+        if facts.get("family"):
+            parts.append(str(facts["family"]))
+        caps = facts.get("capabilities") or []
+        if caps:
+            parts.append(", ".join(str(c) for c in caps))
+        self._model_facts_lbl.setText(" · ".join(parts))
+        self._model_facts_lbl.setVisible(bool(parts))
+
+    def _confirm_remove_model(self):
+        """Ask first, naming the model and what it takes up."""
+        from PySide6.QtWidgets import QMessageBox
+        from app.services.ollama_client import format_model_size
+
+        idx = self._model_combo.currentIndex()
+        name = self._model_combo.currentText().strip()
+        if idx < 0 or not name:
+            return
+        size_bytes = self._model_combo.itemData(idx, Qt.UserRole)
+        size = format_model_size(size_bytes or 0)
+        detail = (tr("This frees {size} on this machine.", size=size) if size
+                  else tr("Its size is not reported by the server."))
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(tr("Remove model"))
+        box.setText(tr("Remove {model}?", model=name))
+        box.setInformativeText(
+            detail + " "
+            + tr("The model is deleted from Ollama. You can download it "
+                 "again later."))
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+        box.setDefaultButton(QMessageBox.Cancel)
+        if box.exec() != QMessageBox.Yes:
+            return
+        self._remove_model(name)
+
+    def _remove_model(self, name: str):
+        """Delete off the UI thread, then re-read the library."""
+        endpoint = self._endpoint_input.text().strip()
+        self._btn_remove_model.setEnabled(False)
+        self._conn_status_lbl.setText(tr("removing {model}…", model=name))
+
+        def _worker():
+            from app.services.ollama_client import delete_model
+            code, detail = delete_model(endpoint, name)
+            try:
+                self._delete_result.result.emit(code, detail, name)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_model_deleted(self, code: str, detail: str, name: str):
+        from app.services import ollama_client as oc
+
+        self._btn_remove_model.setEnabled(True)
+        if code == oc.DELETE_OK:
+            # The active model may be the one just removed. Clear the stored
+            # choice rather than leave ai_model naming something that is gone -
+            # the connection refresh below adopts whatever is really there,
+            # and an empty value lets it, where a stale name would look valid.
+            if self._store and self._store.get("ai_model", "") == name:
+                self._save_value("ai_model", "")
+            self._pull_status_lbl.setText(tr("{model} removed.", model=name))
+            self._pull_status_lbl.setVisible(True)
+            self._test_connection()
+            return
+
+        message = {
+            oc.DELETE_NOT_INSTALLED: tr("{model} is not in the library.", model=name),
+            oc.DELETE_NOT_FOUND: tr("{model} is not in the library.", model=name),
+            oc.DELETE_REFUSED: tr("Podbye only manages models on a local or LAN server."),
+            oc.DELETE_OFFLINE: tr("No answer from the server. Nothing was removed."),
+        }.get(code, tr("Could not remove {model}: {reason}",
+                       model=name, reason=detail or tr("unknown error")))
+        self._pull_status_lbl.setText(message)
+        self._pull_status_lbl.setVisible(True)
+        # Whatever happened, show the library as it really is now.
+        self._test_connection()
 
     def _save_value(self, key: str, value):
         if self._store:
@@ -1066,11 +1200,35 @@ class SettingsScreen(QWidget):
         model_v = QVBoxLayout(model_w)
         model_v.setContentsMargins(0, 0, 0, 0)
         model_v.setSpacing(4)
-        model_v.addWidget(self._model_combo)
+        model_row = QHBoxLayout()
+        model_row.setContentsMargins(0, 0, 0, 0)
+        model_row.setSpacing(8)
+        model_row.addWidget(self._model_combo)
+        # Podbye can add several gigabytes of model from the row above this
+        # one. Being unable to take it off again is a strange gap in a tool
+        # whose whole subject is disk space.
+        self._btn_remove_model = QPushButton(tr("Remove"))
+        self._btn_remove_model.setObjectName("Ghost")
+        self._btn_remove_model.setCursor(Qt.PointingHandCursor)
+        self._btn_remove_model.setMinimumWidth(_ACTION_COL_WIDTH)
+        self._btn_remove_model.setMinimumHeight(_ACTION_HEIGHT)
+        self._btn_remove_model.setVisible(False)
+        self._btn_remove_model.clicked.connect(self._confirm_remove_model)
+        model_row.addWidget(self._btn_remove_model)
+        model_row.addStretch()
+        model_v.addLayout(model_row)
         self._model_meta_lbl = QLabel("")
         self._model_meta_lbl.setObjectName("Muted")
         self._model_meta_lbl.setStyleSheet(self._helper_style())
         model_v.addWidget(self._model_meta_lbl)
+        # Only what /api/show returns for this model. Empty when the server
+        # has not been asked or does not say - there is nothing to fall back
+        # to, and a made-up parameter count would be worse than a blank line.
+        self._model_facts_lbl = QLabel("")
+        self._model_facts_lbl.setObjectName("Muted")
+        self._model_facts_lbl.setStyleSheet(self._helper_style())
+        self._model_facts_lbl.setWordWrap(True)
+        model_v.addWidget(self._model_facts_lbl)
         # Freshness guidance — explanation quality is bounded by the model's
         # knowledge cutoff. A model trained before an app existed can't identify
         # it and falls back to restating the folder name.

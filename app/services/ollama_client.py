@@ -649,3 +649,87 @@ def model_details(endpoint: str, model: str, timeout: int = 4) -> dict:
                          if isinstance(c, str)],
     }
     return {k: v for k, v in out.items() if v}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# MODEL REMOVAL (Ollama /api/delete)
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# The API, not the filesystem. Ollama keeps models as content-addressed blobs
+# shared between tags: two models that share a layer share the file, and
+# deleting a directory by hand removes layers another model still needs. The
+# server owns that bookkeeping, so removal goes through it.
+
+DELETE_OK            = "ok"
+DELETE_NOT_INSTALLED = "not_installed"   # not in the server's own list
+DELETE_NOT_FOUND     = "not_found"       # the server looked, and had nothing
+DELETE_REFUSED       = "refused"         # endpoint is not loopback/LAN
+DELETE_OFFLINE       = "offline"         # nothing answered
+DELETE_FAILED        = "failed"          # answered, and said no
+
+
+def installed_model(endpoint: str, model: str, timeout: int = 4) -> dict:
+    """The server's own record for *model*, or {} when it does not have it.
+
+    Asked before removing anything. Deleting by a name the user typed would
+    let a typo reach the server as a real request; this makes the list Ollama
+    reports the only thing Podbye will act on, and it carries the size the
+    confirmation needs.
+    """
+    wanted = (model or "").strip().lower()
+    if not wanted:
+        return {}
+    for entry in list_models(endpoint, timeout=timeout):
+        if str(entry.get("name", "")).strip().lower() == wanted:
+            return entry
+    return {}
+
+
+def delete_model(endpoint: str, model: str, timeout: int = 30) -> Tuple[str, str]:
+    """Remove *model* from the Ollama at *endpoint*. Blocking; call off the UI thread.
+
+    Returns (DELETE_* code, detail). Refuses anything the server does not
+    report as installed, so this can only ever remove something the user was
+    just looking at in their own library.
+    """
+    if not is_local_endpoint(endpoint):
+        return DELETE_REFUSED, ""
+    if not is_valid_model_id(model):
+        return DELETE_NOT_INSTALLED, model
+
+    record = installed_model(endpoint, model, timeout=timeout)
+    if not record:
+        return DELETE_NOT_INSTALLED, model
+
+    # The library's own spelling, not the caller's. Matching is case
+    # insensitive so "GEMMA3:4B" finds the model, but the request has to carry
+    # the name Ollama knows it by or the server looks for something else and
+    # reports success over a model that is still there.
+    canonical = str(record.get("name") or model).strip()
+
+    base = endpoint.rstrip("/")
+    body = json.dumps({"model": canonical}).encode("utf-8")
+    req = Request(f"{base}/api/delete", data=body, method="DELETE",
+                  headers={"Content-Type": "application/json"})
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            resp.read()
+    except HTTPError as exc:
+        if exc.code == 404:
+            return DELETE_NOT_FOUND, model
+        detail = f"HTTP {exc.code}"
+        try:
+            payload = json.loads(exc.read().decode("utf-8"))
+            detail = str(payload.get("error") or detail).strip() or detail
+        except Exception:
+            pass
+        return DELETE_FAILED, detail
+    except (URLError, socket.timeout, ConnectionError, OSError) as exc:
+        return DELETE_OFFLINE, str(getattr(exc, "reason", "") or exc)
+
+    # Confirmed against the library rather than trusting the status code: a
+    # model still listed afterwards has not been removed, whatever was
+    # returned, and the UI must not tell the user space was reclaimed.
+    if installed_model(endpoint, canonical, timeout=timeout):
+        return DELETE_FAILED, "the model is still installed"
+    return DELETE_OK, canonical
