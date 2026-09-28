@@ -1049,7 +1049,7 @@ def _finding_recommendation(entity: dict) -> tuple[str, str, str, str]:
     if is_app:
         return (
             tr("SYSTEM-LEVEL"),
-            tr("Recommendation: use Deep Uninstall for applications; recycle only leftover files you recognize."),
+            tr("Recommendation: remove applications with their own uninstaller (Run uninstaller); recycle only leftover files you recognize."),
             translate_reason(entity) or tr("Application metadata or installer/package signals were detected."),
             accent_review,
         )
@@ -2713,7 +2713,9 @@ class _PreallocDetailPanel(QWidget):
         # alternative route for one kind of entity, not the headline action,
         # and at full width directly under Move to Recycle Bin it read as a
         # second primary button competing with the first.
-        self._btn_uninstall = QPushButton(tr("Deep Uninstall"))
+        # "Deep" promised a leftover sweep this never did: it launches the
+        # program's own uninstaller, and the label now says exactly that.
+        self._btn_uninstall = QPushButton(tr("Run uninstaller"))
         self._btn_uninstall.setObjectName("Subtle")
         self._btn_uninstall.setCursor(Qt.PointingHandCursor)
         self._btn_uninstall.clicked.connect(self._on_uninstall)
@@ -5748,12 +5750,37 @@ class CategoryDetailView(QFrame):
                 tr("The Recycle Bin is being emptied. Wait for that to finish, "
                    "then try again."))
             return False
+        # Results reopened from History carry the verdicts they were saved
+        # with. From an older classifier they are not trusted to delete from;
+        # from more than a day ago the folders may have changed. The cleanup
+        # dialog and the worker hold their own guards - this one is about the
+        # age and provenance of the plan itself.
+        from app.state.result_freshness import OUTDATED, STALE, cleanup_gate
+        gate = cleanup_gate(self._scan_state)
+        if gate == OUTDATED:
+            QMessageBox.information(
+                self, tr("Scan again before cleaning up"),
+                tr("These results were made by an earlier version of Podbye, "
+                   "which judged some folders safe on weaker evidence. Scan "
+                   "this location again to clean up from up-to-date results."))
+            return False
+        if gate == STALE:
+            answer = QMessageBox.question(
+                self, tr("These results are more than a day old"),
+                tr("Files may have changed since this scan, and folders are "
+                   "moved whole. Scanning again is safer. Clean up from these "
+                   "results anyway?"),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return False
         session_id = getattr(self._scan_state, "_session_id", "")
         def _log(msg: str):
             if hasattr(self._scan_state, "log_line"):
                 self._scan_state.log_line.emit(msg)
-        # If the user turned off review confirmation ("Don't ask again"), the
-        # dialog still opens for progress/result but auto-starts the move.
+        # With confirmation turned off ("Don't ask again"), the dialog still
+        # opens for progress and result, and auto-starts only a selection of
+        # Safe and Optional items outside any cloud folder; anything else is
+        # asked about. The dialog decides that, not this call.
         store = getattr(self._scan_state, "_settings_store", None)
         confirm = store.get("confirm_risky_cleanup", True) if store else True
         dlg = CleanupConfirmDialog(
@@ -5780,7 +5807,7 @@ class CategoryDetailView(QFrame):
             # place a user reads the outcome after the dialog closes stayed
             # English in every language.
             self._show_toast(tr(
-                "✓  {count} item(s) moved to Recycle Bin · {freed} freed",
+                "✓  {count} item(s) · {freed} moved to the Recycle Bin",
                 count=n, freed=freed))
             return True
         return False
@@ -5816,7 +5843,7 @@ class CategoryDetailView(QFrame):
             return
 
         reply = QMessageBox.question(
-            self, tr("Deep Uninstall"),
+            self, tr("Run uninstaller"),
             tr("Run the official uninstaller for {name}?\n\n"
                "This launches the application's own uninstaller. Windows will "
                "ask for permission first, because uninstalling needs "
@@ -5848,7 +5875,7 @@ class CategoryDetailView(QFrame):
                 "Uninstaller launched · {name} — re-scan to confirm removal",
                 name=name))
         else:
-            QMessageBox.warning(self, tr("Deep Uninstall failed"), message)
+            QMessageBox.warning(self, tr("The uninstaller did not start"), message)
 
     def _show_toast(self, message: str, ms: int = 5000):
         self._sel_size_lbl.setText(message)

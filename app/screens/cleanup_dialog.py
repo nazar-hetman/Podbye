@@ -258,6 +258,20 @@ class CleanupConfirmDialog(QDialog):
 
     # ── Armed target set ──────────────────────────────────────────
 
+    def _may_skip_confirmation(self) -> bool:
+        """True when turning confirmation off is allowed to apply here.
+
+        Only a selection made entirely of Safe and Optional items, outside any
+        cloud-sync folder, with no duplicate group left for manual review.
+        "Don't ask again" once meant every later cleanup started unasked -
+        Review items, personal folders and OneDrive files included - and the
+        cloud acknowledgment was never read on that route. Those always ask.
+        """
+        return (bool(self._safe_targets)
+                and not self._review_targets
+                and not self._cloud
+                and not self._manual_review)
+
     def _armed_targets(self) -> list:
         """Files that will actually be removed given the current acknowledgments."""
         targets = list(self._safe_targets)
@@ -487,14 +501,15 @@ class CleanupConfirmDialog(QDialog):
             self._confirm_only.append(scroll)
             _confirm_gap(8)
 
-        # ── "Don't ask again" (only when review/uncertain items are present) ─
-        # Review items are already armed; this simply lets the user skip this
-        # confirmation for future review cleanups. It is stored as the existing
-        # confirm_risky_cleanup setting so it stays reversible in Settings.
+        # ── "Don't ask again" (only where it can apply) ───────────────
+        # Offered for a selection of Safe and Optional items outside any
+        # cloud folder, because that is all it can ever skip: a selection with
+        # a Review or cloud-synced item is always confirmed. Stored as the
+        # existing confirm_risky_cleanup setting, reversible in Settings.
         self._dont_ask_cb: QCheckBox | None = None
-        if self._review_targets:
+        if self._may_skip_confirmation():
             self._dont_ask_cb = TacticalCheckBox(
-                tr("Don't ask again for review/uncertain items")
+                tr("Don't ask again for Safe and Optional items")
             )
             self._dont_ask_cb.setStyleSheet("font-size: 12px;")
             root.addWidget(self._dont_ask_cb)
@@ -628,7 +643,8 @@ class CleanupConfirmDialog(QDialog):
 
         # When the user has turned confirmation off, skip straight to the move
         # (still showing progress/result in this dialog) instead of asking.
-        if self._auto_confirm and self._armed_targets():
+        if (self._auto_confirm and self._armed_targets()
+                and self._may_skip_confirmation()):
             # Dress the dialog as progress *before* it is shown. It used to open
             # wearing its full confirmation face — title "Confirm Cleanup", a
             # "Don't ask again" tick, an armed "Move to Recycle Bin" button —
@@ -740,6 +756,15 @@ class CleanupConfirmDialog(QDialog):
                 reason, path,
                 tr("You are keeping this — remove the mark in Settings to "
                    "clean it")))
+        # Refused by the worker because the cloud acknowledgment was not
+        # given. Nothing was touched; the reason says what would unlock it.
+        for path in getattr(result, "skipped_cloud", []):
+            reason = tr("Cloud-synced")
+            self._issue_colors[reason] = _risk_fg("Review")
+            self._issues.append((
+                reason, path,
+                tr("Left in place — removing it would also delete it from "
+                   "your cloud account, and that was not confirmed")))
 
         while self._issues_body_layout.count():
             item = self._issues_body_layout.takeAt(0)
@@ -897,10 +922,17 @@ class CleanupConfirmDialog(QDialog):
         excludes = {f["path"]: list(f.get("cleanup_exclude_paths") or [])
                     for f in self._armed if f.get("cleanup_exclude_paths")}
 
+        # The cloud acknowledgment travels to the worker, which refuses any
+        # path in a cloud-sync folder without it. Checked here from the box
+        # itself, so a path that reaches _on_confirm without the button - the
+        # auto-confirm route - carries no permission it was never given.
+        allow_cloud = bool(self._cloud_cb is not None
+                           and self._cloud_cb.isChecked())
         self._worker = CleanupWorker(
             paths=paths,
             mode=CleanupWorker.MODE_RECYCLE,
             exclude_by_path=excludes,
+            allow_cloud=allow_cloud,
             parent=self,
         )
         self._worker.progress.connect(self._on_progress)
@@ -938,8 +970,9 @@ class CleanupConfirmDialog(QDialog):
         n_ok   = len(result.succeeded)
         n_in_use = len(result.in_use)
         n_fail = len(result.failed)
-        n_skip = len(result.skipped_protected) + len(
-            getattr(result, "skipped_kept", []))
+        n_skip = (len(result.skipped_protected)
+                  + len(getattr(result, "skipped_kept", []))
+                  + len(getattr(result, "skipped_cloud", [])))
         # Items the bin refused are their own kind of skip. Counting them with
         # nothing at all was how a refused 15 GB folder came back as "there was
         # nothing removable left": every counter was zero, so the assessment
@@ -971,7 +1004,7 @@ class CleanupConfirmDialog(QDialog):
         # Build result text
         freed = _format_size(result.total_bytes_freed)
         if n_recycled:
-            ok_msg = tr("✓  {count} item(s) moved to Recycle Bin · {freed} freed",
+            ok_msg = tr("✓  {count} item(s) · {freed} moved to the Recycle Bin",
                         count=n_recycled, freed=freed)
         elif n_ok:
             ok_msg = tr("✓  {count} item(s) removed · {freed} freed",
