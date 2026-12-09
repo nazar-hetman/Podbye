@@ -216,7 +216,10 @@ def test_the_ai_card_names_the_feature(screen):
 def test_nothing_is_abbreviated_that_fits_in_full(screen):
     s = screen()
 
-    assert "елементів прибрано з диска" in _all(s)
+    # Recycled items are still on the drive, inside the Recycle Bin, so the
+    # label says they were cleaned rather than removed from disk.
+    assert "елементів очищено" in _all(s)
+    assert "прибрано з диска" not in _all(s)
     assert "елем." not in _all(s)
 
 

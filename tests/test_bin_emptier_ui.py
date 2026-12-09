@@ -37,16 +37,21 @@ def slow_shell(monkeypatch):
 def screen(qapp, slow_shell):
     s = QuickCleanupScreen()
     s.resize(1400, 860)
+    # Not idle when shown, so the screen does not start a real scan of this
+    # machine's temp and cache folders: these categories are the only ones.
+    # A real scan raced them, and outlived the test it was started in.
+    s._state = _READY
     s.show()
     for key in ("temp", "browser"):
         s._on_category_found(QuickCleanupCategory(
             key=key, label=key.title(), subtitle="C:/" + key, paths=["C:/" + key],
             size_bytes=10 ** 8, file_count=100))
-    s._state = _READY
     s._on_scan_done()
     qapp.processEvents()
     yield s
     be.wait()
+    # As the window does before deleting a screen: nothing may outlive it.
+    assert s.stop_background_work()
     s.deleteLater()
     qapp.processEvents()
 
@@ -179,6 +184,10 @@ class _IdleWindow:
 
     class _State:
         is_running = False
+        is_analysis_active = False
 
     _scan_state = _State()
     _ai_explainer = None
+
+    def findChildren(self, _kind):
+        return []

@@ -26,17 +26,13 @@ python app/main.py
 Run the test suite with:
 
 ```powershell
-python -m pytest
+python tools/run_tests.py --selection qt
+python tools/run_tests.py --selection "not qt"
 ```
 
-On Windows, CI runs the suite as two processes, because a single interpreter
-building every widget test can exhaust GDI handles and crash part-way. If a
-full local run dies with an access violation, run the two halves the same way:
-
-```powershell
-python -m pytest -q -m qt
-python -m pytest -q -m "not qt"
-```
+CI uses the same runner. It runs every collected test and limits Qt batches to
+50 tests per process, because accumulated native widget resources can otherwise
+crash a full Windows run. Use ordinary pytest for an individual targeted test.
 
 For packaged builds and installer instructions, see [BUILD.md](BUILD.md).
 

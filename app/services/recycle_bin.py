@@ -51,8 +51,7 @@ def recycle_bin_status(drive: str | None = None) -> tuple[int, int]:
 def empty_recycle_bin(drive: str | None = None) -> tuple[bool, str]:
     """Empty the bin. Returns ``(ok, message)``.
 
-    This is the one genuinely irreversible thing Podbye can do, so it is never
-    called without the user having said yes to a dialog that says so.
+    The caller must first confirm that the entire bin will be permanently emptied.
     """
     from app.i18n import tr
 
@@ -72,14 +71,9 @@ def empty_recycle_bin(drive: str | None = None) -> tuple[bool, str]:
 
 # ── Will this item actually reach the bin? ────────────────────────
 #
-# SHFileOperationW is passed FOF_NOCONFIRMATION, and Windows answers a request
-# it cannot satisfy by destroying the file instead: an item larger than the
-# volume's Recycle Bin quota is deleted outright, and the call still reports
-# success. A volume with NukeOnDelete set does the same to everything on it.
-#
-# Detecting that afterwards — which is what Podbye used to do — is too late.
-# The quota is per-volume and is in the registry, so it can be read before
-# anything is touched, and the item skipped instead.
+# The modern operation requests recycling and refuses permanent-delete
+# callbacks. This preflight additionally avoids asking Windows to perform an
+# operation when the per-volume policy is disabled, too small or unknown.
 
 _BITBUCKET = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume"
 
@@ -100,7 +94,7 @@ class RecyclePolicy:
 
     @property
     def known(self) -> bool:
-        return self.nuke_on_delete is not None or self.max_bytes is not None
+        return self.nuke_on_delete is not None and self.max_bytes is not None
 
     def refuses(self, size_bytes: int) -> str:
         """Why an item of *size_bytes* would not reach the bin, or ""."""
@@ -108,6 +102,8 @@ class RecyclePolicy:
             return "bin_disabled"
         if self.max_bytes is not None and size_bytes > self.max_bytes:
             return "too_large"
+        if not self.known:
+            return "policy_unknown"
         return ""
 
 
@@ -121,7 +117,7 @@ def _volume_guid(path: str) -> str:
     buf = ctypes.create_unicode_buffer(64)
     try:
         ok = ctypes.windll.kernel32.GetVolumeNameForVolumeMountPointW(
-            ctypes.c_wchar_p(drive + "\\"), buf, ctypes.sizeof(buf))
+            ctypes.c_wchar_p(drive + "\\"), buf, len(buf))
     except Exception:
         return ""
     if not ok:
@@ -134,9 +130,8 @@ def _volume_guid(path: str) -> str:
 def recycle_bin_policy(path: str) -> RecyclePolicy:
     """Read the Recycle Bin settings for the volume holding *path*.
 
-    Returns an all-unknown policy rather than raising: a machine where this
-    cannot be read must still be able to clean up, and the caller decides what
-    an unknown policy means.
+    Returns an all-unknown policy rather than raising. The cleanup boundary
+    refuses unknown policies and explains how to configure a verifiable quota.
     """
     guid = _volume_guid(path)
     if not guid:

@@ -43,11 +43,25 @@ def started(monkeypatch):
     return calls
 
 
+_BUILT = []
+
+
+@pytest.fixture(autouse=True)
+def _delete_built_dialogs():
+    """Deleted by Qt after each test, not left for Python's cycle collector,
+    which frees a parentless dialog at an arbitrary later point - inside
+    another test, or on a worker thread - and crashed the run."""
+    yield
+    while _BUILT:
+        _BUILT.pop().deleteLater()
+
+
 def _dialog(items, auto):
     """Build the dialog and let a scheduled auto-start run, if one was set."""
     from PySide6.QtWidgets import QApplication
     from app.screens.cleanup_dialog import CleanupConfirmDialog
     dlg = CleanupConfirmDialog(items=items, auto_confirm=auto)
+    _BUILT.append(dlg)
     QApplication.processEvents()
     return dlg
 

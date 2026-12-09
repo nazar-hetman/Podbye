@@ -1,6 +1,8 @@
 """Filesystem scanner — runs in a QThread, emits results to ScanState."""
 from __future__ import annotations
 
+from app.services.path_safety import is_link_or_junction, has_link_ancestor
+
 import os
 import sys
 import time
@@ -121,6 +123,7 @@ class ScanWorker(QThread):
         # ("All drives"), so the rest of the pipeline is unchanged.
         self._roots = [r for r in (roots or [target]) if r]
         self._halt = False
+        self.error = ""
         self._scanned = 0
         self._skipped_perms = 0
         self._skipped_symlinks = 0
@@ -138,6 +141,10 @@ class ScanWorker(QThread):
     def halt(self):
         """Request graceful stop."""
         self._halt = True
+
+    def cancel(self):
+        """Shared worker-stop contract; halt() remains available to scan controls."""
+        self.halt()
 
     def run(self):
         if len(self._roots) > 1:
@@ -176,16 +183,28 @@ class ScanWorker(QThread):
             # Continuation run: pick up exactly where we stopped. Findings for
             # everything already walked were restored into ScanState, and
             # _should_skip() dedups any overlap, so we never re-record them.
-            stack: list[str] = list(self._resume_stack)
+            stack: list[str] = []
+            for pending in self._resume_stack:
+                if has_link_ancestor(pending):
+                    self._record_skipped(pending, SKIP_REASON_LOOP)
+                else:
+                    stack.append(pending)
             self.log.emit(
                 f"[scan] resuming from {len(stack):,} pending director"
                 f"{'y' if len(stack) == 1 else 'ies'} (skipping re-walk)"
             )
         else:
             # Fresh run: record each scan-root directory itself, then descend.
-            stack = list(self._roots)
+            stack = []
             for root in self._roots:
                 root_finding = self._stat_entry(root, is_dir=True)
+                if root_finding is None:
+                    self.error = f"Could not read selected scan root: {root}"
+                    continue
+                if has_link_ancestor(root):
+                    self._record_skipped(root, SKIP_REASON_LOOP)
+                    continue
+                stack.append(root)
                 if root_finding:
                     if self._should_skip(root_finding.path):
                         self._skipped_known += 1
@@ -199,12 +218,17 @@ class ScanWorker(QThread):
                     self.log.emit("[scan] halted by user — partial results preserved")
                     break
                 dirpath = stack.pop()
+                if is_link_or_junction(dirpath):
+                    self._record_skipped(dirpath, SKIP_REASON_LOOP)
+                    continue
 
                 try:
                     scan_it = os.scandir(dirpath)
-                except OSError:
+                except OSError as exc:
                     self._skipped_perms += 1
                     self._record_skipped(dirpath, SKIP_REASON_PERMISSION)
+                    if dirpath in self._roots:
+                        self.error = f"Could not scan selected root {dirpath}: {exc}"
                     continue
 
                 with scan_it:
@@ -217,10 +241,10 @@ class ScanWorker(QThread):
                         except OSError:
                             is_dir = False
                         # Symlinks / junctions / mount points are never followed
-                        # (loop safety). is_symlink() is True for all Windows
-                        # name-surrogate reparse points (junctions included).
+                        # (loop safety). Junctions need a separate check from
+                        # is_symlink on Windows.
                         try:
-                            is_link = entry.is_symlink()
+                            is_link = is_link_or_junction(entry.path, entry)
                         except OSError:
                             is_link = False
 
@@ -323,6 +347,9 @@ class ScanWorker(QThread):
                     self.frontier_update.emit(list(stack))
 
         except Exception as exc:
+            self.error = str(exc)
+            if dirpath not in stack:
+                stack.append(dirpath)
             self.log.emit(f"[warning] scan failed: {exc}")
 
         # Flush remaining
@@ -339,7 +366,7 @@ class ScanWorker(QThread):
 
         elapsed = time.time() - t0
         rate = self._scanned / max(elapsed, 0.01)
-        status = "halted" if self._halt else "complete"
+        status = "failed" if self.error else ("halted" if self._halt else "complete")
         parts = [
             f"[scan] {status} · {self._scanned:,} items · {elapsed:.1f}s · {rate:.0f}/s",
         ]
@@ -458,6 +485,8 @@ class ScanWorker(QThread):
                 continue
             for entry in entries:
                 try:
+                    if is_link_or_junction(entry.path, entry):
+                        continue
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(entry.path)
                         continue

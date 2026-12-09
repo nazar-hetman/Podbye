@@ -50,8 +50,8 @@ class CloseRunningDialog(QDialog):
         self.setMinimumWidth(460)
 
         self._outcome = OUTCOME_CANCEL
-        self._activity_label = activity_label
         self._build_ui()
+        self.set_activity_label(activity_label)
 
     # ── public API ────────────────────────────────────────────────
 
@@ -76,6 +76,14 @@ class CloseRunningDialog(QDialog):
 
     # ── UI ────────────────────────────────────────────────────────
 
+    def set_activity_label(self, label: str):
+        if getattr(self, "_activity_label", None) == label:
+            return
+        self._activity_label = label
+        body_text = (tr("{activity} is still running.", activity=label) if label
+                     else tr("A task is still running."))
+        self._body.setText(body_text + " " + tr("What would you like to do?"))
+
     def _build_ui(self):
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 20)
@@ -88,18 +96,11 @@ class CloseRunningDialog(QDialog):
         )
         root.addWidget(header)
 
-        body_text = (
-            tr("{activity} is still running.").format(activity=self._activity_label)
-            if self._activity_label
-            else tr("A task is still running.")
-        )
-        body = QLabel(
-            body_text + " " + tr("What would you like to do?")
-        )
-        body.setObjectName("Dim")
-        body.setStyleSheet("font-size: 12px; margin-bottom: 14px;")
-        body.setWordWrap(True)
-        root.addWidget(body)
+        self._body = QLabel()
+        self._body.setObjectName("Dim")
+        self._body.setStyleSheet("font-size: 12px; margin-bottom: 14px;")
+        self._body.setWordWrap(True)
+        root.addWidget(self._body)
 
         # ── "Don't ask again" ─────────────────────────────────────
         self._dont_ask_cb = TacticalCheckBox(tr("Don't ask again — remember my choice"))
@@ -112,6 +113,7 @@ class CloseRunningDialog(QDialog):
         btn_row.setSpacing(8)
 
         self._btn_quit = QPushButton(tr("Stop && Quit"))
+        self._btn_quit.setToolTip(tr("Stops remaining work and waits for any file operation already in progress before quitting."))
         self._btn_quit.setObjectName("Subtle")
         self._btn_quit.clicked.connect(self._on_quit)
         btn_row.addWidget(self._btn_quit)

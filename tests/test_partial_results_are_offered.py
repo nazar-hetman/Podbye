@@ -88,7 +88,7 @@ def _saved_session(monkeypatch, status="stopped"):
     """The preserved session stop_all() writes, without touching the disk."""
     data = {"status": status, "target": "C:/", "scan_mode": "smart",
             "scanned_count": 40, "total_size": 40 * 1024 ** 2}
-    monkeypatch.setattr("app.state.session_store.load_session_summary",
+    monkeypatch.setattr("app.state.session_store.load_session",
                         lambda: dict(data))
     return data
 
@@ -227,7 +227,7 @@ def test_resume_still_navigates_when_no_session_was_saved(dash, monkeypatch):
     """A stop big enough to be written in the background may not have landed.
     A button that does nothing is worse than one that opens Analyze."""
     d = dash(_stopped_state())
-    monkeypatch.setattr("app.state.session_store.load_session_summary",
+    monkeypatch.setattr("app.state.session_store.load_session",
                         lambda: None)
     resumed, navigated = [], []
     d.resume_requested.connect(lambda data: resumed.append(data))
@@ -243,7 +243,7 @@ def test_a_finished_session_is_not_resumed(dash, monkeypatch):
     """Only stopped and running sessions can be continued. A completed one on
     disk must not turn Resume into a replay of a finished scan."""
     d = dash(_stopped_state())
-    monkeypatch.setattr("app.state.session_store.load_session_summary",
+    monkeypatch.setattr("app.state.session_store.load_session",
                         lambda: {"status": "completed", "target": "C:/"})
     resumed, navigated = [], []
     d.resume_requested.connect(lambda data: resumed.append(data))

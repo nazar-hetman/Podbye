@@ -116,13 +116,15 @@ def read_state(entry):
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _approved_path(entry),
                             0, winreg.KEY_READ) as key:
             data, _ = winreg.QueryValueEx(key, _value_name(entry))
-    except OSError:
+    except FileNotFoundError:
         # No key or no value. Windows only writes one once the item has been
         # toggled, so its absence means nobody has turned this off.
         return True
+    except OSError:
+        return None
     if isinstance(data, (bytes, bytearray)) and len(data) >= 1:
         return data[0] in _ENABLED_VALUES
-    return True
+    return None
 
 
 def set_enabled(entry, enabled: bool) -> tuple[str, str]:
@@ -146,7 +148,7 @@ def set_enabled(entry, enabled: bool) -> tuple[str, str]:
                                 winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
             try:
                 existing, _ = winreg.QueryValueEx(key, name)
-            except OSError:
+            except FileNotFoundError:
                 existing = None
             winreg.SetValueEx(key, name, 0, winreg.REG_BINARY,
                               _blob_for(existing, enabled))
@@ -160,7 +162,7 @@ def set_enabled(entry, enabled: bool) -> tuple[str, str]:
     # present as done.
     confirmed = read_state(entry)
     if confirmed is None or confirmed != enabled:
-        return FAILED, "the change did not take effect"
+        return FAILED, "the change could not be verified; refresh or check Task Manager"
     return OK, name
 
 

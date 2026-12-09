@@ -9,6 +9,7 @@ The check: for every fixed-width, non-wrapping control, compare the rendered
 text width against the space the control actually has.
 """
 import pytest
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
 
@@ -28,11 +29,24 @@ _QWIDGETSIZE_MAX = 16777215  # Qt's 'no maximum' sentinel
 def app(qapp):
     from app.fonts import load_fonts
     load_fonts()
-    # NB this stylesheet stays applied for the rest of the session — restoring
-    # it re-polishes every widget alive in other test files and faults.
-    qapp.setStyleSheet(build_qss("forest"))
+    style = build_qss("forest")
+    if qapp.styleSheet() != style:
+        qapp.setStyleSheet(style)
+    # Retain the roots until their children and stylesheet references have
+    # been destroyed. Letting these trees accumulate made Windows Qt crash
+    # during teardown even though every layout assertion passed.
+    qapp._layout_test_roots = []
     original = get_language()
     yield qapp
+    for widget in reversed(qapp._layout_test_roots):
+        stop = getattr(widget, "stop_background_work", None)
+        if callable(stop):
+            stop(2000)
+        widget.close()
+        widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
+    qapp._layout_test_roots.clear()
     set_language(original)
 
 
@@ -109,6 +123,7 @@ def _build_screens(app):
 
     out = []
     for w in (analyze, settings, sidebar):
+        app._layout_test_roots.append(w)
         w.show()
         app.processEvents()
         out.append(w)
@@ -131,6 +146,7 @@ def _build_dialogs(app):
 
     out = []
     for dlg in (CleanupConfirmDialog(items), CloseRunningDialog("A scan")):
+        app._layout_test_roots.append(dlg)
         dlg.adjustSize()
         dlg.show()
         app.processEvents()
@@ -174,6 +190,7 @@ def test_development_locale_fits_tight_controls(app, language):
 def test_the_harness_can_actually_detect_an_overflow(app):
     """A check that never fails is worthless — prove it catches a real case."""
     btn = QPushButton("A" * 200)
+    app._layout_test_roots.append(btn)
     btn.setFixedWidth(60)
     btn.show()
     app.processEvents()

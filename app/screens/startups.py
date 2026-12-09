@@ -201,6 +201,13 @@ def _startup_recommendation(entry: StartupEntry) -> tuple[str, str, str, str]:
     accent_risk = p.get("risk", "#d68a78")
     accent_info = p.get("accent", "#7ab8d4")
 
+    if not entry.enabled:
+        return (
+            tr("Disabled"),
+            tr("This entry is already disabled. No startup change is needed."),
+            tr(entry.risk_reason),
+            accent_info,
+        )
     if getattr(entry, "system_managed", False):
         return (
             tr("SYSTEM-MANAGED"),
@@ -331,12 +338,39 @@ class StartupAIWorker(QThread):
         self._entries = entries
         self._settings = settings_store
         self._cancel = threading.Event()
+        self._publish_lock = threading.RLock()
 
     def cancel(self):
-        self._cancel.set()
+        with self._publish_lock:
+            self._cancel.set()
+            for entry in self._entries:
+                if entry.ai_status == "analyzing":
+                    # Already sent; the server finishes it whatever we do.
+                    # Reported as stopped when it comes back, not before.
+                    entry.ai_status = "stopping"
+                    self.entry_updated.emit(entry)
+                elif entry.ai_status == "pending":
+                    entry.ai_status = "cancelled"
+                    self.entry_updated.emit(entry)
+        from app.services.ollama_client import abort_requests
+        abort_requests(self._cancel)
+
+    def _fail_remaining(self, entries, error: str):
+        """Mark entries not yet analysed as failed for *error*, so each keeps
+        its fallback text and Retry offers them again."""
+        with self._publish_lock:
+            for entry in entries:
+                if self._cancel.is_set():
+                    return
+                if getattr(entry, "system_managed", False) or entry.ai_status in ("ready", "done"):
+                    continue
+                entry.ai_status = "failed"
+                entry.ai_error = error
+                self.entry_updated.emit(entry)
 
     def run(self):
-        from app.services.ollama_client import generate
+        from app.services.ollama_client import (
+            AI_ERROR_OFFLINE, _port_is_open, ai_error_kind, detect_backend, generate)
         from app.services.ai_explainer import _AI_GLOBAL_LOCK
 
         endpoint = self._settings.get("ai_endpoint", "http://127.0.0.1:11434")
@@ -371,19 +405,30 @@ class StartupAIWorker(QThread):
         self.log_line.emit(f"[startups] AI analysis: {len(self._entries)} entries · model: {model}")
 
         try:
-            for entry in self._entries:
-                if self._cancel.is_set():
-                    break
-                if getattr(entry, "system_managed", False):
-                    entry.ai_status = "disabled"
-                    entry.ai_explanation = (
-                        entry.explanation_fallback
-                        or "Managed by Windows or the device vendor — the reason above is exact.")
-                    self.entry_updated.emit(entry)
-                    continue
+            # Opening Startups starts this on its own. With no server running
+            # it used to send one request per entry, each waiting out its
+            # connection attempts: minutes of a busy app and a blocked AI slot
+            # before every row said "failed". Ask once, up front.
+            if (detect_backend(endpoint, timeout=4, force_refresh=True) is None
+                    and not _port_is_open(endpoint, timeout=1.0)):
+                error = f"server offline · nothing is answering at {endpoint.rstrip('/')}"
+                self.log_line.emit("[startups] AI server offline — analysis not started")
+                self._fail_remaining(self._entries, error)
+                return
+            for index, entry in enumerate(self._entries):
+                with self._publish_lock:
+                    if self._cancel.is_set():
+                        break
+                    if getattr(entry, "system_managed", False):
+                        entry.ai_status = "disabled"
+                        entry.ai_explanation = (
+                            entry.explanation_fallback
+                            or "Managed by Windows or the device vendor — the reason above is exact.")
+                        self.entry_updated.emit(entry)
+                        continue
 
-                entry.ai_status = "analyzing"
-                self.entry_updated.emit(entry)
+                    entry.ai_status = "analyzing"
+                    self.entry_updated.emit(entry)
 
                 prompt = _STARTUP_PROMPT.format(
                     name=entry.name,
@@ -396,25 +441,36 @@ class StartupAIWorker(QThread):
                     language=language,
                 )
 
-                ok, text = generate(endpoint, model, prompt, timeout, self._cancel)
+                try:
+                    ok, text = generate(endpoint, model, prompt, timeout, self._cancel)
+                except Exception as exc:
+                    ok, text = False, str(exc)
 
-                if self._cancel.is_set():
+                with self._publish_lock:
+                    if self._cancel.is_set():
+                        if entry.ai_status == "stopping":
+                            entry.ai_status = "cancelled"
+                            self.entry_updated.emit(entry)
+                        break
+                    entry.ai_status = "ready" if ok else "failed"
+                    if ok:
+                        entry.ai_explanation = text.strip()
+                    else:
+                        entry.ai_error = text
+                    self.log_line.emit(f"[startups] AI {'done' if ok else 'failed'}: {entry.name}")
+                    self.entry_updated.emit(entry)
+                if not ok and ai_error_kind(text) == AI_ERROR_OFFLINE:
+                    # Every later request would fail the same way.
+                    self.log_line.emit("[startups] AI server offline — stopping analysis")
+                    self._fail_remaining(self._entries[index + 1:], text)
                     break
-
-                entry.ai_status = "ready" if ok else "failed"
-                if ok:
-                    entry.ai_explanation = text.strip()
-                else:
-                    entry.ai_error = text
-
-                self.log_line.emit(f"[startups] AI {'done' if ok else 'failed'}: {entry.name}")
-                self.entry_updated.emit(entry)
 
         finally:
             _AI_GLOBAL_LOCK.release()
             self.queue_status.emit("")
 
-        self.log_line.emit("[startups] AI analysis complete")
+        self.log_line.emit("[startups] AI analysis cancelled" if self._cancel.is_set()
+                           else "[startups] AI analysis complete")
 
 
 class StartupListRow(QFrame):
@@ -469,12 +525,6 @@ class StartupListRow(QFrame):
         self._name_lbl.setStyleSheet("font-size: 14px; font-weight: 760;")
         self._name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         center.addWidget(self._name_lbl)
-
-        self._ai_lbl = QLabel()
-        self._ai_lbl.setObjectName("Muted")
-        self._ai_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 9px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-        )
 
         self._risk_badge = Badge("", "info")
         # A statement, not a control. This was a Disable/Enable button whose
@@ -555,6 +605,7 @@ class StartupListRow(QFrame):
         working = {
             "pending": tr("Queued"),
             "analyzing": tr("Analyzing"),
+            "stopping": tr("Stopping"),
             "failed": tr("Fallback explanation"),
         }.get(entry.ai_status, "")
         if working:
@@ -665,9 +716,6 @@ class StartupListRow(QFrame):
             )
         self._meta_lbl.setStyleSheet(
             f"font-family: 'JetBrains Mono'; font-size: 10px; color: {secondary};"
-        )
-        self._ai_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 9px; color: {secondary};"
         )
         self._state_badge.refresh_style()
 
@@ -1168,7 +1216,7 @@ class StartupInspectorPanel(QFrame):
         if reason:
             return  # couldn't start (e.g. no model) — handled by the callback
         self._ask_ai_btn.setVisible(False)
-        self._ai_status_lbl.setText(tr("Analyzing startup behavior…"))
+        self._ai_status_lbl.setText(tr("Queued for AI explanation"))
 
     @staticmethod
     def _is_scheduled_task(entry) -> bool:
@@ -1231,10 +1279,17 @@ class StartupInspectorPanel(QFrame):
         self._ai_status_lbl.setText({
             "pending": tr("Queued for AI explanation"),
             "analyzing": tr("Analyzing startup behavior…"),
+            "stopping": tr("Stopping… waiting for the AI server to finish the request it is "
+                           "already working on."),
             "failed": tr("AI unavailable · using fallback explanation"),
             "disabled": tr("AI disabled for this entry"),
             "unconfigured": tr("No AI model configured · not analyzed"),
         }.get(entry.ai_status, ""))
+        if entry.ai_status == "failed" and entry.ai_error:
+            from app.services.ai_explainer import explain_ai_error
+            self._ai_status_lbl.setToolTip(explain_ai_error(entry.ai_error))
+        else:
+            self._ai_status_lbl.setToolTip("")
         explanation = self._resolve_explanation(entry)
         self._explanation_lbl.setText(self._compact_text(explanation))
         # Shortening is a display choice; the whole answer stays reachable.
@@ -1263,7 +1318,7 @@ class StartupInspectorPanel(QFrame):
             return entry.ai_explanation
         if entry.ai_status == "failed":
             return entry.explanation_fallback or entry.ai_error or tr("Startup explanation failed.")
-        if entry.ai_status in ("pending", "analyzing"):
+        if entry.ai_status in ("pending", "analyzing", "stopping"):
             return entry.explanation_fallback or tr("Startup analysis is in progress.")
         return entry.explanation_fallback or tr("Startup explanation not available yet.")
 
@@ -1366,6 +1421,7 @@ class StartupRightSidebar(QFrame):
 
 
 class StartupsScreen(QWidget):
+    background_work_changed = Signal()
     _BTN_IDLE = "padding: 4px 10px; font-size: 11px;"
     _BTN_GROUP_LABEL = "font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 1px;"
 
@@ -1450,9 +1506,10 @@ class StartupsScreen(QWidget):
         title = QLabel(tr("STARTUPS"))
         apply_tactical_label(title, font_size=16, letter_spacing=4)
         title_col.addWidget(title)
-        sub = QLabel(tr("Podbye explains startup entries · changes are made in Windows"))
+        sub = QLabel(tr("Disable or re-enable user startup entries · system entries are read-only"))
         sub.setObjectName("Dim")
         sub.setStyleSheet("font-size: 12px;")
+        sub.setWordWrap(True)
         title_col.addWidget(sub)
         header.addLayout(title_col, stretch=1)
 
@@ -1931,9 +1988,9 @@ class StartupsScreen(QWidget):
         if code == sc.UNSUPPORTED:
             message = tr("Podbye cannot change this kind of startup entry.")
         elif code == sc.DENIED:
-            message = tr("Windows refused the change. Nothing was altered.")
+            message = tr("Windows refused the change. Refresh or check Task Manager to confirm the current state.")
         else:
-            message = tr("The change did not take effect. Nothing was altered.")
+            message = tr("The change could not be verified. Refresh or check Task Manager before trying again.")
         # Re-read regardless: if the write partly landed, the row must show
         # what is actually there rather than what was asked for.
         confirmed = sc.read_state(entry)
@@ -1995,7 +2052,9 @@ class StartupsScreen(QWidget):
         to click Analyze, so a screen that was merely built never owned a
         thread. It can now, which makes teardown a path that actually runs.
         """
-        self.stop_background_work(500)
+        if not self.stop_background_work(500):
+            event.ignore()
+            return
         self._ai_worker = None
         self._ask_workers = []
         super().closeEvent(event)
@@ -2187,10 +2246,14 @@ class StartupsScreen(QWidget):
         if self._ai_worker is not None and self._ai_worker.isRunning():
             return
 
+        from app.services.workers import retire_worker
+        retire_worker(self._ai_worker)
         self._ai_worker = StartupAIWorker(targets, self._settings_store, parent=self)
         self._ai_worker.entry_updated.connect(self._on_ai_entry_updated)
         self._ai_worker.queue_status.connect(self._on_queue_status)
+        self._ai_worker.finished.connect(self.background_work_changed.emit)
         self._ai_worker.start()
+        self.background_work_changed.emit()
 
     def _on_ask_ai_startup(self, entry: StartupEntry) -> str:
         """On-demand AI for a single startup entry — runs even when startup AI
@@ -2204,7 +2267,12 @@ class StartupsScreen(QWidget):
                 tr("Select an AI model in Settings to use Ask AI."),
             )
             return "no-model"
-        entry.ai_status = "analyzing"
+        for old in self._live_workers():
+            if old.isRunning() and any(e is entry for e in old._entries):
+                old.cancel()
+        # Queued until the worker holds the AI slot; it says "analyzing" when
+        # the request is actually sent.
+        entry.ai_status = "pending"
         entry.ai_explanation = ""
         entry.ai_error = ""
         worker = StartupAIWorker([entry], self._settings_store, parent=self)
@@ -2213,10 +2281,18 @@ class StartupsScreen(QWidget):
         # Keep a reference so the QThread isn't collected mid-run, and drop it
         # (and its signals) once finished.
         self._ask_workers.append(worker)
-        worker.finished.connect(lambda w=worker: self._ask_workers.remove(w)
-                                if w in self._ask_workers else None)
+        worker.finished.connect(lambda w=worker: self._finish_ask_worker(w))
         worker.start()
+        self.background_work_changed.emit()
         return ""
+
+    def _finish_ask_worker(self, worker):
+        from app.services.workers import retire_worker
+        retire_worker(worker)
+        if worker in self._ask_workers:
+            self._ask_workers.remove(worker)
+        worker.deleteLater()
+        self.background_work_changed.emit()
 
     def _on_ai_entry_updated(self, entry: StartupEntry):
         row = self._row_widgets.get(entry.key)
@@ -2262,7 +2338,9 @@ class StartupsScreen(QWidget):
         self._ai_worker = StartupAIWorker(failed, self._settings_store, parent=self)
         self._ai_worker.entry_updated.connect(self._on_ai_entry_updated)
         self._ai_worker.queue_status.connect(self._on_queue_status)
+        self._ai_worker.finished.connect(self.background_work_changed.emit)
         self._ai_worker.start()
+        self.background_work_changed.emit()
 
     def _open_task_manager(self):
         try:

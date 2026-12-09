@@ -65,7 +65,7 @@ def _section_order(area, table):
             seq.append("TABLE")
         elif w is area:
             seq.append("DETAIL")
-        elif isinstance(w, QLabel) and "latest" in w.text().lower():
+        elif isinstance(w, QLabel) and "scroll" in w.text().lower():
             seq.append("NOTE")
     return seq
 

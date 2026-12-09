@@ -25,6 +25,19 @@ class _State:
     def restore_from_session(self, data):
         self.restored.append(data)
 
+    def restore_saved_results(self, data):
+        self.clear()
+        self.restore_from_session(data)
+
+    def clear(self):
+        self.restored.clear()
+
+    def stop_all(self):
+        pass
+
+    def _set_phase(self, phase):
+        self.phase = phase
+
 
 class _Screen:
     def __init__(self, log):
@@ -52,6 +65,9 @@ def _window(busy: bool):
 
         def _is_busy(self):
             return busy
+
+        def findChildren(self, _kind):
+            return []
 
         def _activity_label(self):
             return "A scan"

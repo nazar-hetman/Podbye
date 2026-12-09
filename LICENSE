@@ -13,6 +13,11 @@ Podbye bundles third-party components under their own licenses — including Qt
 for Python (PySide6) under the GNU LGPL v3, which grants recipients rights
 this license cannot restrict. See THIRD-PARTY-NOTICES.md.
 
+As an exception to Podbye's noncommercial restrictions, you may modify Podbye
+and reverse engineer it for debugging modifications to the LGPL-covered
+libraries with which it is combined, regardless of commercial purpose. This
+permission does not change the license of other uses of Podbye.
+
 ================================================================================
 
 # PolyForm Noncommercial License 1.0.0

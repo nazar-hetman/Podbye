@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
+import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
 MAX_ANALYZE_HISTORY = 10
-MAX_CLEANUP_HISTORY = 10
+_CLEANUP_WRITE_LOCK = threading.Lock()
 
 # Above this size a session is read with _read_skipping_findings() instead of
 # json.load(). Sessions written before Podbye stopped persisting raw findings
@@ -109,7 +112,7 @@ def _session_file_path(session_id: str) -> Path:
     return _sessions_dir() / f"session_{session_id}.json"
 
 
-def _cleanup_record_path(timestamp: int) -> Path:
+def _cleanup_record_path(timestamp: int | str) -> Path:
     return _sessions_dir() / f"cleanup_{timestamp}.json"
 
 
@@ -530,6 +533,7 @@ def _build_history_record(data: dict) -> dict:
         "total_reclaimable_bytes": int(reclaimable_bytes or 0),
         "risk_totals": risk_totals,
         "category_totals": data.get("category_totals", {}),
+        "classifier_version": int(data.get("classifier_version", 1) or 1),
     }
 
 
@@ -537,7 +541,7 @@ def _build_history_record(data: dict) -> dict:
 # ai_status on an entity (see models/smart_entity.py). "none" and "disabled"
 # mean the item never entered the queue — they are not work that is pending.
 _AI_EXPLAINED = ("ready", "done")
-_AI_IN_FLIGHT = ("pending", "analyzing")
+_AI_IN_FLIGHT = ("pending", "analyzing", "stopping")
 _AI_ATTEMPTED = _AI_EXPLAINED + _AI_IN_FLIGHT + ("failed", "error", "cancelled")
 
 
@@ -666,16 +670,27 @@ def load_history() -> list:
     return []
 
 
-def save_cleanup_record(session_id: str, items: list, result, mode: str) -> bool:
-    """Write a cleanup operation record to cleanup_{timestamp}.json.
+def new_cleanup_record_id() -> str:
+    """An id for a cleanup record about to be written; see save_cleanup_record."""
+    return f"{int(time.time())}_{uuid.uuid4().hex}"
+
+
+def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
+                        record_id: str | None = None, follow_up_of: str = "") -> bool:
+    """Write a cleanup operation to its own cleanup_{timestamp}_{uuid}.json.
 
     Args:
         session_id: ID of the scan session that spawned the cleanup.
         items: list of dicts with path/name/size/risk/category fields.
         result: CleanupResult from cleanup_engine.
         mode: "recycle_bin" or "permanent".
+        record_id: the id to write under, so a follow-up can name this record.
+        follow_up_of: the record_id of the cleanup this one continues: a
+            permanent deletion of items that run's Recycle Bin refused. It is
+            its own History entry, but not another cleanup in the totals.
     """
     ts = int(time.time())
+    record_id = record_id or f"{ts}_{uuid.uuid4().hex}"
     # Keep the stored historical verdict in step with the classifier History
     # uses. A run that removed some files and then hit an error is partial,
     # rather than a total failure.
@@ -683,23 +698,44 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str) -> bool
     succeeded_count = len(result.succeeded)
     in_use_count = len(getattr(result, "in_use", []))
     failed_count = len(result.failed)
-    skipped_count = len(result.skipped_protected)
+    outcomes = {name: getattr(result, name, {}) if name in (
+                    "skipped_not_recyclable", "bytes_by_path", "errors_by_path",
+                    "error_codes_by_path") else list(getattr(result, name, []))
+                for name in ("succeeded", "in_use", "failed", "skipped_protected",
+                             "skipped_kept", "skipped_cloud", "skipped_not_recyclable",
+                             "not_recycled", "unattempted", "bytes_by_path", "errors_by_path",
+                             "error_codes_by_path")}
+    skip_counts = {f"{name}_count": len(outcomes[name]) for name in (
+        "skipped_protected", "skipped_kept", "skipped_cloud", "skipped_not_recyclable")}
+    skipped_count = sum(skip_counts.values())
     result_state = assess_cleanup_counts(
         succeeded_count=succeeded_count,
         in_use_count=in_use_count,
         failed_count=failed_count,
         skipped_count=skipped_count,
     ).state
+    if succeeded_count and skipped_count and result_state == "success":
+        result_state = "partial"
+    if getattr(result, "cancelled", False):
+        result_state = "partial" if succeeded_count else "cancelled"
+    elif outcomes["unattempted"]:
+        result_state = "partial" if succeeded_count else "skipped"
     data = {
         "type": "cleanup",
+        "record_id": record_id,
+        "created_at_ns": time.time_ns(),
         "timestamp": ts,
         "session_id": session_id,
         "mode": mode,
+        "follow_up_of": follow_up_of,
+        "cancelled": bool(getattr(result, "cancelled", False)),
         "total_bytes_freed": result.total_bytes_freed,
         "succeeded_count": succeeded_count,
         "in_use_count": in_use_count,
         "failed_count": failed_count,
-        "skipped_protected_count": skipped_count,
+        **skip_counts,
+        "skipped_count": skipped_count,
+        "outcomes": outcomes,
         "result_state": result_state,
         "items": items,
         # Marks that each item's "size" is its own bytes. Records written
@@ -711,20 +747,18 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str) -> bool
         "errors_by_path": result.errors_by_path,
     }
     try:
-        _write_json_atomic(_cleanup_record_path(ts), data)
-        records = _load_all_cleanup_records()
-        for extra in records[MAX_CLEANUP_HISTORY:]:
-            extra_path = _cleanup_record_path(int(extra.get("timestamp", 0) or 0))
-            try:
-                if extra_path.exists():
-                    extra_path.unlink()
-            except OSError:
-                pass
-        summary = load_summary()
-        summary["cleanup_sessions"] += 1
-        summary["total_recovered_bytes"] += int(result.total_bytes_freed or 0)
-        summary["total_cleanup_items"] += int(len(result.succeeded or []))
-        _save_summary(summary)
+        with _CLEANUP_WRITE_LOCK:
+            _write_json_atomic(_cleanup_record_path(record_id), data)
+            # Never evict historical files. These counters are kept for older
+            # versions reading summary.json; Podbye itself totals the records
+            # (cleanup_totals). A run that removed nothing, or a follow-up of
+            # one that did, is not another cleanup.
+            summary = load_summary()
+            if succeeded_count and not follow_up_of:
+                summary["cleanup_sessions"] += 1
+            summary["total_recovered_bytes"] += int(result.total_bytes_freed or 0)
+            summary["total_cleanup_items"] += succeeded_count
+            _save_summary(summary)
         return True
     except OSError:
         return False
@@ -744,14 +778,67 @@ def _load_all_cleanup_records() -> list[dict]:
                 records.append(data)
         except (json.JSONDecodeError, OSError):
             pass
-    records.sort(key=lambda r: r.get("timestamp", 0), reverse=True)
+    records.sort(key=lambda r: (r.get("timestamp", 0), r.get("created_at_ns", 0)), reverse=True)
     return records
 
 
 def load_cleanup_records() -> list[dict]:
-    """Return retained cleanup records, newest first."""
-    records = _load_all_cleanup_records()
-    return records[:MAX_CLEANUP_HISTORY]
+    """Every cleanup record on disk, newest first.
+
+    Records were never pruned from disk, but History used to show only the
+    newest ten, so older cleanups existed and could not be reached.
+    """
+    return _load_all_cleanup_records()
+
+
+def _record_split(record: dict) -> tuple[int, int, int, int]:
+    """(recycled_bytes, recycled_items, permanent_bytes, permanent_items).
+
+    Only what the record itself says. A legacy record without per-path
+    outcomes is attributed whole to its mode; nothing is estimated.
+    """
+    total = int(record.get("total_bytes_freed", 0) or 0)
+    items = int(record.get("succeeded_count", 0) or 0)
+    if record.get("mode") == "permanent":
+        return 0, 0, total, items
+    outcomes = record.get("outcomes") or {}
+    gone = set(outcomes.get("not_recycled") or ())
+    sizes = outcomes.get("bytes_by_path") or {}
+    if not gone:
+        return total, items, 0, 0
+    gone_bytes = sum(int(sizes.get(path, 0) or 0) for path in gone)
+    gone_bytes = min(gone_bytes, total)
+    return total - gone_bytes, max(items - len(gone), 0), gone_bytes, len(gone)
+
+
+def cleanup_totals(records: list[dict] | None = None) -> dict:
+    """Lifetime cleanup figures from the records on disk.
+
+    recycled_bytes went to the Recycle Bin and still occupy the drive until it
+    is emptied; permanent_bytes were deleted. Neither is a measurement of
+    free space: Podbye does not re-measure the drive after a cleanup.
+    ``cleanups`` counts operations that removed something; a permanent
+    follow-up belongs to the cleanup it continued.
+    """
+    if records is None:
+        records = _load_all_cleanup_records()
+    totals = {"recycled_bytes": 0, "recycled_items": 0, "permanent_bytes": 0,
+              "permanent_items": 0, "cleanups": 0, "records": len(records)}
+    removed_something = {r.get("record_id") for r in records
+                         if int(r.get("succeeded_count", 0) or 0) > 0}
+    for record in records:
+        rb, ri, pb, pi = _record_split(record)
+        totals["recycled_bytes"] += rb
+        totals["recycled_items"] += ri
+        totals["permanent_bytes"] += pb
+        totals["permanent_items"] += pi
+        parent = record.get("follow_up_of") or ""
+        if (int(record.get("succeeded_count", 0) or 0) > 0
+                and not (parent and parent in removed_something)):
+            totals["cleanups"] += 1
+    totals["cleaned_bytes"] = totals["recycled_bytes"] + totals["permanent_bytes"]
+    totals["cleaned_items"] = totals["recycled_items"] + totals["permanent_items"]
+    return totals
 
 
 def load_session_by_id(session_id: str) -> dict | None:
@@ -774,6 +861,7 @@ def build_snapshot(
     scan_frontier: list[str] | None = None,
     findings_omitted: bool = False,
     classifier_version: int | None = None,
+    scan_roots: list[str] | None = None,
 ) -> dict:
     """Build a serializable session snapshot dict.
 
@@ -793,6 +881,7 @@ def build_snapshot(
     return {
         "session_id": session_id,
         "target": target,
+        "scan_roots": list(scan_roots or []),
         "scan_mode": scan_mode,
         "status": status,
         "start_time": start_time,
@@ -806,6 +895,8 @@ def build_snapshot(
         # True when the raw per-file list was too large to persist. Findings
         # renders entities, so this only tells a resume it cannot dedup by path.
         "findings_omitted": findings_omitted,
+        "rescan_required": findings_omitted and status != "completed",
+        "summary_only": findings_omitted and not entities_dicts,
         "entities": _strip_derived_fields(entities_dicts, _DERIVED_ENTITY_KEYS),
         "scan_frontier": scan_frontier or [],
         # The rules that produced these verdicts. A session without it was
@@ -813,6 +904,81 @@ def build_snapshot(
         "classifier_version": (classifier_version if classifier_version
                                is not None else _current_classifier_version()),
     }
+
+
+# build_snapshot writes classifier_version after the entity list, so it sits in
+# the last few hundred bytes of a session file; only scan_error and saved_at
+# follow it.
+_VERSION_TAIL_BYTES = 16 * 1024
+_VERSION_RE = re.compile(rb'"classifier_version"\s*:\s*(\d+)')
+
+
+def _classifier_version_in_file(path: Path) -> int | None:
+    """The classifier version a session file records, without parsing it.
+
+    A file whose tail has no version predates versions, and is the oldest (1).
+    None when the file cannot be read.
+    """
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - _VERSION_TAIL_BYTES))
+            tail = f.read()
+    except OSError:
+        return None
+    found = _VERSION_RE.findall(tail)
+    return int(found[-1]) if found else 1
+
+
+def saved_classifier_version(record: dict, *, last_run: bool = False) -> int | None:
+    """The classifier version behind a History record or the last-run summary.
+
+    Records written before they carried it are answered from the session file
+    they describe. None when neither says.
+    """
+    version = record.get("classifier_version")
+    if isinstance(version, int):
+        return version
+    path = (_last_run_path() if last_run
+            else _session_file_path(str(record.get("session_id", "") or "")))
+    if not path.is_file():
+        return None
+    return _classifier_version_in_file(path)
+
+
+_MIGRATED_TOTALS: dict[tuple, dict | None] = {}
+
+
+def with_current_classification(record: dict, *, last_run: bool = False) -> dict:
+    """*record* with the counts Findings will show for its session.
+
+    A session from a classifier that can be migrated is re-judged when it is
+    opened (ScanState.restore_from_session), so its saved risk_totals and
+    reclaimable bytes no longer match Findings. This answers them from the
+    saved rows, re-judged the same way, and returns a copy; any other record
+    comes back as it is. Neither the record nor the session file is changed,
+    and each file is read once while it stays the same.
+    """
+    from app.services.entity_detector import MIGRATABLE_CLASSIFIER_VERSIONS
+    if not record or saved_classifier_version(
+            record, last_run=last_run) not in MIGRATABLE_CLASSIFIER_VERSIONS:
+        return record
+    path = (_last_run_path() if last_run
+            else _session_file_path(str(record.get("session_id", "") or "")))
+    try:
+        stat = path.stat()
+    except OSError:
+        return record
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _MIGRATED_TOTALS:
+        totals = None
+        data = _load_session_file(path)
+        if data and data.get("session_id", "") == record.get("session_id", ""):
+            from app.state.scan_state import migrated_classification_totals
+            totals = migrated_classification_totals(data)
+        _MIGRATED_TOTALS[key] = totals
+    totals = _MIGRATED_TOTALS[key]
+    return {**record, **totals} if totals else record
 
 
 def _current_classifier_version() -> int:

@@ -92,7 +92,20 @@ def test_ukrainian_is_complete():
         f"{len(missing)} untranslated Ukrainian strings, e.g. {missing[:5]}")
 
 
-@pytest.mark.parametrize("code", ["uk", "fr"])
+@pytest.mark.parametrize("code", ["de", "es", "pl"])
+def test_language_in_the_picker_is_complete(code):
+    """German, Spanish and Polish are offered beside Ukrainian, so they are
+    held to the same line: every string tr() is asked for, literal or not."""
+    table = _table(code)
+    wanted = _tr_keys() | _rule_strings()
+    for keys in _dynamic_tables().values():
+        wanted |= keys
+    missing = sorted(k for k in wanted if not table.get(k))
+    assert not missing, (
+        f"{len(missing)} untranslated {code} strings, e.g. {missing[:5]}")
+
+
+@pytest.mark.parametrize("code", ["uk", "fr", "de", "es", "pl"])
 def test_cleanup_rule_text_is_translated(code):
     """These are the explanations shown after a cleanup. They reach tr() via a
     variable, so no static check would ever notice them going missing."""
@@ -101,15 +114,15 @@ def test_cleanup_rule_text_is_translated(code):
     assert not missing, f"{code}: untranslated cleanup rule text: {missing[:3]}"
 
 
-@pytest.mark.parametrize("code", ["uk", "fr"])
+@pytest.mark.parametrize("code", ["uk", "fr", "de", "es", "pl"])
 def test_destructive_action_strings_are_translated(code):
     """A user must never be asked to confirm deleting files in a language they
     did not choose. These are the strings attached to irreversible actions."""
-    # "Permanently delete files" is deliberately absent: Podbye has no permanent
-    # delete. The Settings radio that offered one was disabled under "Not
-    # available yet", and has been removed rather than left as dead UI.
     critical = [
         "Move to Recycle Bin", "Confirm Cleanup",
+        "Confirm permanent deletion", "Permanently delete listed items",
+        "These items could not be recycled. Permanent deletion bypasses the Recycle Bin "
+        "and cannot be undone. Listed folders include all their verified contents.",
         "Run uninstaller", "Safe", "Optional", "Review", "Protected",
         "Cancel", "Recycle Bin",
     ]
@@ -118,7 +131,7 @@ def test_destructive_action_strings_are_translated(code):
     assert not missing, f"{code}: untranslated destructive-action text: {missing}"
 
 
-@pytest.mark.parametrize("code", ["uk", "fr"])
+@pytest.mark.parametrize("code", ["uk", "fr", "de", "es", "pl"])
 def test_placeholders_survive_translation(code):
     """A translation that drops or renames {a placeholder} raises at format
     time — or worse, silently prints the wrong number."""
@@ -234,7 +247,7 @@ def _dynamic_tables() -> dict[str, set[str]]:
     return tables
 
 
-@pytest.mark.parametrize("code", ["uk", "fr"])
+@pytest.mark.parametrize("code", ["uk", "fr", "de", "es", "pl"])
 def test_dynamic_lookup_tables_are_fully_translated(code):
     table = _table(code)
     missing = {}

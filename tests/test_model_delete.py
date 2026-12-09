@@ -15,6 +15,11 @@ from app.services import ollama_client as oc
 LOCAL = "http://127.0.0.1:11434"
 
 
+@pytest.fixture(autouse=True)
+def native_runtime(monkeypatch):
+    monkeypatch.setattr(oc, "detect_backend", lambda *args, **kwargs: oc.BACKEND_OLLAMA)
+
+
 class _Resp(io.BytesIO):
     def __enter__(self):
         return self

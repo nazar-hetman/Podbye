@@ -67,13 +67,13 @@ def test_a_volume_with_the_bin_switched_off_refuses_everything():
     assert policy.refuses(1) == "bin_disabled"
 
 
-def test_an_unreadable_policy_refuses_nothing():
+def test_an_unreadable_policy_refuses_cleanup():
     """A machine where the registry cannot be read must still be able to
     clean up. Unknown is not "unlimited", but it is not a reason to stop —
     the post-hoc verification still covers what it can."""
     policy = RecyclePolicy()
 
-    assert policy.refuses(500 * GB) == ""
+    assert policy.refuses(500 * GB) == "policy_unknown"
     assert not policy.known
 
 
@@ -98,7 +98,7 @@ def test_the_managed_capacity_sentinel_is_not_read_as_a_size():
     try:
         policy = recycle_bin.recycle_bin_policy("C:/x")
         assert policy.max_bytes is None
-        assert policy.refuses(500 * GB) == ""
+        assert policy.refuses(500 * GB) == "policy_unknown"
     finally:
         winreg.OpenKey, winreg.QueryValueEx = original_open, original_q
         recycle_bin._volume_guid = recycle_bin._volume_guid_original
@@ -188,19 +188,20 @@ def test_the_worker_says_why_it_kept_the_file(victim, monkeypatch, qapp):
 
 # ── permanent mode is untouched, and still opt-in ─────────────────
 
-def test_permanent_mode_still_deletes_when_the_user_chose_it(victim, monkeypatch, qapp):
-    """The quota has nothing to say about a permanent delete — the user asked
-    for exactly that, with the setting enabled."""
+def test_permanent_mode_requires_a_confirmed_refusal(victim, monkeypatch, qapp):
+    """A separately confirmed retry does not inherit Recycle Bin limits."""
     _policy(monkeypatch, nuke_on_delete=True, max_bytes=1)
     removed = []
     monkeypatch.setattr(cleanup_engine, "_delete_one",
-                        lambda path: removed.append(path) or None)
+                        lambda entries, result, *_: removed.extend(entries) or None)
 
-    result = _run(CleanupWorker(paths=[victim], mode=CleanupWorker.MODE_PERMANENT,
-                                perm_delete_enabled=True))
+    refusal = _run(CleanupWorker([victim], approved_scope=cleanup_engine.capture_cleanup_scope([victim])))
+    assert removed == []
+    result = _run(CleanupWorker.for_permanent_retry(refusal.permanent_candidates))
 
-    assert removed == [victim]
+    assert [os.path.normpath(p) for p in removed] == [os.path.normpath(victim)]
     assert result.succeeded == [victim]
+    assert result.not_recycled == [victim]
     assert result.skipped_not_recyclable == {}
 
 

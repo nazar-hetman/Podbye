@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+import logging
 import threading
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QCheckBox, QLineEdit, QFrame, QRadioButton,
-    QScrollArea, QSlider, QStackedWidget, QProgressBar,
+    QScrollArea, QSlider, QStackedWidget, QProgressBar, QLayout,
 )
-from PySide6.QtCore import Qt, Signal, QObject, QTimer
+from PySide6.QtCore import Qt, Signal, QObject, QTimer, QSignalBlocker
 
 from app.widgets.panels import Panel, apply_tactical_label
 from app.widgets.controls import (ElidedLabel, TacticalCheckBox,
@@ -18,6 +19,7 @@ from app.themes.theme_manager import THEME_NAMES, THEME_KEYS, get_palette, theme
 from app.i18n import (available_languages, display_name, explanation_languages,
                       tr)
 from app.services.ollama_client import LOCAL_ENDPOINT
+from app.services.model_download import ModelDownload
 
 
 # ─── Helpers ───────────────────────────────────────────────
@@ -168,13 +170,13 @@ _ACTION_COL_WIDTH = 100
 # The whole action column, wide enough for the longest translated button label,
 # so that whatever follows it starts in the same place in every language.
 _ACTION_COL_FULL_WIDTH = 180
-# The model facts caption, to the right of the model row. The minimum keeps it
-# readable, and is the last thing sized in the widest row on the page: at 210
-# the AI section asked for 1094px inside a 1092px viewport at the 1100px
-# minimum window width. The maximum stops a long capability list from running
-# the full width of a maximised window.
+# Keep the model facts readable whether they sit beside or below the controls.
 _FACTS_COL_MIN_WIDTH = 200
 _FACTS_COL_MAX_WIDTH = 430
+_MODEL_ROW_SPACING = 8
+_MODEL_FACTS_SIDE_MIN_WIDTH = (_LABEL_COL_WIDTH + _ROW_SPACING + _VALUE_COL_WIDTH
+                               + _ACTION_COL_FULL_WIDTH + _FACTS_COL_MIN_WIDTH
+                               + 2 * _MODEL_ROW_SPACING + _ROW_CHROME)
 # Scan's value blocks are prose rather than fields, so they get their own,
 # wider column — one width for both, so the page has a single value edge.
 _SCAN_VALUE_WIDTH = 360
@@ -246,17 +248,6 @@ class _DeleteResult(QObject):
     result = Signal(str, str, str)
 
 
-class _PullResult(QObject):
-    """Carries model-download progress from the worker thread to the UI.
-
-    Same shape as _ConnectionResult below: raw numbers and a status code, so
-    the wording stays in the UI where it can be translated, and the download
-    itself knows nothing about widgets.
-    """
-    progress = Signal(str, int, int)     # status, completed bytes, total bytes
-    done = Signal(str, str)              # PULL_* code, detail
-
-
 class _ConnectionResult(QObject):
     """Carries a probe result from the background thread to the UI.
 
@@ -264,7 +255,7 @@ class _ConnectionResult(QObject):
     the wording belongs in the UI so it can be translated and re-translated on
     a language switch, and so the status can drive more than just a label.
     """
-    result = Signal(str, str, list, str, str)
+    result = Signal(object, str, str, list, str, str)
 
 
 # ─── Settings Screen ──────────────────────────────────────
@@ -313,7 +304,7 @@ class SettingsScreen(QWidget):
     _desc_beside = None
 
     def __init__(self, theme_callback=None, settings_store=None,
-                 is_busy_callback=None, parent=None):
+                 is_busy_callback=None, parent=None, download=None):
         super().__init__(parent)
         self._theme_callback = theme_callback
         self._store = settings_store
@@ -324,20 +315,22 @@ class SettingsScreen(QWidget):
         self._styled_checkboxes: list[QCheckBox] = []
         self._styled_radios: list[QRadioButton] = []
         self._conn_result = _ConnectionResult(self)
-        self._pull_result = _PullResult(self)
+        self._connection_generation = 0
+        self._management_backend = self._management_endpoint = ""
+        self._download = download if download is not None else ModelDownload(self)
+        self._pull_result = self._download
         self._facts_result = _ModelFactsResult(self)
         self._facts_result.result.connect(self._on_model_facts)
         self._delete_result = _DeleteResult(self)
         self._delete_result.result.connect(self._on_model_deleted)
         self._pull_result.progress.connect(self._on_pull_progress)
         self._pull_result.done.connect(self._on_pull_done)
-        self._pull_cancel = False
-        self._pull_thread = None
+        self._pull_busy = False
         # Whether the server has sent a byte total yet. Not inferred
         # from the bar: a fresh QProgressBar already reports a maximum
         # of 100, which would read as "a size is known" before one is.
         self._pull_saw_total = False
-        self._conn_result.result.connect(self._on_connection_result)
+        self._conn_result.result.connect(self._on_probe_result)
         self._storage_result = _StorageResult(self)
         self._storage_result.result.connect(self._on_storage_sizes)
         self._storage_targets: dict[str, str] = {}
@@ -346,7 +339,60 @@ class SettingsScreen(QWidget):
         self._lang_dirty = False
         self._build_ui()
         self._load_from_store()
+        self._download.changed.connect(self._restore_download)
+        self._restore_download(completed=True)
+        self._sync_model_management()
         theme_signaller().theme_changed.connect(self._refresh_local_styles)
+
+    @property
+    def _pull_thread(self):
+        return self._download.thread
+
+    @property
+    def _pull_cancel(self):
+        return self._download.cancelled
+
+    @_pull_cancel.setter
+    def _pull_cancel(self, value):
+        if value:
+            self._download.cancel()
+        elif not self._download.is_running:
+            self._download._cancel = threading.Event()
+
+    def _restore_download(self, completed=False):
+        job = self._download
+        if job.is_running:
+            self._pull_input.setText(job.model)
+            self._show_pull_state(tr("starting…"), True)
+            self._pull_bar.setRange(0, 0)
+            if job.sized_progress:
+                self._on_pull_progress(*job.sized_progress)
+            if job.latest_progress:
+                self._on_pull_progress(*job.latest_progress)
+            if job.cancelled:
+                self._pull_status_lbl.setText(tr("stopping…"))
+                self._btn_cancel_pull.setEnabled(False)
+        elif completed and job.result:
+            from app.services import ollama_client as oc
+            code, _ = job.result
+            message = (tr("Model downloaded successfully") if code == oc.PULL_OK
+                       else tr("Stopped monitoring the download. Ollama may keep partial data and resume it later.")
+                       if code == oc.PULL_CANCELLED else tr("Model download failed"))
+            self._show_pull_state(message, False)
+
+    def busy_reason(self):
+        return tr("Downloading model…") if self._download.is_running else ""
+
+    def detach_download_view(self):
+        """Rebuild the view without cancelling or consuming its owner's job."""
+        self._invalidate_connection()
+        for signal, slot in ((self._download.progress, self._on_pull_progress),
+                             (self._download.done, self._on_pull_done),
+                             (self._download.changed, self._restore_download)):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
 
     def set_settings_store(self, store):
         self._store = store
@@ -381,6 +427,12 @@ class SettingsScreen(QWidget):
         """Load persisted settings into UI widgets."""
         if not self._store:
             return
+        self._invalidate_connection()
+        # Restoring a preference must not replay its persistence callback.
+        _restore_blockers = [QSignalBlocker(control) for control in (
+            self._tone_combo, self._length_combo, self._ai_lang_combo, self._lang_combo,
+            self._cb_findings, self._cb_startups, self._cb_risky_only,
+            self._cb_confirm_risky, self._cb_cross_volumes)]
         # Endpoint mode + address. Radios are set with signals blocked so
         # restoring the saved state can't fire the toggle handler and overwrite
         # the very values being loaded.
@@ -429,10 +481,8 @@ class SettingsScreen(QWidget):
         self._cb_startups.setChecked(self._store.get("ai_startups_enabled", True))
         self._cb_risky_only.setChecked(self._store.get("ai_explain_risky_only"))
 
-        # Cleanup safety. Recycle Bin is the only method; the store also pins
-        # this on load, and the Scan tab states it rather than offering a choice.
-        if self._store.get("perm_delete_enabled", False):
-            self._store.set_and_save("perm_delete_enabled", False)
+        # Cleanup safety. Cleanup recycles by default; permanent deletion is
+        # offered only per run, for items Windows refused to recycle.
         self._cb_confirm_risky.setChecked(self._store.get("confirm_risky_cleanup", True))
         self._cb_cross_volumes.setChecked(self._store.get("scan_cross_volumes", False))
 
@@ -551,6 +601,7 @@ class SettingsScreen(QWidget):
         of discarding it. Only ``ai_endpoint`` — the address AI calls actually
         use — is repointed.
         """
+        self._invalidate_connection()
         local = self._rb_ep_local.isChecked()
         self._save_value("ai_endpoint_mode", "local" if local else "server")
         if local:
@@ -575,6 +626,7 @@ class SettingsScreen(QWidget):
         """
         from app.services.ollama_client import is_local_endpoint
 
+        self._invalidate_connection()
         text = self._endpoint_input.text().strip()
         if not is_local_endpoint(text):
             remembered = self._store.get("ai_server_endpoint", "") if self._store else ""
@@ -584,6 +636,7 @@ class SettingsScreen(QWidget):
             self._conn_hint_lbl.setText(tr(
                 "Podbye only connects to this machine or your LAN, never to a cloud API."))
             self._conn_hint_lbl.setVisible(True)
+            self._sync_connection_hint()
             return
         self._save_value("ai_endpoint", text)
         if self._rb_ep_server.isChecked():
@@ -609,7 +662,14 @@ class SettingsScreen(QWidget):
         return f"{tier} • {tr('local')} • ~{format_model_size(size_bytes)}"
 
     def _update_library_summary(self):
-        count = self._model_combo.count()
+        # Counts what the server reported, not the dropdown: with the server
+        # down the dropdown still holds the saved model, and "1 model
+        # available" beside "Ollama installed but not running" contradicted
+        # itself.
+        count = getattr(self, "_server_model_count", None)
+        if count is None:
+            self._library_count_lbl.setText(tr("No server connected"))
+            return
         noun = tr("model") if count == 1 else tr("models")
         self._library_count_lbl.setText(f"{count} {noun} {tr('available')}")
 
@@ -627,7 +687,8 @@ class SettingsScreen(QWidget):
         # confirmed against a server, and that must not offer a Remove button.
         installed = size_bytes is not None
         if hasattr(self, "_btn_remove_model"):
-            self._btn_remove_model.setVisible(installed)
+            self._btn_remove_model.setVisible(installed and self._can_manage_models())
+        self._sync_model_management()
         self._refresh_model_facts()
 
     def _refresh_model_facts(self):
@@ -640,6 +701,8 @@ class SettingsScreen(QWidget):
         name = self._model_combo.currentText().strip()
         self._model_facts_lbl.setText("")
         self._model_facts_lbl.setVisible(False)
+        if not self._can_manage_models():
+            return
         if not name or self._model_combo.currentIndex() < 0:
             return
         endpoint = self._endpoint_input.text().strip()
@@ -678,6 +741,8 @@ class SettingsScreen(QWidget):
 
     def _confirm_remove_model(self):
         """Ask first, naming the model and what it takes up."""
+        if not self._can_manage_models():
+            return
         from PySide6.QtWidgets import QMessageBox
         from app.services.ollama_client import format_model_size
 
@@ -706,9 +771,11 @@ class SettingsScreen(QWidget):
 
     def _remove_model(self, name: str):
         """Delete off the UI thread, then re-read the library."""
+        if not self._can_manage_models():
+            return
         endpoint = self._endpoint_input.text().strip()
         self._btn_remove_model.setEnabled(False)
-        self._conn_status_lbl.setText(tr("removing {model}…", model=name))
+        self._conn_status_lbl.setText(tr("Removing model…"))
 
         def _worker():
             from app.services.ollama_client import delete_model
@@ -723,7 +790,8 @@ class SettingsScreen(QWidget):
     def _on_model_deleted(self, code: str, detail: str, name: str):
         from app.services import ollama_client as oc
 
-        self._btn_remove_model.setEnabled(True)
+        self._btn_remove_model.setEnabled(not self._pull_busy)
+        self._sync_model_management()
         if code == oc.DELETE_OK:
             # The active model may be the one just removed. Clear the stored
             # choice rather than leave ai_model naming something that is gone -
@@ -731,20 +799,20 @@ class SettingsScreen(QWidget):
             # and an empty value lets it, where a stale name would look valid.
             if self._store and self._store.get("ai_model", "") == name:
                 self._save_value("ai_model", "")
-            self._pull_status_lbl.setText(tr("{model} removed.", model=name))
-            self._pull_status_lbl.setVisible(True)
+            if not self._pull_busy:
+                self._show_pull_state(tr("Model removed"), busy=False)
             self._test_connection()
             return
 
         message = {
-            oc.DELETE_NOT_INSTALLED: tr("{model} is not in the library.", model=name),
-            oc.DELETE_NOT_FOUND: tr("{model} is not in the library.", model=name),
+            oc.DELETE_NOT_INSTALLED: tr("This model is not in the library."),
+            oc.DELETE_NOT_FOUND: tr("This model is not in the library."),
             oc.DELETE_REFUSED: tr("Podbye only manages models on a local or LAN server."),
             oc.DELETE_OFFLINE: tr("No answer from the server. Nothing was removed."),
-        }.get(code, tr("Could not remove {model}: {reason}",
-                       model=name, reason=detail or tr("unknown error")))
-        self._pull_status_lbl.setText(message)
-        self._pull_status_lbl.setVisible(True)
+            oc.DELETE_UNSUPPORTED: tr("Model downloads and removal require an Ollama server."),
+        }.get(code, tr("The server could not remove the model. Check the server and try again."))
+        self._show_pull_error(message, detail, title=tr("Model removal failed"),
+                              preserve_progress=True)
         # Whatever happened, show the library as it really is now.
         self._test_connection()
 
@@ -784,13 +852,20 @@ class SettingsScreen(QWidget):
                                  timer._settings_slider.value())
 
     def closeEvent(self, event):
+        self._invalidate_connection()
         self._flush_pending_sliders()
+        if self._download.parent() is self and self._download.is_running:
+            if not self.stop_background_work(500):
+                event.ignore()
+                return
         super().closeEvent(event)
 
     def stop_background_work(self, _timeout_ms: int = 0) -> bool:
-        """Participate in the shell shutdown sweep by flushing UI-only work."""
+        """Request cancellation and truthfully report whether HTTP work exited."""
         self._flush_pending_sliders()
-        return True
+        if self._download.is_running:
+            self._cancel_pull()
+        return self._download.wait(_timeout_ms)
 
     def _save_model(self):
         model_text = self._model_combo.currentText()
@@ -884,6 +959,7 @@ class SettingsScreen(QWidget):
 
         self._rows_built = True
         self._apply_description_layout()
+        self._apply_model_facts_layout()
 
     def open_section(self, sec_id: str):
         """Show one settings section by id, for callers outside this screen.
@@ -900,6 +976,41 @@ class SettingsScreen(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._apply_description_layout()
+        self._apply_model_facts_layout()
+        self._sync_connection_hint()
+
+    def _apply_model_facts_layout(self):
+        if not getattr(self, "_rows_built", False):
+            return
+        beside = self.width() >= _MODEL_FACTS_SIDE_MIN_WIDTH
+        if beside == self._model_facts_beside:
+            return
+        self._model_facts_beside = beside
+        facts = self._model_facts_lbl
+        if beside:
+            self._model_column.removeWidget(facts)
+            self._model_row.insertWidget(self._model_row.count() - 1, facts, 1,
+                                         Qt.AlignLeft | Qt.AlignVCenter)
+        else:
+            self._model_row.removeWidget(facts)
+            self._model_column.insertWidget(1, facts)
+
+    def _sync_connection_hint(self):
+        label = getattr(self, "_conn_hint_lbl", None)
+        if label is not None:
+            label.setMinimumHeight(0)
+            label.setMinimumHeight(max(0, label.heightForWidth(min(360, max(1, label.width())))))
+            parent = label.parentWidget()
+            layout = parent.layout()
+            top = layout.itemAt(0).layout()
+            top_height = max((max(widget.minimumSizeHint().height(), widget.minimumHeight(), widget.sizeHint().height(),
+                                  widget.height() if isinstance(widget, QPushButton) else 0)
+                              for index in range(top.count())
+                              if (widget := top.itemAt(index).widget()) is not None and not widget.isHidden()), default=0)
+            height = top_height + (layout.spacing() + label.minimumHeight() if not label.isHidden() else 0)
+            parent.setMinimumHeight(height)
+            if parent.parentWidget() is not None:
+                parent.parentWidget().setMinimumHeight(height)
 
     def _description_labels(self) -> list:
         """Every row description on the screen, found once and kept.
@@ -937,7 +1048,12 @@ class SettingsScreen(QWidget):
             else:
                 d.pb_row.removeWidget(d)
                 d.pb_holder.setMinimumWidth(0)
-                d.pb_label_col.addWidget(d)
+                # The first call in a narrow window finds it already here.
+                # Adding it again makes Qt delete its layout item, which PySide
+                # has wrapped, leaving a dangling wrapper that a later object
+                # at the same address is handed - a native crash.
+                if d.pb_label_col.indexOf(d) < 0:
+                    d.pb_label_col.addWidget(d)
             d.setFixedWidth(width)
             # Re-reserved on every move: a QLabel in a box layout is offered
             # its one-line size hint, and the height it needs is not a property
@@ -1130,6 +1246,7 @@ class SettingsScreen(QWidget):
         self._endpoint_input.setFixedWidth(280)
         self._endpoint_input.setPlaceholderText("http://192.168.1.50:11434")
         self._endpoint_input.editingFinished.connect(self._on_endpoint_edited)
+        self._endpoint_input.textEdited.connect(self._invalidate_connection)
         ep_w = QWidget()
         ep_h = QHBoxLayout(ep_w)
         ep_h.setContentsMargins(0, 0, 0, 0)
@@ -1216,7 +1333,7 @@ class SettingsScreen(QWidget):
         self._conn_hint_lbl.setObjectName("Dim")
         self._conn_hint_lbl.setStyleSheet("font-size: 11px;")
         self._conn_hint_lbl.setWordWrap(True)
-        self._conn_hint_lbl.setMaximumWidth(360)
+        self._conn_hint_lbl.setFixedWidth(360)
         self._conn_hint_lbl.setVisible(False)
         conn_v.addWidget(self._conn_hint_lbl)
 
@@ -1247,10 +1364,13 @@ class SettingsScreen(QWidget):
         # stopped. Nothing here starts on its own: the id is typed or picked,
         # and the button is pressed.
         dl_w = QWidget()
+        self._pull_box = dl_w
         dl_v = QVBoxLayout(dl_w)
         dl_v.setContentsMargins(0, 0, 0, 0)
         dl_v.setSpacing(6)
-        dl_top = QHBoxLayout()
+        self._pull_controls = QWidget()
+        dl_top = QHBoxLayout(self._pull_controls)
+        dl_top.setContentsMargins(0, 0, 0, 0)
         dl_top.setSpacing(8)
         # A plain field, not an editable combo. An editable QComboBox carries
         # its own nested QLineEdit, which starts a few pixels inside the frame
@@ -1262,6 +1382,7 @@ class SettingsScreen(QWidget):
         self._pull_input.setFixedWidth(_VALUE_COL_WIDTH)
         self._pull_input.setPlaceholderText(tr("model id, e.g. gemma3:4b"))
         self._pull_input.setStyleSheet(self._endpoint_input.styleSheet())
+        self._styled_inputs.append(self._pull_input)
         self._pull_input.returnPressed.connect(self._start_pull)
         dl_top.addWidget(self._pull_input)
         self._btn_download = QPushButton(tr("Download"))
@@ -1282,7 +1403,7 @@ class SettingsScreen(QWidget):
         self._btn_cancel_pull.clicked.connect(self._cancel_pull)
         dl_top.addWidget(self._btn_cancel_pull)
         dl_top.addStretch()
-        dl_v.addLayout(dl_top)
+        dl_v.addWidget(self._pull_controls)
 
         self._pull_bar = QProgressBar()
         self._pull_bar.setTextVisible(False)
@@ -1296,7 +1417,8 @@ class SettingsScreen(QWidget):
         self._pull_status_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 11px;")
         self._pull_status_lbl.setWordWrap(True)
-        self._pull_status_lbl.setMaximumWidth(360)
+        self._pull_status_lbl.setFixedWidth(360)
+        self._pull_status_lbl.setTextFormat(Qt.PlainText)
         self._pull_status_lbl.setVisible(False)
         dl_v.addWidget(self._pull_status_lbl)
 
@@ -1307,6 +1429,9 @@ class SettingsScreen(QWidget):
                "gigabytes of disk space, and nothing downloads until you "
                "press Download."),
             dl_w))
+        # The aligned outer holder must propagate the download widget's
+        # minimum size to the row and scroll content, not just its size hint.
+        dl_w.parentWidget().layout().setVerticalSizeConstraint(QLayout.SetMinimumSize)
 
         # Local-only disclosure
         disc = QLabel(
@@ -1338,7 +1463,7 @@ class SettingsScreen(QWidget):
         model_v.setSpacing(4)
         model_row = QHBoxLayout()
         model_row.setContentsMargins(0, 0, 0, 0)
-        model_row.setSpacing(8)
+        model_row.setSpacing(_MODEL_ROW_SPACING)
         model_row.addWidget(self._model_combo)
         # Podbye can add several gigabytes of model from the row above this
         # one. Being unable to take it off again is a strange gap in a tool
@@ -1373,13 +1498,12 @@ class SettingsScreen(QWidget):
         self._model_facts_lbl.setWordWrap(True)
         self._model_facts_lbl.setMinimumWidth(_FACTS_COL_MIN_WIDTH)
         self._model_facts_lbl.setMaximumWidth(_FACTS_COL_MAX_WIDTH)
-        # Beside the control rather than under it. This row was a 280px
-        # dropdown and a button in a window most often 1900px wide, with the
-        # facts stacked underneath in a narrow ribbon and the whole right of
-        # the row empty.
         model_row.addWidget(self._model_facts_lbl, 1, Qt.AlignLeft | Qt.AlignVCenter)
         model_row.addStretch()
         model_v.addLayout(model_row)
+        self._model_row = model_row
+        self._model_column = model_v
+        self._model_facts_beside = True
         model_v.addWidget(self._model_meta_lbl)
         # Freshness guidance — explanation quality is bounded by the model's
         # knowledge cutoff. A model trained before an app existed can't identify
@@ -1517,6 +1641,7 @@ class SettingsScreen(QWidget):
         timeout_hint = QLabel(tr("Lower = quicker recovery if a model stalls"))
         timeout_hint.setObjectName("Muted")
         timeout_hint.setStyleSheet(self._helper_style())
+        timeout_hint.setWordWrap(True)
         timeout_h.addWidget(timeout_hint)
         perf_lay.addLayout(_setting_row(
             tr("Emergency AI timeout"),
@@ -1545,6 +1670,7 @@ class SettingsScreen(QWidget):
         conc_hint = QLabel(tr("1 = quieter · 3 = recommended · 5+ = aggressive"))
         conc_hint.setObjectName("Muted")
         conc_hint.setStyleSheet(self._helper_style())
+        conc_hint.setWordWrap(True)
         conc_h.addWidget(conc_hint)
         perf_lay.addLayout(_setting_row(
             tr("Max simultaneous AI explanations"),
@@ -1581,13 +1707,13 @@ class SettingsScreen(QWidget):
         self._cb_confirm_risky.setChecked(True)
         self._cb_confirm_risky.toggled.connect(lambda checked: self._save_value("confirm_risky_cleanup", checked))
         # Off skips the question only for Safe and Optional items. Anything
-        # that needs review, or sits in a cloud-sync folder, is always asked
+        # that needs review, or sits in a recognized cloud-sync folder, is asked
         # about - the dialog enforces that, and this sentence has to say so.
         s_lay.addLayout(_setting_row(
             tr("Confirm every cleanup"),
             tr("When off, a cleanup of only Safe and Optional items starts "
                "without asking. Items that need review, and items in a "
-               "cloud-sync folder, are always confirmed first."),
+               "recognized cloud-sync folder, are always confirmed first."),
             self._cb_confirm_risky,
         ))
 
@@ -1597,8 +1723,7 @@ class SettingsScreen(QWidget):
             lambda checked: self._save_value("scan_cross_volumes", checked))
         s_lay.addLayout(_setting_row(
             tr("Scan across drives"),
-            tr("Follow into other drives and volumes (mounted disks, junctions). "
-               "Off keeps each scan on the drive you picked."),
+            tr("Allow other volumes in a scan. Links and junctions are always skipped."),
             self._cb_cross_volumes,
         ))
 
@@ -1737,7 +1862,8 @@ class SettingsScreen(QWidget):
 
     def _stop_keeping(self, path: str):
         from app.services import keep_list
-        keep_list.unkeep(path)
+        if not keep_list.unkeep(path):
+            self._show_persistence_error()
         self._refresh_kept_paths()
 
     def _build_about(self) -> QWidget:
@@ -2070,6 +2196,7 @@ class SettingsScreen(QWidget):
 
     def _test_connection(self):
         """Test Ollama connection in background thread."""
+        token = self._connection_request()
         self._btn_test.setEnabled(False)
         self._btn_refresh_models.setEnabled(False)
         self._conn_status_lbl.setText(tr("testing…"))
@@ -2086,7 +2213,7 @@ class SettingsScreen(QWidget):
             r = probe(endpoint, discover=discover)
             try:
                 self._conn_result.result.emit(
-                    r["status"], r["backend"], r["models"], r["runtime_path"],
+                    token, r["status"], r["backend"], r["models"], r["runtime_path"],
                     r["endpoint"])
             except RuntimeError:
                 # The screen was torn down while the probe was in flight — a
@@ -2109,6 +2236,17 @@ class SettingsScreen(QWidget):
         """
         from app.services import ollama_client as oc
 
+        # A probe of a silent loopback address answers about the Ollama
+        # install on this machine. For an address the user typed in Server
+        # mode that is advice about something else: say what is true of the
+        # address instead.
+        if (status in (oc.STATUS_NOT_RUNNING, oc.STATUS_NOT_INSTALLED)
+                and self._is_custom_server_address()):
+            return (tr("no answer from that address"), "risk",
+                    tr("Nothing answered at the address entered above. Check "
+                       "the address and port, and that the AI server there is "
+                       "running, then press Test. To use a runtime on this "
+                       "computer at its usual address, choose Local."))
         if status == oc.STATUS_ONLINE:
             label = oc.BACKEND_LABELS.get(backend, backend)
             return (tr("connected · {backend} · {n} model(s)", backend=label, n=count),
@@ -2148,11 +2286,77 @@ class SettingsScreen(QWidget):
             return (tr("refused · not a local address"), "risk",
                     tr("Podbye only connects to this machine or your LAN, "
                        "never to a cloud API."))
+        if status == oc.STATUS_INVALID_RESPONSE:
+            return (tr("Invalid response from model server"), "risk",
+                    tr("Check the runtime's model list response, then press Test."))
         return (tr("unknown state"), "risk", "")
+
+    def _is_custom_server_address(self) -> bool:
+        """Server mode, with an address other than Ollama's own on this machine."""
+        from urllib.parse import urlsplit
+        from app.services import ollama_client as oc
+        server = getattr(self, "_rb_ep_server", None)
+        if server is None or not server.isChecked():
+            return False
+        endpoint = self._endpoint_input.text().strip()
+        try:
+            port = urlsplit(endpoint).port
+        except ValueError:
+            return True
+        default_port = urlsplit(oc.LOCAL_ENDPOINT).port
+        return not (oc.is_loopback_endpoint(endpoint) and port == default_port)
+
+    def _invalidate_connection(self, *_args):
+        self._connection_generation += 1
+        self._management_backend = self._management_endpoint = ""
+        self._ollama_exe = ""
+        for name in ("_btn_test", "_btn_refresh_models"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setEnabled(True)
+        self._sync_model_management()
+
+    def _can_manage_models(self):
+        from app.services import ollama_client as oc
+        return (self._management_backend == oc.BACKEND_OLLAMA
+                and self._management_endpoint == self._endpoint_input.text().strip())
+
+    def _sync_model_management(self):
+        if not hasattr(self, "_btn_download"):
+            return
+        allowed = self._can_manage_models()
+        hint = "" if allowed else tr("Model downloads and removal require an Ollama server.")
+        self._btn_download.setEnabled(allowed and not self._pull_busy)
+        self._btn_download.setToolTip(hint)
+        self._btn_remove_model.setEnabled(allowed and not self._pull_busy)
+        installed = self._model_combo.currentIndex() >= 0 and self._model_combo.currentData() is not None
+        self._btn_remove_model.setVisible(allowed and installed)
+        self._btn_remove_model.setToolTip(hint)
+
+    def _connection_request(self):
+        self._invalidate_connection()
+        return (self._connection_generation, self._rb_ep_local.isChecked(),
+                self._endpoint_input.text().strip())
+
+    def _on_probe_result(self, token, status, backend, models, runtime_path, endpoint):
+        current = (self._connection_generation, self._rb_ep_local.isChecked(),
+                   self._endpoint_input.text().strip())
+        if token != current:
+            return
+        self._on_connection_result(status, backend, models, runtime_path, endpoint)
 
     def _on_connection_result(self, status: str, backend: str, models: list,
                               runtime_path: str, endpoint: str = ""):
         from app.services import ollama_client as oc
+        try:
+            models = oc.validated_models(models, strict=True)
+        except ValueError:
+            models, status = [], oc.STATUS_INVALID_RESPONSE
+        if not isinstance(status, str) or not isinstance(backend, str):
+            status, backend = oc.STATUS_INVALID_RESPONSE, ""
+        if not isinstance(endpoint, str):
+            endpoint, status = "", oc.STATUS_INVALID_RESPONSE
+        runtime_path = runtime_path if isinstance(runtime_path, str) else ""
 
         # Discovery may have found the runtime on a different port than the one
         # configured. Adopt it, or AI calls would keep going to the dead address.
@@ -2162,6 +2366,10 @@ class SettingsScreen(QWidget):
 
         self._btn_test.setEnabled(True)
         self._btn_refresh_models.setEnabled(True)
+        self._management_backend = backend if status in (oc.STATUS_ONLINE, oc.STATUS_NO_MODELS) else ""
+        self._management_endpoint = self._endpoint_input.text().strip()
+        self._server_model_count = (len(models) if status in (oc.STATUS_ONLINE, oc.STATUS_NO_MODELS)
+                                    else None)
 
         text, colour_key, hint = self._connection_message(
             status, backend, len(models))
@@ -2177,23 +2385,34 @@ class SettingsScreen(QWidget):
         # Offer to start a runtime that is installed but stopped — the one case
         # where the user's next action is a single click rather than a decision.
         self._ollama_exe = runtime_path
+        custom = self._is_custom_server_address()
         self._btn_start_ollama.setVisible(status == oc.STATUS_NOT_RUNNING
-                                          and bool(runtime_path))
+                                          and bool(runtime_path) and not custom)
 
         # Only where there is nothing to talk to. Offering "Get Ollama" beside
         # a connected server, or beside one that is merely stopped, would tell
         # the user to install what they already have.
         for btn in getattr(self, "_runtime_links", ()):
-            btn.setVisible(status == oc.STATUS_NOT_INSTALLED)
+            btn.setVisible(status == oc.STATUS_NOT_INSTALLED and not custom)
 
         if models:
             # Block signals so repopulating does not fire _save_model and
             # overwrite the stored model with a transient selection.
             self._model_combo.blockSignals(True)
+            incompatible = set()
             try:
                 self._model_combo.clear()
                 for m in models:
                     self._model_combo.addItem(m["name"], m.get("size", 0))
+                    if m.get("generates") is False:
+                        # Listed, because it is installed; not selectable,
+                        # because every request to it would fail.
+                        incompatible.add(m["name"])
+                        item = self._model_combo.model().item(self._model_combo.count() - 1)
+                        if item is not None:
+                            item.setEnabled(False)
+                            item.setToolTip(tr("This model cannot write text answers "
+                                               "(it is an embedding model)."))
                 saved_model = self._store.get("ai_model", "") if self._store else ""
                 matched = False
                 for i in range(self._model_combo.count()):
@@ -2220,19 +2439,42 @@ class SettingsScreen(QWidget):
             # pointing at the missing one, so Settings looked healthy and every
             # explanation failed with "model not found". Adopt what is actually
             # there, persist it, and say which one changed.
-            if not matched and self._store:
-                adopted = self._model_combo.itemText(0)
+            usable = [m["name"] for m in models if m["name"] not in incompatible]
+            if not matched and self._store and usable:
+                # Only a model that can answer. An embedding model listed
+                # first used to be adopted, and every explanation then failed
+                # with "HTTP 400".
+                adopted = usable[0]
+                self._model_combo.blockSignals(True)
+                self._model_combo.setCurrentIndex(self._model_combo.findText(adopted))
+                self._model_combo.blockSignals(False)
                 self._save_value("ai_model", adopted)
                 if saved_model:
                     hint = tr("\"{old}\" is no longer on this server — switched to "
                               "\"{new}\".", old=saved_model, new=adopted)
                     self._conn_hint_lbl.setText(hint)
                     self._conn_hint_lbl.setVisible(True)
+            elif not matched and self._store:
+                self._model_combo.blockSignals(True)
+                self._model_combo.setCurrentIndex(-1)
+                self._model_combo.blockSignals(False)
+                self._conn_hint_lbl.setText(tr(
+                    "None of the models on this server can write text answers; they look "
+                    "like embedding models. Download a chat model to use AI explanations."))
+                self._conn_hint_lbl.setVisible(True)
+            elif matched and saved_model in incompatible:
+                self._conn_hint_lbl.setText(tr(
+                    "\"{model}\" cannot write text answers (it is an embedding model). "
+                    "Choose another model.", model=saved_model))
+                self._conn_hint_lbl.setVisible(True)
         else:
             self._show_no_models()
 
         self._update_library_summary()
         self._update_model_meta()
+        self._sync_model_management()
+        self._sync_connection_hint()
+        QTimer.singleShot(0, self, self._sync_connection_hint)
 
     # ── Model download ───────────────────────────────────────────
 
@@ -2244,15 +2486,16 @@ class SettingsScreen(QWidget):
         """Download the entered model. One press, one download, never automatic."""
         from app.services import ollama_client as oc
 
+        if not self._can_manage_models():
+            return
+        if self._pull_busy:
+            return  # includes the interval before queued completion arrives
         model = self._pull_input.text().strip()
         if not oc.is_valid_model_id(model):
             self._show_pull_state(
                 tr("That is not a model id. Try something like gemma3:4b."),
                 busy=False)
             return
-        if self._pull_thread is not None and self._pull_thread.is_alive():
-            return                      # already downloading; Stop first
-
         endpoint = self._pull_endpoint()
         installed = {self._model_combo.itemText(i)
                      for i in range(self._model_combo.count())}
@@ -2261,10 +2504,10 @@ class SettingsScreen(QWidget):
             # looks like a no-op download. Say so and select it instead.
             self._select_model(model)
             self._show_pull_state(
-                tr("{model} is already installed.", model=model), busy=False)
+                tr("Model already installed"), busy=False)
             return
 
-        free = oc.free_space_bytes()
+        free = oc.free_space_bytes() if oc.uses_local_model_storage(endpoint) else 0
         space_note = (tr(" · {free} free", free=_format_bytes(free))
                       if free else "")
         self._pull_cancel = False
@@ -2272,19 +2515,7 @@ class SettingsScreen(QWidget):
         self._show_pull_state(tr("starting…") + space_note, busy=True)
         self._pull_bar.setRange(0, 0)          # indeterminate until a size arrives
 
-        def _worker():
-            code, detail = oc.pull_model(
-                endpoint, model,
-                on_progress=lambda st, c, t: self._emit_pull_progress(st, c, t),
-                should_cancel=lambda: self._pull_cancel,
-            )
-            try:
-                self._pull_result.done.emit(code, detail)
-            except RuntimeError:
-                pass                     # the screen went away mid-download
-
-        self._pull_thread = threading.Thread(target=_worker, daemon=True)
-        self._pull_thread.start()
+        self._download.start(endpoint, model)
 
     def _emit_pull_progress(self, status: str, completed: int, total: int):
         try:
@@ -2296,45 +2527,87 @@ class SettingsScreen(QWidget):
         """Stop reading the download. Says "stopping", not "deleted"."""
         self._pull_cancel = True
         self._pull_status_lbl.setText(tr("stopping…"))
+        self._btn_cancel_pull.setEnabled(False)
+        self._sync_pull_layout()
 
     def _show_pull_state(self, text: str, busy: bool):
+        self._pull_busy = busy
         self._pull_status_lbl.setText(text)
         self._pull_status_lbl.setVisible(bool(text))
         self._pull_bar.setVisible(busy)
         self._btn_cancel_pull.setVisible(busy)
         self._btn_download.setEnabled(not busy)
+        self._pull_input.setEnabled(not busy)
+        self._btn_cancel_pull.setEnabled(busy)
+        self._btn_remove_model.setEnabled(not busy)
+        self._sync_model_management()
+        self._sync_pull_layout()
+
+    def _sync_pull_layout(self):
+        # A word-wrapped QLabel's one-line size hint is insufficient inside
+        # the top-aligned Settings holder. Reserve its actual wrapped height
+        # and a separate full-height control row before the thin progress bar.
+        height = max(_ACTION_HEIGHT, self._btn_download.minimumSizeHint().height(),
+                     self._btn_cancel_pull.minimumSizeHint().height())
+        self._pull_controls.setMinimumHeight(height)
+        if not self._pull_bar.isHidden():
+            height += self._pull_bar.height() + 6
+        if not self._pull_status_lbl.isHidden():
+            # heightForWidth includes the previous minimum; clear it before
+            # measuring so a short status can shrink after a long one.
+            self._pull_status_lbl.setMinimumHeight(0)
+            lines = max(0, self._pull_status_lbl.heightForWidth(360))
+            self._pull_status_lbl.setMinimumHeight(lines)
+            height += lines + 6
+        self._pull_box.setMinimumHeight(height)
+        self._pull_box.updateGeometry()
 
     def _on_pull_progress(self, status: str, completed: int, total: int):
         """Only ever shows figures the server sent. Nothing is estimated."""
+        if self._pull_cancel:
+            return
+        # Backend phases can contain blob digests or lengthy diagnostics.
+        # Keep real byte counts, but translate size-free phases into UI text.
+        phase = status.lower()
+        message = (tr("Preparing download…") if phase == "pulling manifest"
+                   else tr("Verifying download…") if phase.startswith("verifying")
+                   else tr("Finishing download…") if phase == "success" or phase.startswith("writing")
+                   else tr("Downloading model…"))
         if total > 0:
+            completed = max(0, min(completed, total))
             self._pull_saw_total = True
             self._pull_bar.setRange(0, 100)
             self._pull_bar.setValue(int(completed * 100 / total))
             self._pull_status_lbl.setText(tr(
-                "{status} · {done} of {total}", status=status,
+                "Downloading layer · {percent}% · {done} of {total}",
+                percent=int(completed * 100 / total),
                 done=_format_bytes(completed), total=_format_bytes(total)))
         elif not self._pull_saw_total:
             # No size yet, so nothing to be a percentage of.
             self._pull_bar.setRange(0, 0)
-            self._pull_status_lbl.setText(status)
+            self._pull_status_lbl.setText(message)
         else:
             # A size was known and the trailing lines ("verifying", "success")
             # carry none. Dropping back to a sweeping bar there reads as the
             # download restarting, so the last known fill stays put.
-            self._pull_status_lbl.setText(status)
+            self._pull_status_lbl.setText(message)
         self._pull_status_lbl.setVisible(True)
+        self._sync_pull_layout()
 
     def _on_pull_done(self, code: str, detail: str):
         from app.services import ollama_client as oc
 
-        self._pull_thread = None
         if code == oc.PULL_OK:
             self._show_pull_state(
-                tr("{model} installed.", model=detail), busy=False)
+                tr("Model downloaded successfully"), busy=False)
             # Refresh the library from the server rather than adding a row by
             # hand: the list on screen must be what Ollama actually has.
-            self._pending_select_model = detail
-            self._test_connection()
+            same_endpoint = (not self._download.endpoint or
+                             self._download.endpoint == self._pull_endpoint())
+            if same_endpoint:
+                self._pending_select_model = detail
+            if same_endpoint and not getattr(self.window(), "_shutting_down", False):
+                self._test_connection()
             return
         if code == oc.PULL_CANCELLED:
             self._show_pull_state(
@@ -2344,18 +2617,19 @@ class SettingsScreen(QWidget):
                 tr("Stopped monitoring the download. Ollama may keep partial "
                    "data and resume it later."), busy=False)
             return
+        if code == oc.PULL_UNSUPPORTED:
+            self._show_pull_error(tr("Model downloads and removal require an Ollama server."), detail)
+            return
         if code == oc.PULL_NO_SPACE:
             need, free = (detail.split("/") + ["0", "0"])[:2]
-            self._show_pull_state(tr(
-                "Not enough disk space — this model needs {need} and {free} "
-                "is free. Nothing was downloaded.",
+            self._show_pull_error(tr(
+                "Not enough disk space. This layer needs {need}, but only {free} "
+                "is free. Free space on the Ollama server and try again. Partial data may remain.",
                 need=_format_bytes(int(need or 0)),
-                free=_format_bytes(int(free or 0))), busy=False)
+                free=_format_bytes(int(free or 0))), detail)
             return
         if code == oc.PULL_OFFLINE:
-            self._show_pull_state(
-                tr("Lost contact with the server. Nothing was installed."),
-                busy=False)
+            self._show_pull_error(tr("Lost contact with the server. Check that Ollama is running and retry. Partial data may remain."), detail)
             return
         if code == oc.PULL_BAD_ID:
             self._show_pull_state(
@@ -2363,13 +2637,42 @@ class SettingsScreen(QWidget):
                 busy=False)
             return
         if code == oc.PULL_REFUSED:
-            self._show_pull_state(
-                tr("Podbye only downloads through a local or LAN server."),
-                busy=False)
+            self._show_pull_error(tr("Podbye only downloads through a local or LAN server. Check the endpoint in Settings."), detail)
             return
-        self._show_pull_state(
-            tr("Download failed: {reason}", reason=detail or tr("unknown error")),
-            busy=False)
+        reason = detail.lower()
+        upgrade = "ollama" in reason and any(s in reason for s in ("newer version", "newer ollama", "update ollama"))
+        if upgrade:
+            message = tr("Your Ollama version is too old to download this model. Update Ollama and try again.")
+        elif "does not exist" in reason or "not found" in reason or "http 404" in reason:
+            message = tr("This model was not found. Check the model name and tag in Ollama's library, then try again.")
+        elif "space" in reason and ("no " in reason or "enough" in reason):
+            message = tr("Ollama ran out of disk space. Free space on the model server and retry. Partial data may remain.")
+        else:
+            message = tr("Ollama could not finish the download. Check the model name, the server's connection and available disk space, then retry. Partial data may remain.")
+        self._show_pull_error(message, detail, upgrade=upgrade)
+
+    def _show_pull_error(self, message: str, detail: str, *, upgrade=False,
+                         title=None, preserve_progress=False):
+        from PySide6.QtWidgets import QMessageBox
+        from app.version import OLLAMA_URL
+        if detail:
+            logging.getLogger(__name__).warning("Model operation failed: %s", detail[:8000].replace("\n", "\\n"))
+        if not (preserve_progress and self._pull_busy):
+            self._show_pull_state("", busy=False)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(tr("Ollama update required") if upgrade else title or tr("Model download failed"))
+        box.setTextFormat(Qt.PlainText)
+        box.setText(message)
+        box.setStandardButtons(QMessageBox.Ok)
+        box.setDefaultButton(QMessageBox.Ok)
+        action = None
+        if upgrade:
+            action = box.addButton(tr("Update Ollama"), QMessageBox.ActionRole)
+            action.setToolTip(OLLAMA_URL)
+        box.exec()
+        if action is not None and box.clickedButton() == action:
+            self._open_external(OLLAMA_URL)
 
     def _select_model(self, name: str):
         """Select *name* in the library list and persist it, if it is there."""
@@ -2410,6 +2713,7 @@ class SettingsScreen(QWidget):
 
     def _auto_test_connection(self):
         """Silently test the saved endpoint in background on startup."""
+        token = self._connection_request()
         endpoint = self._endpoint_input.text().strip()
         discover = self._rb_ep_local.isChecked()
         if not endpoint and not discover:
@@ -2421,7 +2725,7 @@ class SettingsScreen(QWidget):
             r = probe(endpoint, discover=discover)
             try:
                 self._conn_result.result.emit(
-                    r["status"], r["backend"], r["models"], r["runtime_path"],
+                    token, r["status"], r["backend"], r["models"], r["runtime_path"],
                     r["endpoint"])
             except RuntimeError:
                 pass  # Qt object already destroyed during shutdown

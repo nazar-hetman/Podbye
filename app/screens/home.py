@@ -27,10 +27,11 @@ from app.state.session_store import (
     load_session_by_id,
     load_session_summary,
     load_summary,
+    with_current_classification,
 )
 from app.models.finding import _format_size, split_size
 from app.models.risk import normalize_risk, normalized_risk_totals
-from app.widgets.controls import style_container
+from app.widgets.controls import ElidedLabel, style_container
 from app.themes.theme_manager import get_palette, theme_signaller
 from app.i18n import tr
 
@@ -79,7 +80,7 @@ def _session_display_unit(s: dict) -> str:
 # ai_status values an item can carry (models/smart_entity.py). "none" and
 # "disabled" mean the item never entered the AI queue.
 _AI_EXPLAINED = ("ready", "done")
-_AI_IN_FLIGHT = ("pending", "analyzing")
+_AI_IN_FLIGHT = ("pending", "analyzing", "stopping")
 _AI_ATTEMPTED = _AI_EXPLAINED + _AI_IN_FLIGHT + ("failed", "error", "cancelled")
 
 
@@ -124,6 +125,17 @@ def _scope_label(target: str) -> str:
     path passes through unchanged.
     """
     return tr(target) if target else "—"
+
+
+def _add_session_details(layout, lines, *, target_line: int):
+    details = QVBoxLayout()
+    details.setSpacing(0)
+    color = get_palette().get("text_dim", "#8a9b8f")
+    for index, text in enumerate(lines):
+        label = ElidedLabel(text, mode=Qt.ElideMiddle) if index == target_line else QLabel(text)
+        label.setStyleSheet(f"{_MONO} font-size: 11px; color: {color};")
+        details.addWidget(label)
+    layout.addLayout(details)
 
 
 def _unit_label(unit: str) -> str:
@@ -220,7 +232,7 @@ class HomeScreen(QWidget):
         title.setObjectName("SectionHeader")
         apply_tactical_label(title, font_size=16, letter_spacing=4)
         title_col.addWidget(title)
-        self._header_sub = QLabel(tr("Session overview"))
+        self._header_sub = ElidedLabel(tr("Session overview"), mode=Qt.ElideMiddle)
         self._header_sub.setObjectName("Dim")
         self._header_sub.setStyleSheet("font-size: 12px;")
         title_col.addWidget(self._header_sub)
@@ -305,7 +317,8 @@ class HomeScreen(QWidget):
             self._update_header_live()
             return
 
-        session = load_session_summary()
+        # Counts as Findings will show them, for a scan it re-judges on opening.
+        session = with_current_classification(load_session_summary(), last_run=True)
 
         if session:
             status = session.get("status", "completed")
@@ -346,14 +359,18 @@ class HomeScreen(QWidget):
     def _build_lifetime_banner(self):
         """Cumulative 'all-time impact' card: space freed + usage counts.
 
-        Reads the running totals from summary.json. Hidden on a fresh install
+        Scan totals come from summary.json; cleanup totals from the cleanup
+        records themselves, the same figures History shows, split into what
+        went to the Recycle Bin and what was deleted. Hidden on a fresh install
         (nothing freed, scanned, or cleaned yet) so it never shows an empty brag.
         """
+        from app.state.session_store import cleanup_totals
         s = load_summary()
-        freed    = int(s.get("total_recovered_bytes", 0) or 0)
+        totals = cleanup_totals()
+        freed    = totals["cleaned_bytes"]
         scans    = int(s.get("analyze_sessions", 0) or 0)
-        cleanups = int(s.get("cleanup_sessions", 0) or 0)
-        items    = int(s.get("total_cleanup_items", 0) or 0)
+        cleanups = totals["cleanups"]
+        items    = totals["cleaned_items"]
         analyzed = int(s.get("total_scanned_bytes", 0) or 0)
         if not (freed or scans or cleanups):
             return
@@ -393,13 +410,24 @@ class HomeScreen(QWidget):
         hero_lbl.setObjectName("Dim")
         hero_lbl.setStyleSheet("font-size: 11px;")
         hero.addWidget(hero_lbl)
+        # Recycled bytes are still on the drive until the bin is emptied, and
+        # Podbye never re-measures free space, so the split is stated rather
+        # than one figure that reads as space already won back.
+        split = QLabel(tr("{recycled} recycled · {deleted} permanently deleted",
+                          recycled=_format_size(totals["recycled_bytes"]),
+                          deleted=_format_size(totals["permanent_bytes"])))
+        split.setObjectName("Muted")
+        split.setStyleSheet("font-size: 10px;")
+        split.setToolTip(tr("Recycled files still use disk space until the Recycle Bin is "
+                            "emptied. Podbye does not re-measure the drive after a cleanup."))
+        hero.addWidget(split)
         row.addLayout(hero)
         row.addStretch()
 
         for value, label in [
             (f"{scans:,}",            tr("scans")),
             (f"{cleanups:,}",         tr("cleanups")),
-            (f"{items:,}",            tr("items removed")),
+            (f"{items:,}",            tr("items cleaned")),
             (_format_size(analyzed),  tr("analyzed")),
         ]:
             row.addLayout(self._mini_stat(value, label))
@@ -560,7 +588,9 @@ class HomeScreen(QWidget):
         fc_sub.setObjectName("Dim")
         fc_sub.setStyleSheet("font-size: 11px;")
         fc_lay.addWidget(fc_sub)
-        fc.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        # Fill the row's height. Fixed, the shorter cards were centred beside
+        # TOTAL SIZE (which has the risk bar) and sat 8 px lower than it.
+        fc.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cards_row.addWidget(fc, stretch=1)
 
         # AI PROCESSING card
@@ -586,7 +616,7 @@ class HomeScreen(QWidget):
         ac_sub.setObjectName("Dim")
         ac_sub.setStyleSheet("font-size: 11px;")
         ac_lay.addWidget(ac_sub)
-        ac.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        ac.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cards_row.addWidget(ac, stretch=1)
 
         self._dynamic_container.addLayout(cards_row)
@@ -633,16 +663,13 @@ class HomeScreen(QWidget):
         count    = s.get("scanned_count", 0)
 
         _p = get_palette()
-        details = QLabel(
-            tr("Type: {mode} ANALYSIS", mode=mode.upper()) + "\n" +
-            tr("Scope: {target}", target=_scope_label(s.get("target", ""))) + "\n" +
+        _add_session_details(lay, (
+            tr("Type: {mode} ANALYSIS", mode=mode.upper()),
+            tr("Scope: {target}", target=_scope_label(s.get("target", ""))),
             tr("Files scanned: {count:,} | Size analyzed: {size}",
-               count=count, size=_format_size(s.get("total_size", 0))) + "\n" +
-            tr("Duration: {duration}", duration=duration)
-        )
-        details.setStyleSheet(f"{_MONO} font-size: 11px; color: {_p.get('text_dim', '#8a9b8f')};")
-        details.setWordWrap(True)
-        lay.addWidget(details)
+               count=count, size=_format_size(s.get("total_size", 0))),
+            tr("Duration: {duration}", duration=duration),
+        ), target_line=1)
 
         prog_grid = QHBoxLayout()
         prog_grid.setSpacing(16)
@@ -681,6 +708,18 @@ class HomeScreen(QWidget):
 
         btn_row.addStretch()
         lay.addLayout(btn_row)
+
+        # Said here, before Findings opens, so nobody plans a cleanup from
+        # results that the cleanup gate will refuse.
+        from app.state.result_freshness import (
+            outdated_results_message, saved_results_need_rescan)
+        from app.state.session_store import saved_classifier_version
+        if saved_results_need_rescan(saved_classifier_version(s, last_run=True)):
+            note = QLabel(outdated_results_message())
+            note.setObjectName("RescanNotice")
+            note.setWordWrap(True)
+            note.setStyleSheet(f"font-size: 11px; color: {_p.get('review', '#d8b46a')};")
+            lay.addWidget(note)
 
         self._build_semantic_summary(lay, s)
 
@@ -723,16 +762,13 @@ class HomeScreen(QWidget):
         count = data.get("scanned_count", 0)
         last_update = data.get("last_update", 0)
 
-        info = QLabel(
-            tr("Type: {mode} ANALYSIS", mode=mode.upper()) + "\n" +
-            tr("Scope: {target}", target=_scope_label(target)) + "\n" +
+        _add_session_details(lay, (
+            tr("Type: {mode} ANALYSIS", mode=mode.upper()),
+            tr("Scope: {target}", target=_scope_label(target)),
             tr("Files scanned: {count:,} | Size: {size}",
-               count=count, size=_format_size(data.get("total_size", 0))) + "\n" +
-            tr("Last update: {timestamp}", timestamp=_ts_str(last_update))
-        )
-        info.setStyleSheet(f"{_MONO} font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};")
-        info.setWordWrap(True)
-        lay.addWidget(info)
+               count=count, size=_format_size(data.get("total_size", 0))),
+            tr("Last update: {timestamp}", timestamp=_ts_str(last_update)),
+        ), target_line=1)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
@@ -850,9 +886,8 @@ class HomeScreen(QWidget):
         hdr.addWidget(Badge(tr("SCANNING"), "running"))
         lay.addLayout(hdr)
 
-        self._live_target_lbl = QLabel("")
+        self._live_target_lbl = ElidedLabel(mode=Qt.ElideMiddle)
         self._live_target_lbl.setStyleSheet(f"{_MONO} font-size: 12px;")
-        self._live_target_lbl.setWordWrap(True)
         lay.addWidget(self._live_target_lbl)
 
         self._live_stats_lbl = QLabel("")
@@ -911,15 +946,11 @@ class HomeScreen(QWidget):
         saved_t = summary.get("saved_at", 0) or summary.get("last_update", 0)
         mode = _display_mode(summary.get("scan_mode", "smart"))
 
-        details = QLabel(
-            tr("Target: {target}", target=_scope_label(summary.get("target", ""))) + "\n"
-            + tr("Summary: {count:,} {unit} · {size}", count=display_count, unit=_unit_label(display_unit), size=_format_size(total_size)) + "\n"
-            + tr("Completed: {timestamp} · {mode} mode", timestamp=_ts_str(saved_t or start_t), mode=mode)
-        )
-        details.setObjectName("Dim")
-        details.setStyleSheet(f"{_MONO} font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};")
-        details.setWordWrap(True)
-        lay.addWidget(details)
+        _add_session_details(lay, (
+            tr("Target: {target}", target=_scope_label(summary.get("target", ""))),
+            tr("Summary: {count:,} {unit} · {size}", count=display_count, unit=_unit_label(display_unit), size=_format_size(total_size)),
+            tr("Completed: {timestamp} · {mode} mode", timestamp=_ts_str(saved_t or start_t), mode=mode),
+        ), target_line=0)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
@@ -997,10 +1028,8 @@ class HomeScreen(QWidget):
         full = self._load_busy(load_session)
         if full:
             self.open_findings_requested.emit(full)
-            self.navigate_to.emit("Findings")
 
     def _open_history_session(self, session_id: str):
         session = self._load_busy(lambda: load_session_by_id(session_id))
         if session:
             self.open_findings_requested.emit(session)
-            self.navigate_to.emit("Findings")

@@ -3,10 +3,13 @@
 Findings can be reopened from History long after the scan that produced them.
 Two things can make that unsafe, and the cleanup entry point asks here first:
 
-* **Outdated** - the rows were classified by an older classifier. They carry
-  the risk and actionability they were saved with, so a rule that has since
-  made Podbye more careful (Safe now needs evidence beyond a name) does not
-  apply to them. Cleanup is refused until the target is scanned again.
+* **Outdated** - the rows were classified by an older classifier that cannot
+  be brought up to date from what a session saves (see
+  entity_detector.MIGRATABLE_CLASSIFIER_VERSIONS; those that can are migrated
+  when they are restored). They carry the risk and actionability they were
+  saved with, so a rule that has since made Podbye more careful does not
+  apply to them. Cleanup is refused until the target is scanned again, and
+  Home, History and Findings say so before anyone tries.
 * **Stale** - the scan is more than a day old. Folders are recycled whole,
   and their contents may have changed since anything looked at them. The user
   is asked before anything moves.
@@ -18,6 +21,27 @@ STALE = "stale"
 OUTDATED = "outdated"
 
 STALE_AFTER_SECONDS = 24 * 60 * 60
+
+
+def saved_results_need_rescan(version: int | None) -> bool:
+    """True when results saved by classifier *version* are not fit to clean from.
+
+    None (the version could not be read) is not treated as outdated here: the
+    cleanup gate checks again from the restored results, which always know.
+    """
+    from app.services.entity_detector import (
+        CLASSIFIER_VERSION, MIGRATABLE_CLASSIFIER_VERSIONS)
+    return (version is not None and version != CLASSIFIER_VERSION
+            and version not in MIGRATABLE_CLASSIFIER_VERSIONS)
+
+
+def outdated_results_message() -> str:
+    """What to tell someone about results an older classifier produced."""
+    from app.i18n import tr
+    return tr("These results were made by an earlier version of Podbye whose "
+              "safety rules have changed since, and they cannot be updated "
+              "without looking at the folders again. You can browse them, but "
+              "scan this location again before cleaning up.")
 
 
 def cleanup_gate(scan_state, now: float | None = None) -> str:

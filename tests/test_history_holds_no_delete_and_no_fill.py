@@ -145,7 +145,9 @@ def test_history_still_prunes_itself():
     number.
     """
     assert ss.MAX_ANALYZE_HISTORY == 10
-    assert ss.MAX_CLEANUP_HISTORY == 10
+    # Cleanup records are never pruned from disk, and History lists all of
+    # them (older ones scroll into view) rather than hiding all but ten.
+    assert not hasattr(ss, "MAX_CLEANUP_HISTORY")
 
 
 def test_the_list_still_says_what_it_is_not_showing(screen):
@@ -154,7 +156,7 @@ def test_the_list_still_says_what_it_is_not_showing(screen):
     note = screen._limited_history_note(6, "cleanups")
 
     assert note is not None
-    assert "older hidden" in note.text()
+    assert "scroll" in note.text()
 
 
 # ── and a selected row keeps its background ───────────────────────

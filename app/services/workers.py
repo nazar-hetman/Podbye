@@ -30,31 +30,46 @@ def _is_running(worker) -> bool:
         return False        # the C++ object is already gone
 
 
+def _request_stop(worker) -> None:
+    """Ask through the worker's cooperative API, then Qt's interruption flag.
+
+    A failed cancellation hook does not prove that the thread has exited;
+    callers must still join it (or keep it alive as an orphan on timeout).
+    """
+    for name in ("cancel", "halt", "stop"):
+        stop = getattr(worker, name, None)
+        if callable(stop):
+            try:
+                stop()
+                break
+            except Exception:
+                continue
+    try:
+        worker.requestInterruption()
+    except RuntimeError:
+        pass
+
+
 def stop_worker(worker, timeout_ms: int = 3000) -> bool:
     """Stop *worker*, returning True if it actually finished.
 
-    A False return is not a failure to handle — the thread has been disowned
-    and is safe to leave running; it simply had not finished yet.
+    False means the thread is still running. Disowning protects widget
+    teardown, but callers must not replace shared state it can still modify.
     """
     if worker is None or not _is_running(worker):
         return True
 
-    cancel = getattr(worker, "cancel", None)
-    if callable(cancel):
-        try:
-            cancel()
-        except RuntimeError:
-            return True
+    _request_stop(worker)
     try:
-        worker.requestInterruption()
         if worker.wait(timeout_ms):
             return True
         # Would not stop. Disown it: the parent widget must be free to be
         # deleted, and a parentless QThread is not destroyed with it.
         worker.setParent(None)
-        _ORPHANED.append(worker)
+        if worker not in _ORPHANED:
+            _ORPHANED.append(worker)
     except RuntimeError:
-        return True
+        return not _is_running(worker)
     _prune()
     return False
 
@@ -82,12 +97,7 @@ def retire_worker(worker, timeout_ms: int = 3000) -> None:
         return
     try:
         if _is_running(worker):
-            for name in ("cancel", "halt"):
-                stop = getattr(worker, name, None)
-                if callable(stop):
-                    stop()
-                    break
-            worker.requestInterruption()
+            _request_stop(worker)
         if not worker.wait(timeout_ms):
             worker.setParent(None)
             _ORPHANED.append(worker)
@@ -98,8 +108,8 @@ def retire_worker(worker, timeout_ms: int = 3000) -> None:
 
 def _prune() -> None:
     """Forget orphans that have since finished."""
-    global _ORPHANED
-    _ORPHANED = [w for w in _ORPHANED if _is_running(w)]
+    # Callers hold this list while checking shutdown/History transitions.
+    _ORPHANED[:] = [w for w in _ORPHANED if _is_running(w)]
 
 
 def orphaned_workers() -> int:
@@ -113,10 +123,10 @@ def stop_all(*workers, timeout_ms: int = 3000) -> bool:
     # Cancel everything first so the waits overlap instead of adding up.
     for worker in workers:
         if worker is not None and _is_running(worker):
-            cancel = getattr(worker, "cancel", None)
-            if callable(cancel):
-                try:
-                    cancel()
-                except RuntimeError:
-                    pass
-    return all(stop_worker(w, timeout_ms) for w in workers)
+            _request_stop(worker)
+    stopped = True
+    for worker in workers:
+        # Do not short-circuit: every live worker needs a wait and, on timeout,
+        # safe ownership even if an earlier worker could not stop.
+        stopped = stop_worker(worker, timeout_ms) and stopped
+    return stopped

@@ -57,6 +57,7 @@ def _pull_lines(total=4_000_000_000):
 def plenty_of_disk(monkeypatch):
     """Space is not what these tests are about; the ones that are, override it."""
     monkeypatch.setattr(oc, "free_space_bytes", lambda path="": 500 * 1024 ** 3)
+    monkeypatch.setattr(oc, "detect_backend", lambda *args, **kwargs: oc.BACKEND_OLLAMA)
 
 
 # ── model ids ─────────────────────────────────────────────────────
@@ -189,6 +190,15 @@ def test_a_cancelled_pull_is_not_a_success(monkeypatch):
     monkeypatch.setattr(oc, "urlopen", lambda *a, **k: _stream(*_pull_lines()))
     code, _ = oc.pull_model(LOCAL, "gpt-oss:20b", should_cancel=lambda: True)
     assert code != oc.PULL_OK
+
+
+def test_stopping_a_stalled_pull_reports_cancellation_not_a_connection_error(monkeypatch):
+    from urllib.error import URLError
+    def stalled(*args, **kwargs):
+        raise URLError("read timed out")
+    monkeypatch.setattr(oc, "urlopen", stalled)
+    code, _ = oc.pull_model(LOCAL, "fixture:cancel", should_cancel=lambda: True)
+    assert code == oc.PULL_CANCELLED
 
 
 # ── disk space ────────────────────────────────────────────────────

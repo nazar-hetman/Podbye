@@ -26,6 +26,14 @@ for a standard installation, or download the portable ZIP and run `Podbye.exe`
 from the extracted folder. Current Windows builds are unsigned, so SmartScreen
 may warn on first run.
 
+Windows 10 (1809 or later) or Windows 11, 64-bit, is required. Run as your ordinary user; inaccessible
+paths are skipped. Keep the entire portable folder, including `_internal`.
+To update, quit Podbye first and install the newer build, or extract its ZIP
+into a new folder. Settings and scan history are shared between builds.
+Uninstalling does not re-enable disabled startup items; re-enable them in
+Podbye or Task Manager first if desired. The uninstaller offers to remove
+settings/history; local AI explanation caches may remain in LocalAppData.
+
 To run from source, see [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Privacy and AI
@@ -39,6 +47,8 @@ computer, or you can configure an AI runtime on another computer you own on your
 private local network, such as Ollama. Podbye does not use public AI endpoints.
 When you choose a private-LAN AI server, the information needed for that AI
 analysis is sent to the server you configured over your local network.
+Use a server you trust: the runtime controls how it stores or forwards that
+information. Podbye refuses redirects and bypasses system/environment proxies.
 
 Downloading a model from Settings asks your Ollama runtime to fetch it; Ollama
 downloads it from the internet. Podbye itself makes no internet request.
@@ -52,11 +62,33 @@ Choosing the Recycle Bin is not consent to permanent deletion. Windows removes
 an item outright when it exceeds the drive's Recycle Bin quota, or when the bin
 is switched off for that drive, and reports it as a success either way. Before
 moving an item, Podbye checks the Recycle Bin policy and skips targets known not
-to fit. For large items, it also verifies the result when Windows provides
-enough information and reports items that did not reach the Recycle Bin.
+to fit, disabled bins, and unreadable or Windows-managed quotas. If policy
+verification is unavailable, open the drive's Recycle Bin Properties, enable
+recycling and set a custom size before retrying. Podbye uses Windows'
+explicit recycle-on-delete API, refuses permanent-delete callbacks, and
+requires a per-item Recycle Bin receipt before reporting success.
+
+When the bin refuses otherwise eligible local items, the cleanup result may
+offer **Review permanent deletion**. It lists the exact items left on disk.
+You must confirm again, and deletion cannot be undone. Changed, protected,
+kept, linked, or recognized cloud-synced targets are refused. Recoverable
+space is an estimate based on file sizes, and actual disk space may differ.
 
 Protected paths, and folders you mark Keep, are never cleaned. Podbye shows
 the target and method before it acts.
+
+Links and junctions are skipped during scans and refused as cleanup targets,
+including paths accessed through a link or junction. Folders containing links
+or junctions are also refused when selected as a whole. Cloud detection covers
+standard provider folder names and OneDrive account/environment locations.
+Other custom sync locations may not be detected: removing files there can also
+remove their cloud copies. Review the selected paths before confirming cleanup.
+
+Scans above 50,000 filesystem items save a compact snapshot. Completed Adaptive
+scans retain their grouped results; All files snapshots may retain totals only.
+Interrupted large scans restart from their selected roots when resumed, rather
+than continuing with missing per-file data. Summary-only snapshots require a
+rescan before individual files can be reviewed or cleaned.
 
 Podbye calls something Safe only with evidence beyond its name: a known
 application cache location, a folder that is part of a software project, or
@@ -66,9 +98,11 @@ can be cleaned up.
 
 ## Startup items
 
-Podbye explains each startup entry and suggests whether it is needed. It does
-not change startup entries itself: Windows makes the change, in Task Manager
-or, for scheduled tasks, in Task Scheduler.
+Podbye explains each startup entry and can disable or re-enable user-level Run
+entries and Startup-folder shortcuts through Windows StartupApproved state.
+It preserves the command/shortcut and verifies each write. System-wide entries
+and scheduled tasks remain read-only; manage those in Task Manager or Task
+Scheduler. A change affects future logins and does not stop a running app.
 
 ## Languages
 

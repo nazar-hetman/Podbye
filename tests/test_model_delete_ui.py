@@ -26,9 +26,14 @@ class _Store(dict):
 
 
 @pytest.fixture
-def ai(qapp):
+def ai(qapp, monkeypatch):
     store = _Store({"ai_model": "gemma3:4b"})
     s = SettingsScreen()
+    s._on_connection_result(oc.STATUS_NO_MODELS, oc.BACKEND_OLLAMA, [], "", s._pull_endpoint())
+    s._operation_dialogs = []
+    monkeypatch.setattr("PySide6.QtWidgets.QMessageBox.exec",
+                        lambda box: s._operation_dialogs.append(box) or 0)
+    monkeypatch.setattr(oc, "model_details", lambda *a, **k: {})
     s._store = store
     s.resize(1400, 900)
     s.show()
@@ -126,7 +131,8 @@ def test_each_failure_says_what_happened(ai, monkeypatch, code, expected):
     s, _ = ai
     monkeypatch.setattr(s, "_test_connection", lambda: None)
     s._on_model_deleted(code, "", "gemma3:4b")
-    assert expected in s._pull_status_lbl.text().lower()
+    assert expected in s._operation_dialogs[-1].text().lower()
+    assert not s._pull_status_lbl.isVisible()
 
 
 def test_a_failed_removal_keeps_the_saved_choice(ai, monkeypatch):
@@ -136,11 +142,14 @@ def test_a_failed_removal_keeps_the_saved_choice(ai, monkeypatch):
     assert store["ai_model"] == "gemma3:4b", "the model is still installed"
 
 
-def test_a_server_error_reports_its_reason(ai, monkeypatch):
+def test_a_server_error_logs_its_reason_without_echoing_it(ai, monkeypatch, caplog):
     s, _ = ai
     monkeypatch.setattr(s, "_test_connection", lambda: None)
     s._on_model_deleted(oc.DELETE_FAILED, "model is in use", "gemma3:4b")
-    assert "in use" in s._pull_status_lbl.text()
+    assert "in use" in caplog.text
+    assert "in use" not in s._operation_dialogs[-1].text()
+    assert s._operation_dialogs[-1].detailedText() == ""
+    assert not s._pull_status_lbl.isVisible()
 
 
 def test_the_button_comes_back_after_a_failure(ai, monkeypatch):

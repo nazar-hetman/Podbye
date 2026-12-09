@@ -10,6 +10,7 @@ Flow:
 from __future__ import annotations
 
 import os
+from copy import deepcopy
 import re
 
 from PySide6.QtCore import Qt, QTimer
@@ -21,12 +22,15 @@ from PySide6.QtWidgets import (
 
 from app.widgets.controls import ElidedLabel, TacticalCheckBox
 from app.models.finding import _format_size
+from app.models.deletion_scope import deletion_scope_bytes
 from app.models.risk import (
     is_protected, normalize_risk, risk_fg as _risk_fg, risk_sort_index,
 )
 from app.i18n import tr, tr_count
 from app.themes.theme_manager import get_palette
-from app.services.cleanup_engine import CleanupWorker
+from app.services.cleanup_engine import (
+    CleanupWorker, ScopeCaptureWorker, capture_cleanup_scope_inline,
+    count_verification_failures)
 from app.services.keep_list import is_kept
 from app.services.cleanup_result_classifier import assess_cleanup_counts
 
@@ -81,6 +85,21 @@ def _file_size(path: str) -> int:
         return 0
 
 
+def _unknown_folder_size(item: dict) -> bool:
+    from app.models.deletion_scope import is_folder_backed
+
+    # Raw scans store directory entries separately from their descendants.
+    # Zero own bytes does not measure the directory's cleanup scope.
+    return (item.get("is_dir", False) and is_folder_backed(item)
+            and (not item.get("entity_type") or not item.get("size_bytes")))
+
+
+def _preview_size(items: list, size_of) -> str:
+    if any(_unknown_folder_size(item) for item in items):
+        return tr("Size unknown")
+    return _format_size(size_of(items))
+
+
 def _duplicate_target_sizes(item: dict) -> dict[str, int]:
     sizes: dict[str, int] = {}
     for loc in item.get("duplicate_locations") or []:
@@ -121,9 +140,11 @@ def _cleanup_targets_for_item(item: dict) -> list[dict]:
     # apply here too: this branch produced a target of "C:/" from a file list
     # containing one, and "never offer a drive root as a target" is not a rule
     # that can hold on one of two paths through the same function.
+    from app.models.deletion_scope import file_paths_of
     file_paths = list(dict.fromkeys(
-        p for p in (item.get("removable_file_paths") or []) if p and p.strip()
-        and not _is_drive_root_path(p)))
+        p for p in file_paths_of(item) if not _is_drive_root_path(p)))
+    if "cleanup_selected_paths" in item and not file_paths:
+        return []
     if file_paths and item.get("entity_type") != "duplicate_group":
         targets = []
         for path in file_paths:
@@ -132,6 +153,7 @@ def _cleanup_targets_for_item(item: dict) -> list[dict]:
             target["name"] = os.path.basename(path) or item.get("name", "")
             target["is_dir"] = False
             target["removable_file_paths"] = []
+            target.pop("cleanup_selected_paths", None)
             # Each file weighs what it weighs. dict(item) copies the *bucket's*
             # size onto every one of its members, so a nine-file selection out
             # of a 240 MB folder was announced as "9 item(s) · 2.1 GB will be
@@ -152,27 +174,14 @@ def _cleanup_targets_for_item(item: dict) -> list[dict]:
         # A folder that holds a separately listed finding does not own it. The
         # whole folder used to be handed to the shell, which took that finding
         # with it — bytes charged to another row, removed without being
-        # counted anywhere the user could see. Expanding here rather than in
-        # the engine keeps the engine a plain list of paths to delete, which
-        # is the property that makes it auditable.
-        from app.models.deletion_scope import excluded_paths, expand_targets
+        # counted anywhere the user could see.
+        from app.models.deletion_scope import excluded_paths
 
         keep = excluded_paths(item)
         if not keep:
             return [item]
 
-        # One target, carrying the keep-out list. The expansion itself is a
-        # directory walk and this function runs in CleanupConfirmDialog's
-        # constructor, on the UI thread, from the click that opens it —
-        # measured at 2.8 s for a 23,052-file tree (C:/Windows/System32) and
-        # 0.6 s for 11,150 files. Expanding here froze the app between the
-        # click and the dialog appearing, once per selected item.
-        #
-        # Nothing is lost by deferring it. The size is already known exactly:
-        # own bytes are the folder minus the nested findings, which is
-        # precisely what the expansion adds up to, so no walk is needed to
-        # state the total. The paths are produced in the cleanup worker
-        # thread, just before they are needed.
+        # One display target, carrying the exclusions already counted out of its size.
         target = dict(item)
         target["cleanup_exclude_paths"] = list(keep)
         return [target]
@@ -195,6 +204,17 @@ def _cleanup_targets_for_item(item: dict) -> list[dict]:
     return targets
 
 
+def copy_result_with(result, followup):
+    """The recycle result with a permanent follow-up's leftovers added, for listing."""
+    from dataclasses import replace as _replace
+    merged = _replace(result)
+    for name in ("in_use", "failed", "skipped_protected", "skipped_kept", "skipped_cloud"):
+        setattr(merged, name, list(getattr(result, name, []))
+                + [p for p in getattr(followup, name, []) if p not in getattr(result, name, [])])
+    merged.not_recycled = list(dict.fromkeys(list(result.not_recycled) + list(followup.not_recycled)))
+    return merged
+
+
 # ── Dialog ────────────────────────────────────────────────────────
 
 class CleanupConfirmDialog(QDialog):
@@ -209,7 +229,8 @@ class CleanupConfirmDialog(QDialog):
     """
 
     def __init__(self, items: list, scan_state=None, session_id: str = "",
-                 log_fn=None, auto_confirm: bool = False, parent=None):
+                 log_fn=None, auto_confirm: bool = False, parent=None,
+                 session_context=None):
         super().__init__(parent)
         self._auto_confirm = auto_confirm
         self.setWindowTitle(tr("Confirm Cleanup"))
@@ -217,9 +238,11 @@ class CleanupConfirmDialog(QDialog):
         self.setMinimumWidth(560)
         self.setMaximumWidth(760)
 
-        self._items = items
+        self._items = items = deepcopy(items)
         self._scan_state = scan_state
-        self._session_id = session_id
+        self._session_context = (session_context if session_context is not None
+                                 else getattr(scan_state, "session_context", None))
+        self._session_id = session_id or (self._session_context[0] if self._session_context else "")
         self._log_fn = log_fn or (lambda msg: None)
         self._worker: CleanupWorker | None = None
         self._result = None
@@ -254,7 +277,15 @@ class CleanupConfirmDialog(QDialog):
         self._cloud = [t for t in all_targets if t.get("cloud_sync_provider")]
         self._cloud_ack = False
 
+        self._excludes = {f["path"]: list(f["cleanup_exclude_paths"])
+                          for f in all_targets if f.get("cleanup_exclude_paths")}
+        # Fingerprinted off the UI thread: a large folder can take a while,
+        # and confirming is not possible until every target has been checked.
+        self._approved_scope = None
+        self._scope_worker = None
+        self._confirm_pending = False
         self._build_ui()
+        self._start_scope_capture([f["path"] for f in all_targets])
 
     # ── Armed target set ──────────────────────────────────────────
 
@@ -270,7 +301,17 @@ class CleanupConfirmDialog(QDialog):
         return (bool(self._safe_targets)
                 and not self._review_targets
                 and not self._cloud
-                and not self._manual_review)
+                and not self._manual_review
+                and not any(_unknown_folder_size(t) for t in self._safe_targets))
+
+    def _is_session_current(self) -> bool:
+        if self._scan_state is None:
+            return True
+        return (self._session_context is not None
+                and self._session_id == self._session_context[0]
+                and all(item.get("_session_context", self._session_context) == self._session_context
+                        for item in self._items)
+                and self._scan_state.session_context == self._session_context)
 
     def _armed_targets(self) -> list:
         """Files that will actually be removed given the current acknowledgments."""
@@ -322,6 +363,14 @@ class CleanupConfirmDialog(QDialog):
         self._sub_lbl.setWordWrap(True)
         root.addWidget(self._sub_lbl)
 
+        self._scope_lbl = QLabel("")
+        self._scope_lbl.setObjectName("Dim")
+        self._scope_lbl.setStyleSheet("font-size: 11px; margin-bottom: 10px;")
+        self._scope_lbl.setWordWrap(True)
+        self._scope_lbl.setVisible(False)
+        root.addWidget(self._scope_lbl)
+        self._confirm_only.append(self._scope_lbl)
+
         # ── Risk breakdown ────────────────────────────────────────
         risk_frame = QFrame()
         risk_frame.setObjectName("PanelAlt")
@@ -337,13 +386,13 @@ class CleanupConfirmDialog(QDialog):
         ]:
             if not bucket:
                 continue
-            sz = sum(f.get("size_bytes", 0) for f in bucket)
+            size = _preview_size(bucket, lambda items: sum(deletion_scope_bytes(f) for f in items))
             row = QHBoxLayout()
             dot = QLabel("●")
             dot.setStyleSheet(f"color: {color}; font-size: 10px;")
             row.addWidget(dot)
             lbl = QLabel(tr_count("{label} — {n} item(s) · {size}", len(bucket),
-                                  label=label, n=len(bucket), size=_format_size(sz)))
+                                  label=label, n=len(bucket), size=size))
             lbl.setStyleSheet("font-size: 12px;")
             if label == "Protected":
                 lbl.setStyleSheet(
@@ -449,6 +498,12 @@ class CleanupConfirmDialog(QDialog):
             list_header.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
             root.addWidget(list_header)
             self._confirm_only.append(list_header)
+            if any(_unknown_folder_size(item) for item in preview):
+                folder_note = QLabel(tr("Folder targets include their contents. "
+                                        "Protected and kept paths are checked before cleanup."))
+                folder_note.setWordWrap(True)
+                root.addWidget(folder_note)
+                self._confirm_only.append(folder_note)
 
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -469,7 +524,7 @@ class CleanupConfirmDialog(QDialog):
                 # whole thing in the tooltip.
                 row_line = (
                     f"{tr(normalize_risk(f.get('risk')))}   {path}"
-                    f"   ·   {_format_size(f.get('size_bytes', 0))}"
+                    f"   ·   {_preview_size([f], lambda items: items[0].get('size_bytes', 0))}"
                 )
                 row_lbl = ElidedLabel(row_line, mode=Qt.ElideMiddle)
                 # Stated explicitly, so it is there whether or not the line was
@@ -620,6 +675,12 @@ class CleanupConfirmDialog(QDialog):
         btn_row.setSpacing(10)
         btn_row.addStretch()
 
+        self._btn_permanent = QPushButton(tr("Review permanent deletion…"))
+        self._btn_permanent.setObjectName("Subtle")
+        self._btn_permanent.hide()
+        self._btn_permanent.clicked.connect(self._review_permanent)
+        btn_row.addWidget(self._btn_permanent)
+
         # Minimum, not fixed: these widths were measured against the English
         # labels, and a fixed width clips every language whose word is longer
         # (Ukrainian "Скасувати" needs 94px in the 90px this used to pin).
@@ -697,9 +758,14 @@ class CleanupConfirmDialog(QDialog):
 
     # ── Issue list ────────────────────────────────────────────────
 
-    def _populate_issues(self, result):
+    def _populate_issues(self, result, followup=None):
         """Turn the failure counts into named paths with a reason each."""
-        errors = getattr(result, "errors_by_path", {}) or {}
+        errors = dict(getattr(result, "errors_by_path", {}) or {})
+        deleted_now = set(followup.succeeded) if followup else set()
+        if followup:
+            errors.update(followup.errors_by_path)
+            # The follow-up's own leftovers are listed with everything else.
+            result = copy_result_with(result, followup)
         self._issues = []
         self._issue_colors = {}
         # Ordered worst-first: an irreversible deletion is the one line here a
@@ -710,10 +776,14 @@ class CleanupConfirmDialog(QDialog):
             self._issue_colors[reason] = _risk_fg("Protected")
             self._issues.append((
                 reason, path,
+                tr("Deleted permanently after your separate confirmation")
+                if path in deleted_now else
                 tr("Too large for the Recycle Bin — this cannot be restored")))
         # Right after the irreversible line, because it is the same hazard
         # answered correctly: these are the items Podbye refused to destroy.
         for path, why in (getattr(result, "skipped_not_recyclable", {}) or {}).items():
+            if path in deleted_now:
+                continue
             reason = tr("Kept on disk")
             self._issue_colors[reason] = _risk_fg("Review")
             self._issues.append((
@@ -721,13 +791,19 @@ class CleanupConfirmDialog(QDialog):
                 tr("The Recycle Bin is turned off for this drive, so removing "
                    "it would have been permanent")
                 if why == "bin_disabled" else
+                tr("Recycle Bin settings could not be verified. Nothing was removed. Open this drive's Recycle Bin Properties and set a custom size, then retry.")
+                if why == "policy_unknown" else
                 tr("Too large for the Recycle Bin, so removing it would have "
                    "been permanent")))
+        from app.services.cleanup_engine import verification_messages
+        verification = verification_messages()
         for path in result.failed:
-            reason = tr("Failed")
-            self._issue_colors[reason] = _risk_fg("Protected")
-            self._issues.append((
-                reason, path, errors.get(path) or tr("Unexpected error")))
+            raw = errors.get(path) or ""
+            # A refusal by Podbye's own pre-removal check is not a Windows
+            # failure, and says so.
+            reason = tr("Not verified") if raw in verification else tr("Failed")
+            self._issue_colors[reason] = _risk_fg("Review" if raw in verification else "Protected")
+            self._issues.append((reason, path, tr(raw) if raw else tr("Unexpected error")))
         for path in result.in_use:
             reason = tr("In use")
             self._issue_colors[reason] = _risk_fg("Review")
@@ -741,12 +817,15 @@ class CleanupConfirmDialog(QDialog):
             if raw:
                 detail = f"{detail}  ({raw})"
             self._issues.append((reason, path, detail))
+        from app.services.cleanup_engine import MANUAL_REVIEW_REASONS
+        manual = set(MANUAL_REVIEW_REASONS.values())
         for path in result.skipped_protected:
-            reason = tr("Protected")
+            raw = errors.get(path) or ""
+            reason = tr("Review manually") if raw in manual else tr("Protected")
             self._issue_colors[reason] = _risk_fg("Optional")
             self._issues.append((
                 reason, path,
-                tr("System-critical path — never deleted")))
+                tr(raw) if raw else tr("System-critical path — never deleted")))
         # Listed apart from Protected: this one is the user's own instruction,
         # and it can be taken back from Settings, which the other cannot.
         for path in getattr(result, "skipped_kept", []):
@@ -853,27 +932,75 @@ class CleanupConfirmDialog(QDialog):
         # folder takes the nested rows subtracted from it as well. This screen
         # is the last thing shown before anything is destroyed, so it states
         # the scope, and counts a nested selection once rather than twice.
-        size = union_scope_bytes(armed)
         if not armed:
             self._sub_lbl.setText(tr("Nothing to remove."))
             return
-        text = tr_count("{n} item(s) · {size} will be sent to the Recycle Bin",
-                        len(armed), n=len(armed), size=_format_size(size))
+        if any(_unknown_folder_size(target) for target in armed):
+            text = tr_count("{n} item(s) will be sent to the Recycle Bin", len(armed), n=len(armed))
+            text += " · " + tr("Size unknown")
+        else:
+            text = tr_count("{n} item(s) · {size} will be sent to the Recycle Bin",
+                            len(armed), n=len(armed), size=_format_size(union_scope_bytes(armed)))
         if self._review_targets:
             text += tr_count("  ·  includes {n} review/uncertain item(s)",
                              len(self._review_targets), n=len(self._review_targets))
         self._sub_lbl.setText(text)
 
+    # ── Scope verification ────────────────────────────────────────
+
+    def _start_scope_capture(self, paths: list):
+        capture = capture_cleanup_scope_inline(paths, self._excludes)
+        if capture is not None:
+            self._on_scope_captured(capture)
+            return
+        self._scope_worker = ScopeCaptureWorker(paths, self._excludes)
+        self._scope_worker.progress.connect(self._on_scope_progress)
+        self._scope_worker.captured.connect(self._on_scope_captured)
+        self._scope_lbl.setText(tr("Checking what will be removed…"))
+        self._scope_lbl.setVisible(True)
+        self._update_confirm_btn()
+        self._scope_worker.start()
+
+    def _on_scope_progress(self, entries: int):
+        if self._approved_scope is None:
+            self._scope_lbl.setText(tr("Checking what will be removed… {n:,} entries checked",
+                                       n=entries))
+            if self._confirm_pending:
+                self._progress_lbl.setText(self._scope_lbl.text())
+
+    def _on_scope_captured(self, capture):
+        if capture.cancelled:
+            return
+        self._approved_scope = capture
+        unverified = list(capture.reasons)
+        if unverified:
+            self._scope_lbl.setText(tr_count(
+                "{n} item(s) could not be verified and will be left in place. "
+                "Each is listed with its reason after the cleanup.",
+                len(unverified), n=len(unverified)))
+        else:
+            self._scope_lbl.setVisible(False)
+        self._update_confirm_btn()
+        if self._confirm_pending:
+            self._confirm_pending = False
+            self._on_confirm()
+
+    def _stop_scope_capture(self):
+        from app.services.workers import stop_worker
+        if self._scope_worker is not None:
+            stop_worker(self._scope_worker)
+
     def _update_confirm_btn(self):
         """Enable confirm only when something is armed and cloud ack (if any) is set."""
         armed = self._armed_targets()
-        if not armed:
+        if not armed or getattr(self, "_approved_scope", None) is None:
             self._btn_confirm.setEnabled(False)
             return
         cloud_ok = (not self._cloud) or bool(self._cloud_cb and self._cloud_cb.isChecked())
         self._btn_confirm.setEnabled(cloud_ok)
 
     def _on_cancel(self):
+        self._stop_scope_capture()
         if self._worker and self._worker.isRunning():
             self._worker.cancel()
             self._btn_cancel.setEnabled(False)
@@ -886,8 +1013,18 @@ class CleanupConfirmDialog(QDialog):
 
     def _on_confirm(self):
         """Start the cleanup worker on the currently-armed target set."""
+        if not self._is_session_current():
+            self.reject()
+            return
         self._armed = self._armed_targets()
         if not self._armed:
+            return
+        if self._approved_scope is None:
+            # The auto-confirm route arrives before verification has finished.
+            self._confirm_pending = True
+            self._progress_frame.setVisible(True)
+            self._progress_bar.setRange(0, 0)
+            self._progress_lbl.setText(self._scope_lbl.text())
             return
         # Persist "Don't ask again" before starting — reversible in Settings.
         if self._dont_ask_cb and self._dont_ask_cb.isChecked():
@@ -917,22 +1054,21 @@ class CleanupConfirmDialog(QDialog):
             else tr("Moving 0 / {total}…", total=total))
 
         paths = [f["path"] for f in self._armed]
-        # Folders that hold a separately listed finding are expanded inside
-        # the worker, off the UI thread — see _cleanup_targets_for_item.
-        excludes = {f["path"]: list(f.get("cleanup_exclude_paths") or [])
-                    for f in self._armed if f.get("cleanup_exclude_paths")}
-
         # The cloud acknowledgment travels to the worker, which refuses any
         # path in a cloud-sync folder without it. Checked here from the box
         # itself, so a path that reaches _on_confirm without the button - the
         # auto-confirm route - carries no permission it was never given.
         allow_cloud = bool(self._cloud_cb is not None
                            and self._cloud_cb.isChecked())
+        state, context = self._scan_state, self._session_context
         self._worker = CleanupWorker(
             paths=paths,
             mode=CleanupWorker.MODE_RECYCLE,
-            exclude_by_path=excludes,
+            exclude_by_path=self._excludes,
+            approved_scope=self._approved_scope,
             allow_cloud=allow_cloud,
+            selection_scopes=self._items,
+            session_is_current=(lambda: state.session_context == context) if state is not None else None,
             parent=self,
         )
         self._worker.progress.connect(self._on_progress)
@@ -967,122 +1103,50 @@ class CleanupConfirmDialog(QDialog):
 
     def _on_finished(self, result):
         self._result = result
-        n_ok   = len(result.succeeded)
-        n_in_use = len(result.in_use)
-        n_fail = len(result.failed)
-        n_skip = (len(result.skipped_protected)
-                  + len(getattr(result, "skipped_kept", []))
-                  + len(getattr(result, "skipped_cloud", [])))
-        # Items the bin refused are their own kind of skip. Counting them with
-        # nothing at all was how a refused 15 GB folder came back as "there was
-        # nothing removable left": every counter was zero, so the assessment
-        # reported an empty category instead of a protection that had worked.
-        not_recyclable = getattr(result, "skipped_not_recyclable", {}) or {}
-        reasons = set(not_recyclable.values())
-        assessment = assess_cleanup_counts(
-            succeeded_count=n_ok,
-            in_use_count=n_in_use,
-            failed_count=n_fail,
-            skipped_count=n_skip,
-            not_recyclable_count=len(not_recyclable),
-            # One reason names itself; a mixed batch falls back to the generic
-            # wording rather than claiming a cause that fits only some of it.
-            not_recyclable_reason=reasons.pop() if len(reasons) == 1 else "",
-            category_label="Selected items",
-            retry_label="the cleanup",
-            all_recoverable=not getattr(result, "not_recycled", None),
-        )
-
-        # Items the bin refused to absorb were removed for good. Reporting them
-        # inside the "moved to Recycle Bin" count would print a recoverability
-        # promise over a permanent deletion, so they are stated separately and
-        # counted out of the recycled total.
-        gone = list(getattr(result, "not_recycled", []))
-        n_gone = len(gone)
-        n_recycled = max(n_ok - n_gone, 0)
-
-        # Build result text
-        freed = _format_size(result.total_bytes_freed)
-        if n_recycled:
-            ok_msg = tr("✓  {count} item(s) · {freed} moved to the Recycle Bin",
-                        count=n_recycled, freed=freed)
-        elif n_ok:
-            ok_msg = tr("✓  {count} item(s) removed · {freed} freed",
-                        count=n_ok, freed=freed)
-        else:
-            ok_msg = tr("No items were moved")
-
-        # The outcome is stated once, in the dialog's own header and subtitle,
-        # instead of being appended under a plan that is no longer pending.
-        # The individual paths behind each count live in the issue list below,
-        # so they are not summarised as numbers a second time here.
-        self._present_as_result(
-            tr("Cleanup complete") if not (n_in_use or n_fail)
-            else tr("Cleanup finished with issues"),
-            ok_msg,
-        )
-        self._populate_issues(result)
-
-        parts = []
-        if n_gone:
-            parts.append(tr(
-                "!  {n} item(s) were too large for the Recycle Bin and were "
-                "removed permanently — these cannot be restored",
-                n=n_gone,
-            ))
-            parts.append("")
-        parts.append(assessment.explanation_text)
-
-        self._result_lbl.setText("\n".join(parts))
-        self._result_lbl.setVisible(True)
-        self._progress_lbl.setVisible(False)
-        # The bar is finished with too — leaving an indeterminate one sweeping
-        # under the result text reads as "still working".
-        self._progress_bar.setVisible(False)
-        self._progress_path_lbl.setVisible(False)
+        if getattr(result, "session_changed", False) and not result.succeeded:
+            self.reject()
+            return
+        self._permanent_followup = None
+        self._show_outcome()
 
         armed = getattr(self, "_armed", self._armed_targets())
 
         # Post-cleanup: remove entities from scan state
-        if self._scan_state and result.succeeded:
+        if self._scan_state and result.succeeded and self._is_session_current():
             try:
-                succeeded = set(result.succeeded)
-                remove_paths = set(succeeded)
-                duplicate_sources: dict[str, set[str]] = {}
-                for f in armed:
-                    if f.get("cleanup_source_type") != "duplicate_group":
-                        continue
-                    source = f.get("cleanup_source_path", "")
-                    if source:
-                        duplicate_sources.setdefault(source, set()).add(f.get("path", ""))
-                for source, targets in duplicate_sources.items():
-                    if targets and targets.issubset(succeeded):
-                        remove_paths.add(source)
-                self._scan_state.remove_entities_by_path(remove_paths)
+                # A duplicate group's source is the keeper, not a removed
+                # path. ScanState retires the group from its remaining copies.
+                self._scan_state.remove_entities_by_path(
+                    set(result.succeeded), bytes_by_path=getattr(result, "bytes_by_path", {}))
             except Exception:
                 pass
 
         # Write cleanup history record
-        if result.succeeded or result.in_use or result.failed:
-            try:
-                from app.state.session_store import save_cleanup_record
-                save_cleanup_record(
-                    session_id=self._session_id,
-                    items=[
-                        {
-                            "path": f["path"],
-                            "name": f.get("name", ""),
-                            "size": f.get("size_bytes", 0),
-                            "risk": f.get("risk", ""),
-                            "category": f.get("category", ""),
-                        }
-                        for f in armed
-                    ],
-                    result=result,
-                    mode=CleanupWorker.MODE_RECYCLE,
-                )
-            except Exception:
-                pass
+        try:
+            from app.state.session_store import new_cleanup_record_id, save_cleanup_record
+            self._record_id = new_cleanup_record_id()
+            history_saved = save_cleanup_record(
+                session_id=self._session_id,
+                items=[
+                    {
+                        "path": f["path"],
+                        "name": f.get("name", ""),
+                        "size": f.get("size_bytes", 0),
+                        "risk": f.get("risk", ""),
+                        "category": f.get("category", ""),
+                    }
+                    for f in armed
+                ],
+                result=result,
+                mode=CleanupWorker.MODE_RECYCLE,
+                record_id=self._record_id,
+            )
+        except Exception:
+            history_saved = False
+        if not history_saved:
+            self._record_id = ""
+            self._result_notes.extend(("", tr("Could not save all cleanup information to History.")))
+            self._result_lbl.setText("\n".join(self._result_notes))
 
         # Switch buttons: hide Cancel, change Confirm to Close.
         # setVisible(True) is load-bearing — _present_as_progress() hid this
@@ -1096,9 +1160,162 @@ class CleanupConfirmDialog(QDialog):
         self._btn_confirm.setText(tr("Close"))
         self._btn_confirm.clicked.disconnect()
         self._btn_confirm.clicked.connect(self.accept)
+        self._btn_permanent.setVisible(bool(getattr(result, "permanent_candidates", {})
+                                            and self._is_session_current()))
 
         # Resize once, now that the dialog is finally in its finished state:
         # the plan is hidden, the result text is set and the issue list exists.
+        self.adjustSize()
+
+    def _show_outcome(self):
+        """State what happened, from the result and any permanent follow-up.
+
+        Called again after a permanent deletion, so the headline, the counts
+        and the issue list describe the items as they are now rather than as
+        the Recycle Bin left them.
+        """
+        result = self._result
+        followup = getattr(self, "_permanent_followup", None)
+        deleted_now = set(followup.succeeded) if followup else set()
+        n_in_use = len(result.in_use) + (len(followup.in_use) if followup else 0)
+        n_fail = len(result.failed) + (len(followup.failed) if followup else 0)
+        n_skip = (len(result.skipped_protected)
+                  + len(getattr(result, "skipped_kept", []))
+                  + len(getattr(result, "skipped_cloud", [])))
+        # Items the bin refused are their own kind of skip. Counting them with
+        # nothing at all was how a refused 15 GB folder came back as "there was
+        # nothing removable left": every counter was zero, so the assessment
+        # reported an empty category instead of a protection that had worked.
+        not_recyclable = {path: why for path, why in
+                          (getattr(result, "skipped_not_recyclable", {}) or {}).items()
+                          if path not in deleted_now}
+        reasons = set(not_recyclable.values())
+        failed = list(result.failed) + (list(followup.failed) if followup else [])
+        errors = dict(getattr(result, "errors_by_path", {}) or {})
+        if followup:
+            errors.update(followup.errors_by_path)
+        # Items Windows itself removed without the bin (legacy behaviour the
+        # engine now refuses) and items the user then chose to delete are both
+        # gone for good, but only the first is a warning.
+        gone_by_windows = [p for p in getattr(result, "not_recycled", []) if p not in deleted_now]
+        sizes = getattr(result, "bytes_by_path", {}) or {}
+        recycled = [p for p in result.succeeded
+                    if p not in deleted_now and p not in set(gone_by_windows)]
+        # Podbye's fixed protection and content it cannot vouch for are
+        # different outcomes: the second is the user's to review and remove.
+        # An unexplained skip reads as protected, as the issue list shows it.
+        from app.services.cleanup_engine import MANUAL_REVIEW_REASONS, PROTECTED_REASONS
+        manual = set(MANUAL_REVIEW_REASONS.values())
+        protected = set(PROTECTED_REASONS.values())
+        skipped_reasons = [errors.get(p) or "" for p in result.skipped_protected]
+        n_review = sum(1 for why in skipped_reasons if why in manual)
+        n_protected = sum(1 for why in skipped_reasons
+                          if why in protected or not why)
+        assessment = assess_cleanup_counts(
+            succeeded_count=len(recycled) + len(deleted_now) + len(gone_by_windows),
+            in_use_count=n_in_use,
+            failed_count=n_fail,
+            skipped_count=n_skip,
+            protected_count=n_protected,
+            review_count=n_review,
+            not_recyclable_count=len(not_recyclable),
+            # One reason names itself; a mixed batch falls back to the generic
+            # wording rather than claiming a cause that fits only some of it.
+            not_recyclable_reason=reasons.pop() if len(reasons) == 1 else "",
+            category_label="Selected items",
+            retry_label="the cleanup",
+            all_recoverable=not (gone_by_windows or deleted_now),
+            verification_failed_count=count_verification_failures(failed, errors),
+        )
+
+        lines = []
+        if recycled:
+            lines.append(tr("✓  {count} item(s) · {freed} moved to the Recycle Bin",
+                            count=len(recycled),
+                            freed=_format_size(sum(sizes.get(p, 0) for p in recycled))))
+        if deleted_now or gone_by_windows:
+            gone = list(deleted_now) + gone_by_windows
+            lines.append(tr("{count} item(s) · {size} permanently deleted",
+                            count=len(gone), size=_format_size(sum(sizes.get(p, 0) for p in gone))))
+        if not lines:
+            lines.append(tr("No items were moved"))
+
+        cancelled = getattr(result, "cancelled", False) or bool(followup and followup.cancelled)
+        # The outcome is stated once, in the dialog's own header and subtitle,
+        # instead of being appended under a plan that is no longer pending.
+        # The individual paths behind each count live in the issue list below,
+        # so they are not summarised as numbers a second time here.
+        self._present_as_result(
+            tr("Cleanup cancelled") if cancelled
+            else tr("Cleanup finished with issues") if n_in_use or n_fail or n_skip or not_recyclable
+            else tr("Cleanup complete"),
+            "\n".join(lines),
+        )
+        self._populate_issues(result, followup)
+
+        parts = []
+        if gone_by_windows:
+            parts.append(tr(
+                "!  {n} item(s) were too large for the Recycle Bin and were "
+                "removed permanently — these cannot be restored",
+                n=len(gone_by_windows),
+            ))
+            parts.append("")
+        if cancelled:
+            parts.append(tr("Cleanup stopped. Items already moved remain in the Recycle Bin."))
+        else:
+            parts.append(assessment.explanation_text)
+        self._result_notes = parts
+        self._result_lbl.setText("\n".join(parts))
+        self._result_lbl.setVisible(True)
+        self._progress_lbl.setVisible(False)
+        # The bar is finished with too — leaving an indeterminate one sweeping
+        # under the result text reads as "still working".
+        self._progress_bar.setVisible(False)
+        self._progress_path_lbl.setVisible(False)
+
+    def _review_permanent(self):
+        from app.screens.permanent_cleanup import PermanentCleanupDialog, permanent_result_summary
+        from app.services import bin_emptier
+
+        if (not self._result or not self._result.permanent_candidates
+                or not self._is_session_current() or bin_emptier.is_emptying()):
+            return
+        if self._worker is not None:
+            self._worker.wait()
+        dialog = PermanentCleanupDialog(
+            self._result.permanent_candidates, session_id=self._session_id,
+            session_is_current=self._is_session_current, parent=self,
+            follow_up_of=getattr(self, "_record_id", ""),
+        )
+        dialog.exec()
+        retry = dialog.result
+        history_saved = dialog.history_saved
+        dialog.deleteLater()
+        if retry is None:
+            return
+        self._btn_permanent.hide()
+        self._result.permanent_candidates.clear()
+        # Merged for the screen that opened this dialog, which removes the
+        # cleaned rows and reports the total; the outcome above is re-stated
+        # from the result and the follow-up kept apart.
+        self._result.succeeded.extend(retry.succeeded)
+        self._result.not_recycled.extend(retry.not_recycled)
+        self._result.bytes_by_path.update(retry.bytes_by_path)
+        self._result.total_bytes_freed += retry.total_bytes_freed
+        self._permanent_followup = retry
+        if self._scan_state and retry.succeeded and self._is_session_current():
+            try:
+                self._scan_state.remove_entities_by_path(
+                    set(retry.succeeded), bytes_by_path=retry.bytes_by_path)
+            except Exception:
+                pass
+        self._show_outcome()
+        note = permanent_result_summary(retry)
+        if not history_saved:
+            note += "\n" + tr("Could not save all cleanup information to History.")
+        self._result_notes.extend(("", note))
+        self._result_lbl.setText("\n".join(self._result_notes))
         self.adjustSize()
 
     # ── Prevent accidental close during operation ─────────────────
@@ -1107,7 +1324,16 @@ class CleanupConfirmDialog(QDialog):
         if self._worker and self._worker.isRunning():
             event.ignore()
         else:
+            self._stop_scope_capture()
             super().closeEvent(event)
+
+    def reject(self):
+        self._stop_scope_capture()
+        super().reject()
+
+    def done(self, code):
+        self._stop_scope_capture()
+        super().done(code)
 
     def keyPressEvent(self, event):
         if (event.key() in (Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter)

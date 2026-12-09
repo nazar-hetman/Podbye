@@ -46,6 +46,9 @@ def test_the_build_ships_the_licence_texts():
     "GPL-3.0.txt",              # referenced by the LGPL
     "SIL-Open-Font-License-1.1.txt",   # Inter, JetBrains Mono, Silkscreen
     "psutil-BSD-3-Clause.txt",
+    "Python-PSF.txt", "Python-third-party.txt", "OpenSSL-Apache-2.0.txt",
+    "ICU-Unicode.txt", "libffi-MIT.txt", "qtbase-third-party.txt",
+    "qtsvg-third-party.txt", "PyInstaller-COPYING.txt", "pywin32-LICENSE.txt",
 ])
 def test_every_required_licence_text_is_present(name):
     path = ROOT / "licenses" / name
@@ -57,6 +60,8 @@ def test_the_project_licence_is_present_and_names_its_terms():
     licence = _read("LICENSE")
     assert "PolyForm Noncommercial License 1.0.0" in licence
     assert "Required Notice:" in licence, "the notice PolyForm asks you to carry"
+    assert "reverse engineer it for debugging modifications" in licence
+    assert "regardless of commercial purpose" in licence
 
 
 # ── version drift ─────────────────────────────────────────────────
@@ -173,7 +178,7 @@ def test_the_release_is_tested_exactly_the_way_ci_is():
     on_block = tests[tests.index("\non:\n"):tests.index("\njobs:\n")]
     assert re.search(r"^  workflow_call:", on_block, re.M), (
         "tests.yml must be callable for release.yml to reuse it")
-    assert 'pytest -q -m "${{ matrix.selection }}"' in tests
+    assert 'python tools/run_tests.py --selection "${{ matrix.selection }}"' in tests
     assert "tools/check_test_split.py" in tests
 
 
@@ -207,3 +212,7 @@ def test_the_release_workflow_checks_licence_compliance():
     workflow = _read(".github/workflows/release.yml")
     assert "Qt6*.dll" in workflow, "the workflow must verify Qt ships unpacked"
     assert "SHA256" in workflow, "releases must carry checksums"
+    assert "tools/fetch_dependency_sources.py" in workflow
+    assert "dependency-sources/*.tar.xz" in workflow
+    assert "DEPENDENCY-SOURCES.md" in workflow
+    assert "opengl32sw.dll" in workflow

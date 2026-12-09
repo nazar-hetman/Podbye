@@ -6,11 +6,11 @@ import os
 import time
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QFrame, QProgressBar, QScrollArea, QFileDialog,
     QAbstractItemView,
 )
-from PySide6.QtCore import Qt, QTimer, Signal, QEvent
+from PySide6.QtCore import Qt, QTimer, Signal, QEvent, QSignalBlocker
 from PySide6.QtGui import QColor, QFontMetrics
 
 from app.widgets.panels import Panel
@@ -192,12 +192,16 @@ class AnalyzeScreen(QWidget):
     # Signal emitted when user clicks a category row in Partial Findings
     # Carries the category name to filter Findings dashboard
     category_clicked = Signal(str)
+    duplicate_activity_changed = Signal()
 
     def __init__(self, scan_state=None, parent=None):
         super().__init__(parent)
         self._scan_state = scan_state
         self._worker = None
         self._dup_worker = None
+        self._dup_context = None
+        self._dup_progress = None
+        self._grouping_context = None
         self._start_time = 0.0
         self._selected_folder = ""
         self._scan_roots: list[str] = []   # >1 only for "Scan all drives"
@@ -233,7 +237,21 @@ class AnalyzeScreen(QWidget):
 
     def set_scan_state(self, scan_state):
         self._scan_state = scan_state
+        if scan_state:
+            scan_state.analysis_failed.connect(self._on_analysis_failed)
+            scan_state.scan_phase_changed.connect(self._on_shared_phase_changed)
+            scan_state.session_restored.connect(self._restore_view_from_state)
         self._restore_view_from_state()
+
+    def _on_shared_phase_changed(self, phase, _message):
+        if phase == "complete" and self._pipeline_state == "ai_classifying":
+            self._on_ai_queue_finished()
+
+    def _on_analysis_failed(self, message: str):
+        self._stop_scan()
+        self._set_badge(tr("Failed"), "partial_halted")
+        self._sub.setText(tr("Scan failed · partial results only"))
+        self._feed.add_line(f"[error] {message}")
 
     def _restore_view_from_state(self):
         """Render results the shared state already holds.
@@ -245,15 +263,65 @@ class AnalyzeScreen(QWidget):
         still listed everything, exactly as if the results had been lost.
         """
         state = self._scan_state
-        if state is None or state.is_running or not state.total_count:
+        if state is None or state.is_running or state.current_phase not in ("complete", "stopped"):
             return
+        self._feed.clear()
+        self._pipeline_state = "idle"
+        self._filesystem_complete = self._grouping_complete = self._ai_complete = False
+        self._last_ai_snapshot = (0, 0, 0, 0)
+        self._selected_pf_row = -1
+        self._selected_folder = state.target
+        self._scan_roots = list(state._scan_roots)
+        self._refresh_folder_button()
+        self._btn_scan.setEnabled(bool(state.target))
+        self._btn_scan.setText(tr("Start scan"))
+        self._update_drive_readout()
+        with QSignalBlocker(self._mode_combo):
+            self._mode_combo.setCurrentIndex(self._mode_combo.findData(state.scan_mode))
+        self._rebuild_chips()
+        self._ai_bar.setValue(0)
+        self._ai_queue_lbl.clear()
+        self._btn_retry_ai.hide()
+        self._current_path_lbl.clear()
+        count = state.scanned_count
+        self._count_lbl.setText(f"{count:,}")
+        self._size_lbl.setText(state.total_size_str)
+        self._elapsed_lbl.setText("—")
         self._update_partial_table()
         self._refresh_header_meta()
+        if state.current_phase == "complete":
+            self._pipeline_state = "complete"
+            self._filesystem_complete = self._grouping_complete = self._ai_complete = True
+            self._rebuild_chips()
+            self._chips[0].set_state("done", f"{count:,}")
+            self._chips[1].set_state("done", f"{count:,}")
+            self._chips[2].set_state("done", f"{state.entity_count if state.scan_mode == 'smart' else count:,}")
+            items = state.entities if state.scan_mode == "smart" else state.findings
+            statuses = [getattr(item, "ai_status", "none") for item in items]
+            if "cancelled" in statuses:
+                metric = tr("Stopped")
+            elif "failed" in statuses:
+                metric = tr("Failed")
+            elif "ready" in statuses:
+                metric = str(statuses.count("ready"))
+            else:
+                metric = tr("Not run")
+            self._chips[3].set_state("done", metric)
+            self._scan_bar.setValue(100)
+            self._scan_prog_lbl.setText("100%")
+            self._ai_prog_lbl.setText(metric)
+            self._sub.setText(tr("Scan complete · {count:,} items · {size}",
+                                 count=count, size=state.total_size_str))
+            self._set_badge(tr("Complete"), "completed")
+        else:
+            self._pipeline_state = "halted"
+            self._scan_bar.setValue(0)
+            self._scan_prog_lbl.setText("—")
+            self._ai_prog_lbl.setText("—")
+            self._sub.setText(tr("Scan stopped · partial results only"))
+            self._set_badge(tr("Stopped"), "partial_halted")
         self._refresh_idle_telemetry()
-        # Reflect the finished run rather than leaving the idle placeholder.
-        if state.entity_count:
-            self._pf_sub.setText(tr("// Semantic grouping complete"))
-        self._set_badge(tr("Complete"), "completed")
+        self._layout_pipeline()
         self._update_findings_title()
 
     def _apply_mode_combo_style(self):
@@ -360,7 +428,7 @@ class AnalyzeScreen(QWidget):
         title = QLabel(tr("ANALYZE"))
         apply_tactical_label(title, font_size=16, letter_spacing=4)
         title_col.addWidget(title)
-        self._sub = QLabel(tr("Select a folder target to begin"))
+        self._sub = ElidedLabel(tr("Select a folder target to begin"))
         self._sub.setObjectName("Dim")
         self._sub.setStyleSheet("font-size: 12px;")
         title_col.addWidget(self._sub)
@@ -479,6 +547,10 @@ class AnalyzeScreen(QWidget):
         # Metrics + pipeline chips row
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
+        self._metrics_grid = QGridLayout()
+        self._metrics_grid.setHorizontalSpacing(8)
+        self._metrics_grid.setVerticalSpacing(8)
+        self._metrics_grid.addLayout(top_row, 0, 0)
 
         # Every widget in this row is to the RIGHT of a number that grows a
         # digit at a time - "—", then "1,234", then "123,456". A plain QLabel
@@ -489,6 +561,9 @@ class AnalyzeScreen(QWidget):
         # largest realistic count needs costs nothing and stops all of it.
         self._count_lbl = QLabel("—")
         self._count_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 20px; font-weight: bold;")
+        # QSS fonts are applied lazily. Measuring before polish reserves the
+        # small default font's width, then clips the visible 20px counter.
+        self._count_lbl.ensurePolished()
         self._count_lbl.setMinimumWidth(
             QFontMetrics(self._count_lbl.font()).horizontalAdvance("9,999,999"))
         top_row.addWidget(self._count_lbl)
@@ -508,12 +583,15 @@ class AnalyzeScreen(QWidget):
         top_row.addSpacing(14)
 
         # Pipeline chips
-        self._chips_container = QHBoxLayout()
+        self._chips_container = QGridLayout()
         self._chips_container.setSpacing(6)
+        self._chips_holder = QWidget()
+        self._chips_holder.setLayout(self._chips_container)
+        self._chips_container.setContentsMargins(0, 0, 0, 0)
         self._chips: list[_PipelineChip] = []
         self._rebuild_chips()
-        top_row.addLayout(self._chips_container)
-        top_row.addStretch()
+        self._metrics_grid.addWidget(self._chips_holder, 0, 1)
+        self._metrics_grid.setColumnStretch(2, 1)
 
         # Elapsed
         time_col = QVBoxLayout()
@@ -550,9 +628,13 @@ class AnalyzeScreen(QWidget):
         time_holder = QWidget()
         time_holder.setFixedWidth(_ELAPSED_COL_WIDTH)
         time_holder.setLayout(time_col)
-        top_row.addWidget(time_holder)
+        self._metrics_grid.addWidget(time_holder, 0, 3)
+        self._metrics_row = top_row
+        self._time_holder = time_holder
 
-        pipe_lay.addLayout(top_row)
+        pipe_lay.addLayout(self._metrics_grid)
+        self._pipeline_content = content
+        content.installEventFilter(self)
         layout.addWidget(pipe_panel)
 
         # ─── Two-column: Partial Findings | Operator Feed ───
@@ -608,7 +690,8 @@ class AnalyzeScreen(QWidget):
         # QTableWidget::item, which makes item.setBackground() a no-op.
         self._pf_delegate = RowHighlightDelegate(self._pf_row_color, self._pf_table)
         self._pf_table.setItemDelegate(self._pf_delegate)
-        self._pf_table.viewport().installEventFilter(self)
+        self._pf_viewport = self._pf_table.viewport()
+        self._pf_viewport.installEventFilter(self)
         self._pf_table.cellEntered.connect(self._on_partial_cell_hover)
         self._pf_table.cellClicked.connect(self._on_category_row_clicked)
         pf_lay.addWidget(self._pf_table)
@@ -680,6 +763,13 @@ class AnalyzeScreen(QWidget):
 
     def _rebuild_chips(self):
         """Rebuild pipeline chips to match the current scan mode."""
+        progress = getattr(self, "_chip_progress", {})
+        if self._pipeline_state == "idle":
+            progress = {}
+        else:
+            progress.update({key: (chip._state, chip._metric.text().strip())
+                             for key, chip in zip(getattr(self, "_chip_keys", []), self._chips)})
+        self._chip_progress = progress
         # Clear existing
         for chip in self._chips:
             self._chips_container.removeWidget(chip)
@@ -687,11 +777,44 @@ class AnalyzeScreen(QWidget):
             chip.deleteLater()
         self._chips.clear()
 
-        stages = _get_stages_smart() if self._current_scan_mode() == "smart" else _get_stages_all()
-        for label, _ in stages:
+        mode = self._current_scan_mode()
+        if self._scan_state and self._scan_state.scanned_count:
+            mode = self._scan_state.scan_mode
+        stages = _get_stages_smart() if mode == "smart" else _get_stages_all()
+        self._chip_keys = [key for _, key in stages]
+        for column, (label, key) in enumerate(stages):
             chip = _PipelineChip(label, "idle")
+            if key in progress:
+                chip.set_state(*progress[key])
             self._chips.append(chip)
-            self._chips_container.addWidget(chip)
+            self._chips_container.addWidget(chip, 0, column)
+        self._pipeline_arrangement = None
+
+    def _layout_pipeline(self):
+        if not hasattr(self, "_time_holder"):
+            return
+        room = max(1, self.width() - 90)
+        widths = [chip.sizeHint().width() for chip in self._chips]
+        stages_width = sum(widths) + 6 * max(0, len(widths) - 1)
+        stacked = (stages_width + self._metrics_row.sizeHint().width()
+                   + self._time_holder.width() + 24 > room)
+        columns = 2 if stages_width > room else 4
+        arrangement = (stacked, columns)
+        if arrangement == getattr(self, "_pipeline_arrangement", None):
+            return
+        self._pipeline_arrangement = arrangement
+        self._metrics_grid.removeWidget(self._chips_holder)
+        if stacked:
+            self._metrics_grid.addWidget(self._chips_holder, 1, 0, 1, 4)
+        else:
+            self._metrics_grid.addWidget(self._chips_holder, 0, 1)
+        for index, chip in enumerate(self._chips):
+            self._chips_container.removeWidget(chip)
+            self._chips_container.addWidget(chip, index // columns, index % columns)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_pipeline()
 
     def _on_mode_changed(self, _index):
         self._rebuild_chips()
@@ -794,6 +917,8 @@ class AnalyzeScreen(QWidget):
 
     def prepare_new_scan(self):
         """Reset Analyze into a ready state for picking a fresh target."""
+        if self.duplicate_activity():
+            return
         if self._scan_state and not self._scan_state.is_running:
             self._scan_state.clear()
         self._selected_folder = ""
@@ -814,16 +939,14 @@ class AnalyzeScreen(QWidget):
         self.focus_target_picker()
 
     def eventFilter(self, obj, event):
-        # The filter is installed on the table's viewport but lives on *this*
-        # screen, so it outlives the table whenever the screen is torn down
-        # child-first. Reaching through the dead wrapper raises "Internal C++
-        # object already deleted" — Qt catches it, so nothing crashes, but the
-        # event is dropped and the traceback is printed on every teardown.
-        try:
-            viewport = self._pf_table.viewport()
-        except RuntimeError:
-            return False
-        if obj is viewport:
+        if (obj is getattr(self, "_pipeline_content", None)
+                and event.type() == QEvent.LayoutRequest):
+            self._layout_pipeline()
+        # Compared with the viewport kept at installation, never fetched
+        # through the table: this filter also sees events while the screen is
+        # torn down, and then the table can hand back a pointer to a viewport
+        # already freed. Wrapping that pointer was a native crash.
+        if obj is getattr(self, "_pf_viewport", None):
             if event.type() == QEvent.Leave:
                 self._hover_row = -1
                 self._refresh_partial_table_row_styles()
@@ -946,6 +1069,8 @@ class AnalyzeScreen(QWidget):
         if self._scan_worker_alive():
             self._feed.add_line("[scan] still stopping the previous run")
             return
+        if self.duplicate_activity():
+            return
 
         from app.services.scanner import ScanWorker
 
@@ -1027,6 +1152,7 @@ class AnalyzeScreen(QWidget):
 
         # Connect entity detection signals for smart mode
         if mode == "smart":
+            self._grouping_context = self._scan_state.session_context
             try:
                 self._scan_state.entities_ready.connect(self._on_entities_ready)
                 self._scan_state.entity_progress.connect(self._on_entity_progress)
@@ -1064,7 +1190,7 @@ class AnalyzeScreen(QWidget):
         # thread is still running" abort that sweep exists to prevent.
         # Multi-root only for "Scan all drives"; a single folder passes roots=None
         # so the worker behaves exactly as before.
-        roots = self._scan_roots if len(self._scan_roots) > 1 else None
+        roots = self._scan_roots or None
         # Retire the previous worker before its reference is overwritten. A
         # finished-but-never-joined QThread terminates the process when it is
         # destroyed, and reassigning this attribute is what drops the last
@@ -1100,21 +1226,12 @@ class AnalyzeScreen(QWidget):
         
         if self._worker:
             self._worker.halt()
-        if self._dup_worker:
-            self._dup_worker.halt()
+        self._stop_duplicate_detection()
         if self._scan_state:
             self._scan_state.stop_all()
         
         # Disconnect entity detection signals so late-firing callbacks don't confuse stopped state
-        if self._scan_state:
-            for sig, slot in [
-                (self._scan_state.entities_ready,    self._on_entities_ready),
-                (self._scan_state.entity_progress,   self._on_entity_progress),
-            ]:
-                try:
-                    sig.disconnect(slot)
-                except (RuntimeError, TypeError):
-                    pass
+        self._disconnect_grouping()
 
         # Reset AI connection flag so next scan reconnects signals properly
         self._ai_connected = False
@@ -1183,7 +1300,7 @@ class AnalyzeScreen(QWidget):
         self._btn_scan.setText(tr("Start scan"))
         self._btn_scan.setObjectName("Primary")
         self._btn_scan.setStyleSheet("")  # Reset to theme default
-        self._btn_scan.setEnabled(True)
+        self._btn_scan.setEnabled(not self.duplicate_activity())
         self._refresh_idle_telemetry()
         self._refresh_header_meta()
 
@@ -1194,7 +1311,8 @@ class AnalyzeScreen(QWidget):
         — no artificial weighting. The bar switches from indeterminate to
         determinate as soon as entity detection begins.
         """
-        if not self._scan_active:
+        if (not self._scan_active or not self._scan_state
+                or self._grouping_context != self._scan_state.session_context):
             return
 
         total_files = self._scan_state.total_count if self._scan_state else 0
@@ -1337,15 +1455,55 @@ class AnalyzeScreen(QWidget):
     # ── Background work ───────────────────────────────────────────
 
     def busy_reason(self) -> str:
-        if self._worker is not None and self._worker.isRunning():
+        if self._scan_worker_alive():
             return tr("a scan is running")
-        if self._dup_worker is not None and self._dup_worker.isRunning():
+        if self.duplicate_activity():
             return tr("duplicates are being compared")
         return ""
 
+    def duplicate_activity(self) -> str:
+        from app.services.workers import _is_running
+
+        worker = self._dup_worker
+        if worker is None or not _is_running(worker):
+            return ""
+        if worker.cancel_requested:
+            return tr("Stopping duplicate comparison…")
+        if self._dup_progress is not None:
+            done, total = self._dup_progress
+            return tr("Duplicate comparison · {done:,}/{total:,}", done=done, total=total)
+        return tr("Duplicate comparison")
+
+    def _stop_duplicate_detection(self):
+        from app.services.workers import _is_running, _request_stop
+
+        worker = self._dup_worker
+        if worker is not None and _is_running(worker):
+            _request_stop(worker)
+            self.duplicate_activity_changed.emit()
+        return worker
+
     def stop_background_work(self, timeout_ms: int = 3000) -> bool:
-        from app.services.workers import stop_all
-        return stop_all(self._worker, self._dup_worker, timeout_ms=timeout_ms)
+        from app.services.workers import stop_worker
+
+        worker = self._stop_duplicate_detection()
+        scanner_stopped = stop_worker(self._worker, timeout_ms)
+        # History and UI rebuild must wait for the owner to join this worker.
+        # A timeout leaves it parented to Analyze and still visibly active.
+        duplicate_stopped = worker is None or worker.wait(timeout_ms)
+        return scanner_stopped and duplicate_stopped
+
+    def _disconnect_grouping(self):
+        if self._grouping_context is None:
+            return
+        self._grouping_context = None
+        if self._scan_state is not None:
+            for signal, slot in ((self._scan_state.entities_ready, self._on_entities_ready),
+                                 (self._scan_state.entity_progress, self._on_entity_progress)):
+                try:
+                    signal.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
 
     def _on_worker_log(self, line):
         """Log from ScanWorker — show in feed."""
@@ -1356,6 +1514,11 @@ class AnalyzeScreen(QWidget):
         self._feed.add_line(line)
 
     def _on_scan_finished(self):
+        error = getattr(self._worker, "error", "")
+        if error:
+            self._scan_state.fail_analysis(error)
+            self._scan_state.set_running(False)
+            return
         # NOTE: Don't stop elapsed timer here - entity detection may still be running
         # Timer will stop when pipeline truly completes (in _on_entities_ready or _on_ai_queue_finished)
         try:
@@ -1512,7 +1675,14 @@ class AnalyzeScreen(QWidget):
 
     def _on_entities_ready(self):
         """Called when entity detection finishes in smart mode."""
-        if not self._scan_state:
+        # History publishes the same signal to refresh Findings. Only a
+        # grouping run started by this Analyze screen may start a comparison.
+        if not self._scan_state or self._grouping_context is None:
+            return
+        context = self._grouping_context
+        self._disconnect_grouping()
+        if (context != self._scan_state.session_context
+                or getattr(self.window(), "_shutting_down", False)):
             return
 
         entity_count = self._scan_state.entity_count
@@ -1527,12 +1697,6 @@ class AnalyzeScreen(QWidget):
             self._scan_prog_lbl.setText("100%")
         self._update_partial_table()
         self._feed.add_line(f"[smart] {entity_count} semantic entities ready")
-
-        try:
-            self._scan_state.entities_ready.disconnect(self._on_entities_ready)
-            self._scan_state.entity_progress.disconnect(self._on_entity_progress)
-        except RuntimeError:
-            pass
 
         if stopped:
             # A stopped run now commits the grouping it finished, so this slot
@@ -1569,7 +1733,8 @@ class AnalyzeScreen(QWidget):
 
     def _start_duplicate_detection(self):
         """Launch DuplicateDetector in background after entity detection completes."""
-        if not self._scan_state:
+        if (not self._scan_state or self._dup_worker is not None
+                or getattr(self.window(), "_shutting_down", False)):
             return
         from app.services.duplicate_detector import DuplicateDetector
         findings = self._scan_state.findings
@@ -1579,37 +1744,54 @@ class AnalyzeScreen(QWidget):
         store = getattr(self._scan_state, "_settings_store", None)
         if store:
             threshold = store.get("scan/dedup_threshold_mb", 10)
-        from app.services.workers import retire_worker
-        retire_worker(self._dup_worker)
         self._dup_worker = DuplicateDetector(findings, threshold_mb=threshold, parent=self)
+        self._dup_context = self._scan_state.session_context
+        self._dup_progress = None
         self._dup_worker.log_line.connect(self._feed.add_line)
         self._dup_worker.group_found.connect(self._on_dup_group_found)
+        self._dup_worker.progress.connect(self._on_dup_progress)
         self._dup_worker.finished.connect(self._on_dup_finished)
         self._dup_worker.start()
+        if not self._scan_active:
+            self._btn_scan.setEnabled(False)
+        self.duplicate_activity_changed.emit()
 
     def _on_dup_group_found(self, entity):
-        if self._scan_state:
+        worker = self.sender()
+        if (worker is not None and worker is self._dup_worker and not worker.cancel_requested
+                and self._scan_state is not None
+                and self._scan_state.session_context == self._dup_context
+                and not getattr(self.window(), "_shutting_down", False)):
             self._scan_state.add_entities([entity])
 
-    def _on_dup_finished(self, groups: int, reclaimable: int):
-        from app.models.finding import _format_size
-        if groups:
-            self._feed.add_line(
-                f"[dedup] {groups} duplicate group{'s' if groups != 1 else ''} · "
-                f"{_format_size(reclaimable)} reclaimable"
-            )
-        # Parented to this screen — release it explicitly so a dead detector
-        # (and its findings snapshot) isn't retained until the screen dies.
-        # Joined first for the same reason as the scan worker above: this
-        # signal is emitted from inside the detector's own run().
-        if self._dup_worker is not None:
-            from app.services.workers import retire_worker
-            retire_worker(self._dup_worker)
-            self._dup_worker.deleteLater()
-            self._dup_worker = None
+    def _on_dup_progress(self, done: int, total: int):
+        if self.sender() is self._dup_worker and self.duplicate_activity():
+            self._dup_progress = (done, total)
+            self.duplicate_activity_changed.emit()
+
+    def _on_dup_finished(self, worker=None):
+        worker = self.sender() if worker is None else worker
+        if worker is None or worker is not self._dup_worker:
+            return
+        # Qt's finished signal can precede native thread-local cleanup.
+        # Keep the owner and retry until wait confirms the thread is joined.
+        if not worker.wait(0):
+            QTimer.singleShot(25, self, lambda: self._on_dup_finished(worker))
+            return
+        from app.services.workers import retire_worker
+        retire_worker(worker)
+        self._dup_worker = None
+        self._dup_context = self._dup_progress = None
+        worker.deleteLater()
+        if not self._scan_active and not getattr(self.window(), "_shutting_down", False):
+            self._btn_scan.setEnabled(bool(self._selected_folder))
+        self.duplicate_activity_changed.emit()
 
     def _on_ai_queue_finished(self):
         """Called when the AI explanation queue finishes."""
+        ai = self._scan_state.ai_explainer if self._scan_state else None
+        if ai and ai.is_running:
+            return
         self._ai_poll.stop()
         if not self._scan_active:
             # An out-of-band queue — e.g. a manual per-item "Ask AI" raised from
@@ -1621,6 +1803,14 @@ class AnalyzeScreen(QWidget):
         self._chips[3].set_state("done")
         self._ai_bar.setValue(100)
         self._ai_prog_lbl.setText("100%")
+        if ai and ai._cancel.is_set():
+            self._chips[3].set_state("done", tr("Stopped"))
+            self._ai_bar.setValue(int(100 * ai._total_done / max(1, ai._total_queued)))
+            self._ai_prog_lbl.setText(tr("Stopped"))
+        elif ai and getattr(ai, "_run", None) and not ai._run.completed:
+            self._chips[3].set_state("done", tr("Not run"))
+            self._ai_bar.setValue(0)
+            self._ai_prog_lbl.setText(tr("Not run"))
         
         # Mark AI as complete
         self._ai_complete = True
@@ -1748,7 +1938,7 @@ class AnalyzeScreen(QWidget):
         if mode == "smart" and entity_count > 0:
             self._pf_count.setText(tr(
                 "{entities} entities · {raw:,} raw items · {size}",
-                entities=entity_count, raw=self._scan_state.total_count,
+                entities=entity_count, raw=self._scan_state.scanned_count,
                 size=self._scan_state.total_size_str))
             # A stopped run reaches here too now that its grouping is kept.
             # These are the categories of what was visited, not of the drive.
@@ -1759,7 +1949,7 @@ class AnalyzeScreen(QWidget):
         else:
             self._pf_count.setText(tr(
                 "{count:,} filesystem items · {size}",
-                count=self._scan_state.total_count,
+                count=self._scan_state.scanned_count,
                 size=self._scan_state.total_size_str,
             ))
             self._pf_sub.setText(tr("// Raw file mode"))
@@ -1798,7 +1988,7 @@ class AnalyzeScreen(QWidget):
         3. Start a new scan that will skip already-known paths.
         4. After scan, AI queue picks up only unanalyzed items.
         """
-        if not self._scan_state:
+        if not self._scan_state or self.duplicate_activity():
             return
 
         target = session_data.get("target", "")
@@ -1807,6 +1997,11 @@ class AnalyzeScreen(QWidget):
             return
 
         self._selected_folder = target
+        self._scan_roots = list(session_data.get("scan_roots", []) or [])
+        if not self._scan_roots and target in ("All drives", tr("All drives"), "Усі диски"):
+            # Older multi-drive snapshots kept only a translated display label.
+            from app.services.drives import list_drives
+            self._scan_roots = [d.mountpoint for d in list_drives() if d.kind == "Fixed"]
         self._sub.setText(tr("Folder selected · ready to analyze"))
         self._btn_scan.setEnabled(True)
         self._refresh_folder_button()
@@ -1822,7 +2017,12 @@ class AnalyzeScreen(QWidget):
         # Restore state first
         self._scan_state.set_scan_mode(mode)
         self._scan_state.clear()
-        self._scan_state.restore_from_session(session_data)
+        rescan = bool(session_data.get("findings_omitted") or
+                      (session_data.get("scan_frontier") and not session_data.get("findings")))
+        if not rescan:
+            self._scan_state.restore_from_session(session_data)
+        else:
+            self._feed.add_line("[resume] per-file results were not saved; rescanning all selected roots")
 
         count = self._scan_state.total_count
         size_str = self._scan_state.total_size_str
@@ -1831,23 +2031,22 @@ class AnalyzeScreen(QWidget):
         self._update_partial_table()
 
         # Start a continuation scan — _resuming flag prevents clear()
-        self._resuming = True
+        self._resuming = not rescan
         self._start_scan()
 
-    def set_target(self, target: str):
+    def set_target(self, target: str, *, roots=None, start=True):
         """Pre-fill the scan target (called from History re-run)."""
         self._selected_folder = target
+        self._scan_roots = list(roots or [])
+        if not self._scan_roots and target in ("All drives", tr("All drives"), "Усі диски"):
+            from app.services.drives import list_drives
+            self._scan_roots = [d.mountpoint for d in list_drives() if d.kind == "Fixed"]
         self._sub.setText(tr("Folder selected · ready to analyze"))
         self._btn_scan.setEnabled(True)
         self._refresh_folder_button()
         self._update_drive_readout()
         self._refresh_header_meta()
         self._feed.add_line(f"[history] re-run target: {target}")
-        if self._scan_state:
-            self._feed.add_line(
-                f"[resume] restored {self._scan_state.total_count:,} findings · {self._scan_state.total_size_str}"
-            )
-        self._feed.add_line(f"[resume] continuing scan on {target}")
-        self._update_partial_table()
-        self._resuming = True
-        self._start_scan()
+        self._resuming = False
+        if start:
+            self._start_scan()

@@ -444,6 +444,14 @@ class SmartEntity:
         norm = self.path.replace("\\", "/").lower()
         return f"entity|{norm}|{self.size_bytes}|{int(self.modified)}"
 
+    def refresh_metrics(self):
+        """Refresh text derived from metrics after a partial cleanup."""
+        self.size = _format_size(self.size_bytes)
+        type_label = ENTITY_TYPES.get(self.entity_type, self.entity_type)
+        self.summary = f"{type_label} · {self.file_count:,} files · {self.size}"
+        if self.entity_type == "duplicate_group":
+            self.summary = f"{self.file_count} copies · {_format_size(self.dup_reclaimable)} reclaimable"
+
     @property
     def category(self) -> str:
         """The display category for filter chips: where to look, then what it is.

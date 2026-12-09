@@ -1,16 +1,8 @@
-"""A recycled item must be proven to have reached the bin.
+"""A recycle success now means a per-item receipt, not aggregate bin growth.
 
-Podbye's central promise is that cleanup is recoverable. The delete path asks
-the shell for that with FOF_ALLOWUNDO, but it also passes FOF_NOCONFIRMATION,
-which suppresses the prompt Windows shows when an item is too large for the
-volume's Recycle Bin quota. In that case the shell deletes the item outright —
-and SHFileOperationW still returns 0. Nothing distinguished that from a real
-recycle, so the app reported "moved to Recycle Bin · fully recoverable" over a
-permanent deletion.
-
-Large items are therefore bracketed with a bin-size query. These tests drive
-that logic with a stubbed bin, since a real one cannot be made to overflow on
-demand inside a test.
+Another process can change the bin during cleanup. Its total size must not
+override the native receipt and falsely accuse Podbye of permanent deletion.
+Historical not_recycled records remain displayable.
 """
 import os
 
@@ -21,6 +13,13 @@ from app.services import cleanup_engine as ce
 
 BIG = ce._VERIFY_RECYCLED_MIN_BYTES + 1
 SMALL = 1024
+
+
+@pytest.fixture(autouse=True)
+def known_policy(monkeypatch):
+    from app.services.recycle_bin import RecyclePolicy
+    monkeypatch.setattr("app.services.recycle_bin.recycle_bin_policy",
+                        lambda path: RecyclePolicy(False, 10**15))
 
 
 @pytest.fixture
@@ -58,21 +57,19 @@ def test_a_large_item_the_bin_absorbed_is_reported_as_recycled(tmp_path, bin_que
     assert result.not_recycled == []
 
 
-def test_a_large_item_the_bin_refused_is_flagged_as_permanent(tmp_path, bin_queries, monkeypatch):
-    """The bug: gone from disk, absent from the bin, reported as success."""
+def test_a_confirmed_receipt_is_not_overruled_by_another_bins_activity(tmp_path, bin_queries, monkeypatch):
     path, size = _make(tmp_path, "huge.bin", BIG)
     monkeypatch.setattr(ce, "_get_size", lambda p: size)
 
     def _recycle_one(p):
-        os.remove(p)          # deleted outright — the bin never grows
-        return None
+        os.remove(p)
+        return None  # The modern API only returns None with a recycle receipt.
     monkeypatch.setattr(ce, "_recycle_one", _recycle_one)
 
     result = ce.move_to_recycle_bin([path])
-    assert result.succeeded == [path], "the removal itself did work"
-    assert result.not_recycled == [path], (
-        "an item that never reached the bin must not be described as recoverable"
-    )
+    assert result.succeeded == [path]
+    assert result.not_recycled == []
+    assert bin_queries["queries"] == 0
 
 
 def test_small_items_are_not_queried(tmp_path, bin_queries, monkeypatch):
@@ -88,8 +85,7 @@ def test_small_items_are_not_queried(tmp_path, bin_queries, monkeypatch):
     assert len(result.succeeded) == 5
     assert result.not_recycled == []
     assert bin_queries["queries"] == 0, (
-        "small items cannot exceed the bin quota — querying for each one is "
-        "pure overhead on a cleanup of thousands of cache files"
+        "each item has its own receipt; global bin measurements are redundant"
     )
 
 
@@ -114,11 +110,7 @@ def test_bin_size_for_returns_none_when_the_query_fails(monkeypatch):
     assert ce._bin_size_for(r"C:\some\path") is None
 
 
-def test_the_worker_flags_it_too(tmp_path, monkeypatch):
-    """The dialog runs CleanupWorker, which has its own copy of the loop.
-
-    The first fix landed only in move_to_recycle_bin, which the UI never calls.
-    """
+def test_the_worker_uses_receipts_instead_of_global_bin_growth(tmp_path, monkeypatch):
     path, size = _make(tmp_path, "huge.bin", BIG)
     monkeypatch.setattr(ce, "_get_size", lambda p: size)
     monkeypatch.setattr(ce, "_recycle_one", lambda p: (os.remove(p), None)[1])
@@ -130,7 +122,8 @@ def test_the_worker_flags_it_too(tmp_path, monkeypatch):
     worker.run()                      # run() directly — no thread needed
 
     assert captured, "worker did not emit a result"
-    assert captured[0].not_recycled == [path]
+    assert captured[0].succeeded == [path]
+    assert captured[0].not_recycled == []
 
 
 def test_permanent_delete_mode_is_untouched_by_verification(tmp_path, monkeypatch):
@@ -141,14 +134,18 @@ def test_permanent_delete_mode_is_untouched_by_verification(tmp_path, monkeypatc
     called = []
     monkeypatch.setattr(ce, "_bin_size_for", lambda p: called.append(p) or 0)
 
-    worker = ce.CleanupWorker([path], mode=ce.CleanupWorker.MODE_PERMANENT,
-                              perm_delete_enabled=True)
+    monkeypatch.setattr(ce, "_refuses_to_recycle", lambda *_: "bin_disabled")
+    captured = []
+    recycle = ce.CleanupWorker([path], approved_scope=ce.capture_cleanup_scope([path]))
+    recycle.finished.connect(captured.append)
+    recycle.run()
+    worker = ce.CleanupWorker.for_permanent_retry(captured[0].permanent_candidates)
     captured = []
     worker.finished.connect(captured.append)
     worker.run()
 
     assert captured[0].succeeded == [path]
-    assert captured[0].not_recycled == []
+    assert captured[0].not_recycled == [path]
     assert called == [], "the bin was queried for a permanent delete"
 
 

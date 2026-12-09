@@ -38,6 +38,7 @@ actually listed somewhere and can be removed on its own.
 from __future__ import annotations
 
 import os
+from app.services.path_safety import has_link_ancestor
 
 
 class _Unwalkable(Exception):
@@ -50,7 +51,11 @@ def _norm(path: str) -> str:
 
 def file_paths_of(entity: dict) -> list:
     """The files this entity stands for, if it stands for files."""
-    return [p for p in (entity.get("removable_file_paths") or []) if p and p.strip()]
+    paths = [p for p in (entity.get("removable_file_paths") or []) if p and p.strip()]
+    if "cleanup_selected_paths" in entity:
+        selected = {_norm(p) for p in entity["cleanup_selected_paths"] if p}
+        return list(dict.fromkeys(p for p in paths if _norm(p) in selected))
+    return paths
 
 
 def is_folder_backed(entity: dict) -> bool:
@@ -61,6 +66,8 @@ def is_folder_backed(entity: dict) -> bool:
     """
     if entity.get("entity_type") == "duplicate_group":
         return False
+    if "cleanup_selected_paths" in entity:
+        return False  # an empty explicit selection must never become a folder
     return not file_paths_of(entity)
 
 
@@ -86,6 +93,14 @@ def deletion_scope_bytes(entity: dict) -> int:
     the whole group, so three identical 2 GB copies read as "4.0 GB" on the row
     and "6.0 GB" beside the button that removes 4.0 GB.
     """
+    if "cleanup_selected_paths" in entity:
+        total = 0
+        for path in file_paths_of(entity):
+            try:
+                total += os.path.getsize(path) if os.path.isfile(path) else 0
+            except OSError:
+                pass
+        return total
     if entity.get("entity_type") == "duplicate_group":
         locations = entity.get("duplicate_locations") or []
         removable = {p for p in (entity.get("removable_duplicate_paths") or []) if p}
@@ -148,16 +163,19 @@ def covers(entity: dict, path: str) -> bool:
     finding that owns part of a folder from taking its siblings. A folder
     covers its subtree *except* the nested findings it does not own.
     """
-    target = _norm(path)
+    target = _norm(os.path.abspath(path)) if path else ""
     if not target:
         return False
+    if entity.get("entity_type") == "duplicate_group":
+        return target in {_norm(os.path.abspath(p))
+                          for p in entity.get("removable_duplicate_paths", []) if p}
     if not is_folder_backed(entity):
-        return target in {_norm(p) for p in file_paths_of(entity)}
-    root = _norm(entity.get("path", ""))
+        return target in {_norm(os.path.abspath(p)) for p in file_paths_of(entity)}
+    root = _norm(os.path.abspath(entity["path"])) if entity.get("path") else ""
     if not root or not (target == root or target.startswith(root + "/")):
         return False
     for other in excluded_paths(entity):
-        keep = _norm(other)
+        keep = _norm(os.path.abspath(other))
         if target == keep or target.startswith(keep + "/"):
             return False
     return True
@@ -188,7 +206,7 @@ def expand_targets(root: str, excluded: list) -> list:
     delete is the safe failure, and deleting a parent because a child could
     not be listed is the unsafe one.
     """
-    if not root:
+    if not root or has_link_ancestor(root):
         return []
     root_norm = _norm(root)
     if not root_norm:
@@ -232,7 +250,7 @@ def expand_targets(root: str, excluded: list) -> list:
         finding never measured and the user never saw.
         """
         try:
-            return os.path.islink(path) or os.path.ismount(path)
+            return has_link_ancestor(path) or os.path.ismount(path)
         except OSError:
             return True               # cannot tell: assume the dangerous one
 

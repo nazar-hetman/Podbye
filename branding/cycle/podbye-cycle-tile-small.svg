@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- Podbye Cycle - desktop icon, 32 px and below -->
+  <rect width="100" height="100" rx="18" fill="#17291F"/>
+  <g transform="translate(1 1) scale(0.98)">
+    <path fill="none" stroke="#ECE5D8" stroke-width="14" d="M61 39L39 61A15.56 15.56 0 1 1 39 39L43.92 43.92"/>
+    <path fill="none" stroke="#7AA88A" stroke-width="14" d="M61 39A15.56 15.56 0 1 1 61 61L56.08 56.08"/>
+    <path fill="#E0913A" d="M66.08 56.14C65.81 47.56 72.49 42.55 78.95 44.55C80.26 51.18 74.58 57.3 66.08 56.14Z"/>
+  </g>
+</svg>

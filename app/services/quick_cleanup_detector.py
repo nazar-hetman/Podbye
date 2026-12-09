@@ -19,13 +19,16 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from PySide6.QtCore import QThread, Signal
 
 from app.models.finding import _format_size
+from app.services.path_safety import is_link_or_junction, has_link_ancestor
+from app.services.cleanup_engine import cleanup_scope_token
 
 
 # ── Data model ────────────────────────────────────────────────────
@@ -39,6 +42,7 @@ class QuickCleanupCategory:
     size_bytes: int
     file_count: int
     risk: str = "Safe"
+    scan_scope: dict = field(default_factory=dict)
 
     @property
     def size_display(self) -> str:
@@ -47,13 +51,38 @@ class QuickCleanupCategory:
 
 # ── Measurement helpers ───────────────────────────────────────────
 
+def _raise_walk_error(error):
+    raise error
+
+
+class _Cancelled(Exception):
+    """Raised out of a walk once the detector running it has been cancelled."""
+
+
+# Set only by QuickCleanupDetector.run(), for its own thread, so a cancel is
+# seen inside a walk rather than once the whole of Temp has been walked. The
+# helpers called any other way have nothing to check and behave as before.
+_run_state = threading.local()
+
+
+def _stop_if_cancelled():
+    should_cancel = getattr(_run_state, "should_cancel", None)
+    if should_cancel is not None and should_cancel():
+        raise _Cancelled
+
 def _measure_dir(path: str) -> tuple:
     """Return (total_bytes, file_count) for a directory tree. Best-effort."""
+    if has_link_ancestor(path):
+        return 0, 0
     total, count = 0, 0
     try:
-        for root, _, files in os.walk(path):
+        for root, dirs, files in os.walk(path, onerror=_raise_walk_error):
+            _stop_if_cancelled()
+            dirs[:] = [d for d in dirs if not is_link_or_junction(os.path.join(root, d))]
             for fn in files:
                 try:
+                    if is_link_or_junction(os.path.join(root, fn)):
+                        continue
                     total += os.path.getsize(os.path.join(root, fn))
                     count += 1
                 except OSError:
@@ -65,6 +94,8 @@ def _measure_dir(path: str) -> tuple:
 
 def _measure_path(path: str) -> tuple:
     """Measure a single file or directory. Returns (bytes, count)."""
+    if has_link_ancestor(path):
+        return 0, 0
     try:
         if os.path.isfile(path):
             return os.path.getsize(path), 1
@@ -88,6 +119,8 @@ def _newest_mtime(path: str) -> float:
     Unreadable means unknown, and unknown is treated as "just now" - so a
     folder that cannot be fully read is never offered on a guess.
     """
+    if has_link_ancestor(path):
+        return time.time()
     try:
         newest = os.stat(path, follow_symlinks=False).st_mtime
     except OSError:
@@ -95,7 +128,10 @@ def _newest_mtime(path: str) -> float:
     if not os.path.isdir(path) or os.path.islink(path):
         return newest
     try:
-        for root, dirs, files in os.walk(path):
+        for root, dirs, files in os.walk(path, onerror=_raise_walk_error):
+            _stop_if_cancelled()
+            if any(is_link_or_junction(os.path.join(root, name)) for name in dirs + files):
+                return time.time()
             for name in dirs + files:
                 try:
                     newest = max(newest, os.stat(os.path.join(root, name),
@@ -133,7 +169,7 @@ def _enum_top_level(folder: str) -> list:
         with os.scandir(folder) as it:
             for entry in it:
                 result.append(entry.path)
-    except (OSError, PermissionError):
+    except FileNotFoundError:
         pass
     return result
 
@@ -158,13 +194,18 @@ def _scan_user_temp() -> Optional[QuickCleanupCategory]:
 
     cutoff = time.time() - TEMP_MIN_AGE_SECONDS
     paths: list = []
+    scope = {}
     total, count = 0, 0
     for d in dirs.values():
         for entry in _enum_top_level(d):
             if _newest_mtime(entry) > cutoff:
                 continue
+            token = cleanup_scope_token(entry)
+            if token is None:
+                continue
             sz, fc = _measure_path(entry)
             paths.append(entry)
+            scope[entry] = token
             total += sz
             count += fc
 
@@ -179,6 +220,7 @@ def _scan_user_temp() -> Optional[QuickCleanupCategory]:
         paths=paths,
         size_bytes=total,
         file_count=count,
+        scan_scope=scope,
     )
 
 
@@ -231,7 +273,7 @@ def _scan_browser_cache() -> Optional[QuickCleanupCategory]:
                             if key in lo:
                                 browsers.add(name)
                                 break
-        except OSError:
+        except FileNotFoundError:
             continue
 
     if not cache_dirs:
@@ -284,6 +326,7 @@ class QuickCleanupDetector(QThread):
 
     category_found = Signal(object)
     finished = Signal()
+    failed = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -293,13 +336,19 @@ class QuickCleanupDetector(QThread):
         self._cancel = True
 
     def run(self):
-        for scanner in _SCANNERS:
-            if self._cancel:
-                break
-            try:
-                cat = scanner()
-                if cat is not None:
-                    self.category_found.emit(cat)
-            except Exception:
-                pass
+        _run_state.should_cancel = lambda: self._cancel
+        try:
+            for scanner in _SCANNERS:
+                if self._cancel:
+                    break
+                try:
+                    cat = scanner()
+                    if cat is not None:
+                        self.category_found.emit(cat)
+                except _Cancelled:
+                    break
+                except Exception as exc:
+                    self.failed.emit(f"{scanner.__name__}: {exc}")
+        finally:
+            _run_state.should_cancel = None
         self.finished.emit()

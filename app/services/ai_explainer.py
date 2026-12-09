@@ -7,12 +7,14 @@ Emits Qt signals so the UI can update live without blocking.
 from __future__ import annotations
 
 import hashlib
+import copy
 import json
 import os
 import threading
 import time
 from pathlib import Path
 from typing import Optional
+from dataclasses import dataclass, field
 
 # ── Global AI serialization lock ────────────────────────────────────
 # Ensures only one AI analysis job (Findings or Startups) runs at a time.
@@ -20,11 +22,11 @@ from typing import Optional
 # before sending requests to Ollama, preventing concurrent overload.
 _AI_GLOBAL_LOCK = threading.Lock()
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, Qt
 
 from app.models.finding import Finding, _format_size
 from app.models.smart_entity import SmartEntity
-from app.services.ollama_client import generate
+from app.services.ollama_client import AI_ERROR_OFFLINE, abort_requests, ai_error_kind, generate
 from app.services.prompt_builder import build_prompt, build_entity_prompt
 
 
@@ -135,6 +137,63 @@ def _save_cached(finding: Finding, model: str, tone: str, length: str, language:
 
 # ── AI Explainer (QObject with signals) ────────────────────────
 
+def _request_timeout(settings: dict, in_flight: int = 1) -> int:
+    """Seconds one request may wait for its answer.
+
+    ai_timeout bounds one answer. A server that answers one request at a time
+    queues the others, so a request sent while *in_flight* - 1 others are
+    still waiting legitimately waits for their answers too, and its budget
+    covers them. It is the count when the request is sent, not the concurrency
+    limit: budgeting every request for a full queue gave a lone Ask AI
+    request nine minutes (180 s x 3) before it could report a dead server.
+    """
+    limit = max(1, int(settings.get("ai_max_concurrent", 1) or 1))
+    ahead = min(limit, max(1, int(in_flight or 1)))
+    return int(settings.get("ai_timeout", 180) or 180) * ahead
+
+
+def explain_ai_error(error: str) -> str:
+    """A sentence about a failed AI request the user can act on, then the detail."""
+    from app.i18n import tr
+    from app.services import ollama_client as oc
+
+    kind = oc.ai_error_kind(error)
+    sentence = {
+        oc.AI_ERROR_OFFLINE: tr("The AI server is not answering. Start it, or check the "
+                                "address in Settings, then try again."),
+        oc.AI_ERROR_MODEL_MISSING: tr("The selected model is not on the AI server. Choose "
+                                      "another model in Settings."),
+        oc.AI_ERROR_INCOMPATIBLE: tr("The selected model cannot write text answers (it may "
+                                     "be an embedding model). Choose another model in Settings."),
+        oc.AI_ERROR_TIMEOUT: tr("The AI server did not answer in time."),
+        oc.AI_ERROR_CANCELLED: tr("Analysis was cancelled."),
+    }.get(kind, tr("The AI server returned an error."))
+    return f"{sentence} ({error})" if error and kind != oc.AI_ERROR_CANCELLED else sentence
+
+
+@dataclass
+class _Run:
+    cancel: threading.Event
+    mode: str
+    settings: dict
+    session_id: str
+    workers: list = field(default_factory=list)
+    requests: list = field(default_factory=list)
+    active: int = 0
+    failed: int = 0
+    completed: bool = False
+
+
+@dataclass
+class _Request:
+    run: _Run
+    item: object
+    version: object
+    context: dict
+    counted: bool = False
+    # Requests of this run in flight when it was sent, itself included.
+    in_flight: int = 1
+
 class AIExplainer(QObject):
     """Background AI explanation queue.
 
@@ -151,15 +210,22 @@ class AIExplainer(QObject):
     queue_finished = Signal()
     queue_progress = Signal(int, int, int, int)  # done, total, active, failed
     log_line = Signal(str)
+    activity_changed = Signal()
+    run_started = Signal(object)
+    run_finished = Signal(object)  # joined run, including cooperative cancellation
+    _updated_internal = Signal(object)
+    _finished_internal = Signal(object)
+    _progress_internal = Signal(object)
+    _stopped_internal = Signal(object)
 
     def __init__(self, settings_store, parent=None):
         super().__init__(parent)
         self._store = settings_store
         self._queue: list = []  # Finding or SmartEntity
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._work_changed = threading.Condition(self._lock)
         self._cancel = threading.Event()
         self._active_count = 0
-        self._active_lock = threading.Lock()
         self._running = False
         self._total_queued = 0
         self._total_done = 0
@@ -172,6 +238,14 @@ class AIExplainer(QObject):
         # because a Finding is a slots dataclass and a full C:/ scan holds ~1.8M
         # of them — a field there costs ~29 MB to serve one click at a time.
         self._request_context: dict = {}
+        self._versions: dict = {}
+        self._run = None
+        self._restart = None
+        self._dispatcher_thread = None
+        self._updated_internal.connect(self._deliver_update, Qt.QueuedConnection)
+        self._finished_internal.connect(self._deliver_finished, Qt.QueuedConnection)
+        self._progress_internal.connect(self._deliver_progress, Qt.QueuedConnection)
+        self._stopped_internal.connect(self.finding_updated, Qt.QueuedConnection)
 
     # ── Public API ──────────────────────────────────────────
 
@@ -240,68 +314,95 @@ class AIExplainer(QObject):
             self._queue.extend(eligible)
             self._total_queued += len(eligible)
 
+    def _settings_snapshot(self):
+        defaults = dict(ai_endpoint="http://127.0.0.1:11434", ai_model="",
+                        ai_tone="Neutral", ai_length="Standard",
+                        ai_explanation_language="English", ai_timeout=180,
+                        ai_max_concurrent=3)
+        return {key: self._store.get(key, value) for key, value in defaults.items()}
+
     def start(self, run_mode: str = "new", force: bool = False):
-        """Begin processing the queue with background threads.
-
-        Args:
-            run_mode: "new" | "resume" | "restore"
-                - "new": Fresh analysis run, reset all state
-                - "resume": Continuing interrupted run, preserve/restore state
-                - "restore": Opening completed findings, use cache freely
-            force: when True, ignore the global 'ai_findings_enabled' toggle
-                (used by on-demand single-item "Ask AI" requests).
-        """
-        if self._running:
-            return
-        if not force and not self._store.get("ai_findings_enabled", True):
-            self.log_line.emit("[ai] disabled · findings explanations off")
-            return
-
-        model = self._store.get("ai_model", "")
-        if not model:
-            self.log_line.emit("[ai] unavailable · no model selected")
-            return
-
-        # Store run mode for cache behavior control
-        self._run_mode = run_mode
-
-        self._cancel.clear()
-        self._running = True
-        
-        # For new runs, explicitly reset counters to 0
-        if run_mode == "new":
-            self._total_done = 0
-            self._total_failed = 0
-            # Clear any inherited AI state from previous runs
-            self._clear_inherited_state()
-        
-        with self._lock:
+        """Start a run, or queue its start until cancelled requests have exited."""
+        with self._work_changed:
+            if self._running:
+                if self._cancel.is_set() and self._queue:
+                    self._restart = (run_mode, force)
+                self._work_changed.notify_all()
+                return
+            if not force and not self._store.get("ai_findings_enabled", True):
+                self.log_line.emit("[ai] disabled · findings explanations off")
+                return
+            settings = self._settings_snapshot()
+            if not settings["ai_model"] or not self._queue:
+                return
+            self._run_mode = run_mode
+            # Never clear an event a previous request still holds.
+            self._cancel = threading.Event()
+            run = _Run(self._cancel, run_mode, settings, self._session_id)
+            self._run = run
+            self._running = True
+            self._total_done = self._total_failed = 0
             self._total_queued = len(self._queue)
-
-        if self._total_queued == 0:
-            self._running = False
-            self.log_line.emit("[ai] disabled · no eligible items to explain")
-            return
-
-        self.queue_started.emit()
-
-        # Log active configuration for diagnostics
-        lang = self._store.get('ai_explanation_language', 'English')
-        conc = self._store.get('ai_max_concurrent', 3)
-        
-        mode_label = {"new": "fresh analysis", "resume": "resume", "restore": "restore"}.get(run_mode, run_mode)
-        self.log_line.emit(f"[ai] queue started ({mode_label}) \u00b7 {self._total_queued} items")
-        self.log_line.emit(f"[ai] model: {model} \u00b7 language: {lang} \u00b7 concurrency: {conc}")
-
-        # Spawn dispatcher thread
-        t = threading.Thread(target=self._dispatcher, daemon=True)
-        t.start()
+            self._versions = {self._context_key(item): object() for item in self._queue}
+            if run_mode == "new":
+                self._clear_inherited_state()
+            self.queue_started.emit()
+            self.run_started.emit(run)
+            self.activity_changed.emit()
+            self.log_line.emit(f"[ai] queue started · {self._total_queued} items · model: {settings['ai_model']}")
+            self._dispatcher_thread = threading.Thread(target=self._dispatcher,
+                                                       args=(run,), daemon=True)
+            try:
+                self._dispatcher_thread.start()
+            except Exception:
+                self._running = False
+                run.cancel.set()
+                self._work_changed.notify_all()
+                self.activity_changed.emit()
+                raise
 
     def stop(self):
-        """Cancel all pending work."""
-        self._cancel.set()
-        self._running = False
-        self.log_line.emit("[ai] queue stopped")
+        """Request cancellation; ownership lasts until every request returns."""
+        with self._work_changed:
+            self._cancel.set()
+            items = list(self._queue)
+            if self._run:
+                items.extend(request.item for request in self._run.requests
+                             if self._versions.get(self._context_key(request.item)) is request.version)
+            self._queue.clear()
+            self._request_context.clear()
+            self._versions.clear()
+            self._restart = None
+            for item in items:
+                if item.ai_status in ("analyzing", "running"):
+                    # The HTTP request cannot be withdrawn from the server.
+                    # It stays "stopping" until it returns; see _process_one.
+                    item.ai_status = "stopping"
+                    self.finding_updated.emit(item)
+                elif item.ai_status == "pending":
+                    item.ai_status = "cancelled"
+                    self.finding_updated.emit(item)
+            self._work_changed.notify_all()
+            cancel = self._cancel
+        # Close the connections of requests already sent, so they end now
+        # rather than when the server finishes answers nobody will read.
+        abort_requests(cancel)
+        self.log_line.emit("[ai] cancellation requested")
+
+    def wait(self, timeout_ms: int = 3000) -> bool:
+        """Join owned work without claiming a timed-out request has stopped."""
+        deadline = time.monotonic() + timeout_ms / 1000
+        with self._work_changed:
+            while self._running:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._work_changed.wait(remaining)
+            thread = self._dispatcher_thread
+        if thread and thread is not threading.current_thread():
+            thread.join(max(0, deadline - time.monotonic()))
+            return not thread.is_alive()
+        return True
 
     def _clear_inherited_state(self):
         """Clear any inherited AI state from previous runs.
@@ -359,153 +460,257 @@ class AIExplainer(QObject):
             self.log_line.emit("[ai] cannot explain · no model selected")
             return "no-model"
 
-        item.ai_status = "pending"
-        item.ai_explanation = ""
-        item.ai_error = ""
         # Read by the worker and cleared there, so a forced re-ask does not
         # make every later pass over the same item bypass the cache too.
         context = dict(facts or {})
         context["force_refresh"] = bool(force_refresh)
-        if force_refresh:
-            try:
-                item.ai_force_refresh = True
-            except AttributeError:
-                # A SmartEntity carries the flag; a Finding cannot — it is a
-                # slots dataclass, and setting an undeclared attribute on one
-                # raised straight out of the "Ask again" click. The context
-                # below is what actually carries it for both.
-                pass
         with self._lock:
+            item.ai_status = "pending"
+            item.ai_explanation = ""
+            item.ai_error = ""
+            if force_refresh:
+                try:
+                    item.ai_force_refresh = True
+                except AttributeError:
+                    pass  # Finding is a slots dataclass; context carries this flag.
             # An entry is cleared when its request runs, so anything still here
             # in bulk belongs to asks that were cancelled before they did. The
             # cost of dropping one is an answer that says "not measured".
             if len(self._request_context) > 64:
                 self._request_context.clear()
             self._request_context[self._context_key(item)] = context
+            self._versions[self._context_key(item)] = object()
+            self._queue = [queued for queued in self._queue
+                           if self._context_key(queued) != self._context_key(item)]
             self._queue.insert(0, item)  # front of queue — the user is waiting
             self._total_queued += 1
+            self._work_changed.notify_all()
         name = getattr(item, "name", "item")
         self.log_line.emit(f"[ai] ask · {name}")
-        if not self._running:
+        if not self._running or self._cancel.is_set():
             # force=True so this runs even when bulk explanations are disabled.
             self.start(run_mode="restore", force=True)
         return ""
 
     # ── Internals ───────────────────────────────────────────
 
-    def _dispatcher(self):
-        """Dispatcher loop — spawns up to max_concurrent worker threads."""
-        # Acquire the global AI slot — only one AI job (Findings queue, Startups,
-        # or a manual "Ask AI") runs at a time. Wait in short cancellable steps
-        # rather than giving up: a long Startups run can legitimately hold the
-        # slot for many minutes, and dropping the whole queue after a fixed
-        # timeout meant those items silently never got explained.
-        waited = 0.0
-        _MAX_WAIT = 1800.0  # 30-min safety cap for a genuinely stuck holder
-        while not self._cancel.is_set() and waited < _MAX_WAIT:
-            if _AI_GLOBAL_LOCK.acquire(timeout=1.0):
-                break
-            waited += 1.0
-            if waited == 5.0:  # only announce once, if we actually have to wait
-                self.log_line.emit("[ai] waiting for another AI job to finish…")
-        else:
-            # Cancelled, or hit the safety cap without ever getting the slot.
-            if waited >= _MAX_WAIT:
-                self.log_line.emit("[ai] gave up waiting for the AI slot — run AI again to retry")
-            self._running = False
-            return
-        if self._cancel.is_set():
-            _AI_GLOBAL_LOCK.release()
-            self._running = False
-            return
+    def _make_request(self, item, run=None):
+        with self._lock:
+            run = run or self._run or _Run(self._cancel, self._run_mode,
+                                           self._settings_snapshot(), self._session_id)
+            key = self._context_key(item)
+            version = self._versions.setdefault(key, object())
+            context = self._take_request_context(item)
+            if getattr(item, "ai_force_refresh", False):
+                context["force_refresh"] = True
+                item.ai_force_refresh = False
+            return _Request(run, item, version, context)
 
-        try:
-            max_conc = self._store.get("ai_max_concurrent", 3)
-            sem = threading.Semaphore(max_conc)
+    def _current_request(self, request):
+        return (not request.run.cancel.is_set()
+                and self._versions.get(self._context_key(request.item)) is request.version
+                and request.run.session_id == self._session_id
+                and (self._run is None or request.run is self._run))
 
-            while not self._cancel.is_set():
-                with self._lock:
-                    if not self._queue:
-                        break
-                    item = self._queue.pop(0)
+    def _publish(self, request, result):
+        with self._lock:
+            if not self._current_request(request):
+                return
+            for name in ("ai_status", "ai_explanation", "ai_error", "ai_model",
+                         "ai_language", "ai_updated_at"):
+                setattr(request.item, name, getattr(result, name))
+            if not request.counted and result.ai_status in ("ready", "failed"):
+                request.counted = True
+                if result.ai_status == "ready":
+                    self._total_done += 1
+                else:
+                    self._total_failed += 1
+                    request.run.failed += 1
+            self._updated_internal.emit(request)
 
-                if item.ai_status == "disabled":
-                    continue
+    def _write_cache(self, request, writer, *args):
+        # Serialize the last ownership check with cancellation/supersession.
+        with self._lock:
+            if self._current_request(request):
+                writer(*args)
 
-                sem.acquire()
-                if self._cancel.is_set():
-                    sem.release()
-                    break
+    def _deliver_update(self, request):
+        with self._lock:
+            if self._current_request(request):
+                self.finding_updated.emit(request.item)
 
-                with self._active_lock:
-                    self._active_count += 1
-
-                t = threading.Thread(
-                    target=self._process_one,
-                    args=(item, sem),
-                    daemon=True,
-                )
-                t.start()
-
-            # Wait for all active workers to finish
-            for _ in range(300):  # 30s max wait
-                with self._active_lock:
-                    if self._active_count <= 0:
-                        break
-                time.sleep(0.1)
-
-        finally:
-            _AI_GLOBAL_LOCK.release()
-
-        self._running = False
-        try:
+    def _deliver_finished(self, run):
+        self.run_finished.emit(run)
+        if (run.completed and self._run is run and not run.cancel.is_set() and not self.is_running
+                and run.session_id == self._session_id):
             self.queue_finished.emit()
-        except RuntimeError:
-            pass
-        self.log_line.emit(
-            f"[ai] queue finished — {self._total_done} explained, "
-            f"{self._total_failed} failed, "
-            f"{self._total_queued - self._total_done - self._total_failed} not run"
-        )
 
-    def _process_one(self, item, sem: threading.Semaphore):
-        """Process a single finding or entity in a worker thread."""
+    def _deliver_progress(self, run):
+        if self._run is run and not run.cancel.is_set() and run.session_id == self._session_id:
+            self.queue_progress.emit(self._total_done, self._total_queued,
+                                     self._active_count, self._total_failed)
+
+    def _dispatcher(self, run):
+        """Keep the global slot until every thread owned by this run is joined."""
+        acquired = False
+        completed = False
         try:
-            if isinstance(item, SmartEntity):
-                self._explain_entity(item)
-            else:
-                self._explain(item)
+            waited = 0
+            while not run.cancel.is_set() and waited < 1800:
+                if _AI_GLOBAL_LOCK.acquire(timeout=1):
+                    acquired = True
+                    break
+                waited += 1
+                if waited == 5:
+                    self.log_line.emit("[ai] waiting for another AI job to finish…")
+            if not acquired:
+                if waited >= 1800:
+                    self.log_line.emit("[ai] gave up waiting for the AI slot — run AI again to retry")
+                return
+            limit = max(1, int(run.settings["ai_max_concurrent"]))
+            with self._work_changed:
+                while not run.cancel.is_set():
+                    if self._queue and self._retire_if_stale(run):
+                        break
+                    if self._queue and run.active < limit:
+                        item = self._queue.pop(0)
+                        if item.ai_status == "disabled":
+                            continue
+                        request = self._make_request(item, run)
+                        run.requests.append(request)
+                        run.active += 1
+                        request.in_flight = run.active
+                        self._active_count = run.active
+                        thread = threading.Thread(target=self._process_one,
+                                                  args=(request,), daemon=True)
+                        try:
+                            thread.start()
+                        except Exception as exc:
+                            run.active -= 1
+                            self._active_count = run.active
+                            result = copy.copy(item)
+                            result.ai_status, result.ai_error = "failed", str(exc)
+                            self._publish(request, result)
+                        else:
+                            run.workers.append(thread)
+                        continue
+                    if not self._queue and run.active == 0:
+                        completed = True
+                        break
+                    self._work_changed.wait()
         finally:
-            sem.release()
-            with self._active_lock:
-                self._active_count -= 1
-            # Emit progress telemetry
-            try:
-                self.queue_progress.emit(
-                    self._total_done, self._total_queued,
-                    self._active_count, self._total_failed
-                )
-            except RuntimeError:
-                pass
+            # HTTP cancellation is cooperative. A timeout belongs to the HTTP
+            # request, not to a second, shorter dispatcher deadline.
+            for thread in run.workers:
+                thread.join()
+            if acquired:
+                _AI_GLOBAL_LOCK.release()
+            with self._work_changed:
+                self._running = False
+                self._active_count = 0
+                restart = self._restart
+                self._restart = None
+                run.workers.clear()
+                run.requests.clear()
+                if self._queue and (restart or completed):
+                    self.start(*(restart or (run.mode, True)))
+                self._work_changed.notify_all()
+            run.completed = completed
+            self._finished_internal.emit(run)
+            if completed:
+                self.log_line.emit(
+                    f"[ai] queue finished — {self._total_done} explained, "
+                    f"{self._total_failed} failed")
+            self.activity_changed.emit()
 
-    def _explain(self, finding: Finding):
+    def _process_one(self, request):
+        try:
+            if isinstance(request.item, SmartEntity):
+                self._explain_entity(request.item, request)
+            else:
+                self._explain(request.item, request)
+        except Exception as exc:
+            result = copy.copy(request.item)
+            result.ai_status, result.ai_error = "failed", str(exc)
+            self._publish(request, result)
+        finally:
+            with self._work_changed:
+                request.run.active -= 1
+                self._active_count = request.run.active
+                stopped = (request.item.ai_status == "stopping"
+                           and self._versions.get(self._context_key(request.item)) is None)
+                if stopped:
+                    request.item.ai_status = "cancelled"
+                self._work_changed.notify_all()
+            if stopped:
+                self._stopped_internal.emit(request.item)
+            self._progress_internal.emit(request.run)
+
+    def _retire_if_stale(self, run) -> bool:
+        """End *run* if the AI settings changed since it began. Lock held.
+
+        Every request takes its endpoint and model from its run. A run that
+        outlived a change in Settings kept sending new requests, an Ask AI
+        among them, to the old server and model. Requests already sent finish
+        there and are discarded; their items rejoin the queue, which a new run
+        reading the current settings takes over.
+        """
+        if self._settings_snapshot() == run.settings:
+            return False
+        queued = {self._context_key(item) for item in self._queue}
+        for request in run.requests:
+            item = request.item
+            if (item.ai_status in ("analyzing", "running")
+                    and self._versions.get(self._context_key(item)) is request.version
+                    and self._context_key(item) not in queued):
+                item.ai_status = "pending"
+                self._queue.append(item)
+                queued.add(self._context_key(item))
+        self._restart = ("restore", True)
+        run.cancel.set()
+        abort_requests(run.cancel)
+        self.log_line.emit("[ai] settings changed · continuing with the current model")
+        return True
+
+    def _halt_offline(self, run, error: str):
+        """End *run*'s batch: the server is not answering, so every queued
+        request would fail the same way, one connection attempt at a time."""
+        with self._work_changed:
+            if run is not self._run or run.cancel.is_set() or not self._queue:
+                return
+            skipped = [item for item in self._queue if item.ai_status == "pending"]
+            self._queue.clear()
+            for item in skipped:
+                self._versions.pop(self._context_key(item), None)
+                item.ai_status = "failed"
+                item.ai_error = error
+            self._total_failed += len(skipped)
+            run.failed += len(skipped)
+            self._work_changed.notify_all()
+        for item in skipped:
+            self._stopped_internal.emit(item)
+        self.log_line.emit(f"[ai] stopped · AI server offline · {len(skipped)} item(s) not attempted")
+
+    def _explain(self, finding: Finding, request=None):
         """Run the actual explanation for one finding."""
-        if self._cancel.is_set():
+        request = request or self._make_request(finding)
+        finding = copy.copy(finding)
+        if not self._current_request(request):
             return
 
-        endpoint = self._store.get("ai_endpoint")
-        model = self._store.get("ai_model", "")
-        tone = self._store.get("ai_tone", "neutral")
-        length = self._store.get("ai_length", "standard")
-        language = self._store.get("ai_explanation_language", "English")
-        timeout = self._store.get("ai_timeout", 180)
+        endpoint = request.run.settings.get("ai_endpoint")
+        model = request.run.settings.get("ai_model", "")
+        tone = request.run.settings.get("ai_tone", "neutral")
+        length = request.run.settings.get("ai_length", "standard")
+        language = request.run.settings.get("ai_explanation_language", "English")
+        timeout = _request_timeout(request.run.settings, request.in_flight)
         use_cache = True
 
         if not model:
             finding.ai_status = "failed"
             finding.ai_error = "no model selected"
             self.log_line.emit(f"[ai] skip {finding.name} — no model selected")
-            self.finding_updated.emit(finding)
+            self._publish(request, finding)
             return
 
         # Check cache first (language-aware) - behavior depends on run_mode
@@ -514,12 +719,12 @@ class AIExplainer(QObject):
         # "Ask again" clears the stored answer for this one item. The write
         # below still happens, so the regenerated text replaces the entry
         # rather than leaving the old one behind it.
-        context = self._take_request_context(finding)
+        context = request.context
         force_refresh = bool(context.get("force_refresh")
                              or getattr(finding, "ai_force_refresh", False))
         if force_refresh and hasattr(finding, "ai_force_refresh"):
             finding.ai_force_refresh = False
-        if use_cache and not force_refresh and self._run_mode != "new":
+        if use_cache and not force_refresh and request.run.mode != "new":
             cached = _load_cached(finding, model, tone, length, language)
             if cached:
                 finding.ai_status = "ready"
@@ -527,9 +732,8 @@ class AIExplainer(QObject):
                 finding.ai_model = model
                 finding.ai_language = language
                 finding.ai_updated_at = time.time()
-                self._total_done += 1
                 self.log_line.emit(f"[ai] cached · {finding.name}")
-                self.finding_updated.emit(finding)
+                self._publish(request, finding)
                 return
 
         # Build prompt
@@ -565,7 +769,7 @@ class AIExplainer(QObject):
         finding.ai_status = "analyzing"
         finding.ai_model = model
         finding.ai_language = language
-        self.finding_updated.emit(finding)
+        self._publish(request, finding)
         self.log_line.emit(f"[ai] analyzing {finding.name}")
 
         t0 = time.time()
@@ -574,14 +778,14 @@ class AIExplainer(QObject):
             model=model,
             prompt=prompt,
             timeout=timeout,
-            cancel_flag=self._cancel,
+            cancel_flag=request.run.cancel,
             options=_gen_options(length),
         )
         duration = time.time() - t0
 
-        if self._cancel.is_set():
+        if not self._current_request(request):
             finding.ai_status = "cancelled"
-            self.finding_updated.emit(finding)
+            self._publish(request, finding)
             return
 
         if ok:
@@ -589,17 +793,17 @@ class AIExplainer(QObject):
             finding.ai_explanation = result
             finding.ai_language = language
             finding.ai_updated_at = time.time()
-            self._total_done += 1
             self.log_line.emit(
                 f"[ai] completed {finding.name} in {duration:.1f}s"
             )
 
             if use_cache:
-                _save_cached(finding, model, tone, length, language, result)
+                self._write_cache(request, _save_cached, finding, model, tone, length, language, result)
         else:
             finding.ai_status = "failed"
             finding.ai_error = result
-            self._total_failed += 1
+            if ai_error_kind(result) == AI_ERROR_OFFLINE:
+                self._halt_offline(request.run, result)
             if "emergency timeout" in result:
                 self.log_line.emit(
                     f"[ai] emergency timeout {finding.name} after {duration:.1f}s"
@@ -609,26 +813,28 @@ class AIExplainer(QObject):
                     f"[ai] error · {finding.name} · {result} · {duration:.1f}s"
                 )
 
-        self.finding_updated.emit(finding)
+        self._publish(request, finding)
 
-    def _explain_entity(self, entity: SmartEntity):
+    def _explain_entity(self, entity: SmartEntity, request=None):
         """Run AI explanation for one SmartEntity."""
-        if self._cancel.is_set():
+        request = request or self._make_request(entity)
+        entity = copy.copy(entity)
+        if not self._current_request(request):
             return
 
-        endpoint = self._store.get("ai_endpoint")
-        model = self._store.get("ai_model", "")
-        tone = self._store.get("ai_tone", "neutral")
-        length = self._store.get("ai_length", "standard")
-        language = self._store.get("ai_explanation_language", "English")
-        timeout = self._store.get("ai_timeout", 180)
+        endpoint = request.run.settings.get("ai_endpoint")
+        model = request.run.settings.get("ai_model", "")
+        tone = request.run.settings.get("ai_tone", "neutral")
+        length = request.run.settings.get("ai_length", "standard")
+        language = request.run.settings.get("ai_explanation_language", "English")
+        timeout = _request_timeout(request.run.settings, request.in_flight)
         use_cache = True
 
         if not model:
             entity.ai_status = "failed"
             entity.ai_error = "no model selected"
             self.log_line.emit(f"[ai] skip {entity.name} — no model selected")
-            self.finding_updated.emit(entity)
+            self._publish(request, entity)
             return
 
         # Check cache (language-aware) - behavior depends on run_mode
@@ -637,12 +843,12 @@ class AIExplainer(QObject):
         # "Ask again" clears the stored answer for this one item. The write
         # below still happens, so the regenerated text replaces the entry
         # rather than leaving the old one behind it.
-        context = self._take_request_context(entity)
+        context = request.context
         force_refresh = bool(context.get("force_refresh")
                              or getattr(entity, "ai_force_refresh", False))
         if force_refresh and hasattr(entity, "ai_force_refresh"):
             entity.ai_force_refresh = False
-        if use_cache and not force_refresh and self._run_mode != "new":
+        if use_cache and not force_refresh and request.run.mode != "new":
             cached = _load_entity_cached(entity, model, tone, length, language)
             if cached:
                 entity.ai_status = "ready"
@@ -650,9 +856,8 @@ class AIExplainer(QObject):
                 entity.ai_model = model
                 entity.ai_language = language
                 entity.ai_updated_at = time.time()
-                self._total_done += 1
                 self.log_line.emit(f"[ai] cached · {entity.name}")
-                self.finding_updated.emit(entity)
+                self._publish(request, entity)
                 return
 
         from app.models.smart_entity import ENTITY_TYPES
@@ -680,7 +885,7 @@ class AIExplainer(QObject):
         entity.ai_status = "analyzing"
         entity.ai_model = model
         entity.ai_language = language
-        self.finding_updated.emit(entity)
+        self._publish(request, entity)
         self.log_line.emit(f"[ai] analyzing {entity.name}")
 
         t0 = time.time()
@@ -689,14 +894,14 @@ class AIExplainer(QObject):
             model=model,
             prompt=prompt,
             timeout=timeout,
-            cancel_flag=self._cancel,
+            cancel_flag=request.run.cancel,
             options=_gen_options(length),
         )
         duration = time.time() - t0
 
-        if self._cancel.is_set():
+        if not self._current_request(request):
             entity.ai_status = "cancelled"
-            self.finding_updated.emit(entity)
+            self._publish(request, entity)
             return
 
         if ok:
@@ -704,16 +909,16 @@ class AIExplainer(QObject):
             entity.ai_explanation = result
             entity.ai_language = language
             entity.ai_updated_at = time.time()
-            self._total_done += 1
             self.log_line.emit(
                 f"[ai] completed {entity.name} in {duration:.1f}s"
             )
             if use_cache:
-                _save_entity_cached(entity, model, tone, length, language, result)
+                self._write_cache(request, _save_entity_cached, entity, model, tone, length, language, result)
         else:
             entity.ai_status = "failed"
             entity.ai_error = result
-            self._total_failed += 1
+            if ai_error_kind(result) == AI_ERROR_OFFLINE:
+                self._halt_offline(request.run, result)
             if "emergency timeout" in result:
                 self.log_line.emit(
                     f"[ai] emergency timeout {entity.name} after {duration:.1f}s"
@@ -723,7 +928,7 @@ class AIExplainer(QObject):
                     f"[ai] error · {entity.name} · {result} · {duration:.1f}s"
                 )
 
-        self.finding_updated.emit(entity)
+        self._publish(request, entity)
 
 
 # ── Entity cache helpers ──────────────────────────────────────────

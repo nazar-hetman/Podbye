@@ -167,7 +167,7 @@ _USER_CONTENT_EXTS = frozenset({
 # build/dist/target/venv... are only build output inside a project, which a
 # single path cannot show. Such a folder row keeps its label but not Safe.
 _AMBIGUOUS_DEV_NAMES = frozenset({
-    "dist", "build", "target", ".output", ".cache", "venv", ".venv",
+    "dist", "build", "target", ".output", ".cache", "venv", ".venv", ".gradle",
 })
 
 
@@ -518,6 +518,8 @@ _PROTECTED_APPDATA_DIRS = frozenset({
 
 def _is_protected_path(lower_path: str) -> bool:
     parts = lower_path.rstrip("/").split("/")
+    if ".ssh" in parts:
+        return True
     # Only the first directory under the drive letter is a true system root.
     if len(parts) >= 2 and parts[1] in _PROTECTED_ROOT_DIR_NAMES:
         return True
@@ -681,6 +683,13 @@ def assign_risk(category: str, path: str, size_bytes: int) -> tuple:
 
     if _is_protected_path(lower):
         return "Protected", "system-critical or protected path"
+
+    # Same location rule as the grouped classifier: never Safe in Windows,
+    # ProgramData, an install root or the global npm package folder.
+    from app.services.entity_detector import install_location_risk
+    located = install_location_risk(lower)
+    if located is not None:
+        return located[0], str(located[1])
 
     if category in ("Cache & Temp", "Browser Data", "System Logs"):
         return "Safe", f"{category} — auto-regenerated"

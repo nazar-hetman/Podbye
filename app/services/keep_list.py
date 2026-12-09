@@ -41,7 +41,12 @@ _SETTING = "kept_paths"
 
 
 def _norm(path: str) -> str:
-    return (path or "").replace("\\", "/").rstrip("/").lower()
+    if not path:
+        return ""
+    path = path.strip()
+    if os.path.splitdrive(path)[0] and os.path.splitdrive(path)[1] in ("", "/", "\\"):
+        return path.replace("\\", "/").rstrip("/").lower()
+    return os.path.realpath(os.path.normpath(path)).replace("\\", "/").rstrip("/").lower()
 
 
 def set_store(store) -> None:
@@ -87,8 +92,15 @@ def _read() -> list[str]:
     return [p.strip() for p in raw if isinstance(p, str) and p.strip()]
 
 
-def _write(paths: list[str]) -> None:
-    _ensure_store().set_and_save(_SETTING, paths)
+def _write(paths: list[str]) -> bool:
+    store = _ensure_store()
+    previous = list(_read())
+    if store.set_and_save(_SETTING, paths):
+        return True
+    # Never display a durable exclusion that will vanish on restart; likewise
+    # a failed unkeep must leave the existing protection in force.
+    store.set(_SETTING, previous)
+    return False
 
 
 def kept_paths() -> tuple[str, ...]:
@@ -165,8 +177,7 @@ def keep(path: str) -> bool:
         # list stays the set of roots the user actually chose.
         paths = [p for p in paths if not _norm(p).startswith(norm + "/")]
         paths.append(given)
-        _write(paths)
-    return True
+        return _write(paths)
 
 
 def unkeep(path: str) -> bool:
@@ -176,8 +187,7 @@ def unkeep(path: str) -> bool:
         paths = _read()
         if not any(_norm(p) == norm for p in paths):
             return False
-        _write([p for p in paths if _norm(p) != norm])
-    return True
+        return _write([p for p in paths if _norm(p) != norm])
 
 
 def display_name(path: str) -> str:

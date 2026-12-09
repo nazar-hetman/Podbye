@@ -62,7 +62,10 @@ _DIRECTNESS = (
     "name the closest well-known equivalent — for example 'an AI code-completion "
     "tool like GitHub Copilot'. Never define an item by repeating its own name "
     "('X contains files for X'), and do not use vague filler like 'contains files' "
-    "or 'stores data'. State concrete impacts."
+    "or 'stores data'. State concrete impacts. "
+    "Never recommend deletion solely because a file is small, old, or unfamiliar. "
+    "Review personal documents unless explicit evidence shows they are disposable; "
+    "metadata cannot establish contents or value."
 )
 
 

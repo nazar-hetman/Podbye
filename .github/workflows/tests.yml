@@ -39,12 +39,10 @@ jobs:
   #
   # Split because a single interpreter running every widget test exhausts
   # Windows GDI handles and dies with an access violation part-way through.
-  # That is a crash, not a failure: it reports no test name, so a red run says
-  # nothing about the code. This does not reduce the widgets the qt job
-  # builds - it removes every non-Qt test from the process that accumulates
-  # them, including the locale and AST-heavy tests where the crash has landed
-  # every time. The jobs run in parallel, so the wall-clock is the longer of
-  # the two rather than their sum.
+  # The Qt job also uses fresh processes for batches of 50 collected tests;
+  # separating the logic tests alone still crashed during a full Qt run.
+  # Every selected node runs exactly once and any failed/crashed batch fails
+  # the job. The logic job remains one process.
   #
   # Neither job may be skipped or allowed to fail. If one crashes the run is
   # red, exactly as before.
@@ -87,6 +85,6 @@ jobs:
       # No display on a runner. Qt needs to be told, or every widget test
       # dies on "could not connect to display" rather than on its assertion.
       - name: Run tests
-        run: pytest -q -m "${{ matrix.selection }}"
+        run: python tools/run_tests.py --selection "${{ matrix.selection }}"
         env:
           QT_QPA_PLATFORM: offscreen

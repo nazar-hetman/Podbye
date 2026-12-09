@@ -117,7 +117,7 @@ class AskAIDialog(QDialog):
             self._disconnect()
             self._show_no_model()
             return
-        self._status.setText(tr("Analyzing…"))
+        self._show_progress(getattr(self._item, "ai_status", "pending"))
 
     def _on_updated(self, updated):
         """Only react to *our* item; other queue items may finish meanwhile."""
@@ -127,16 +127,47 @@ class AskAIDialog(QDialog):
         if status in ("ready", "done") and getattr(updated, "ai_explanation", ""):
             self._show_answer(updated.ai_explanation)
         elif status in ("failed", "error"):
+            from app.services.ai_explainer import explain_ai_error
             self._disconnect()
             err = getattr(updated, "ai_error", "") or tr("Unknown error")
-            self._status.setText(
-                tr("Reasoning is not available right now: {error}").format(error=err)
-            )
+            self._status.setText(explain_ai_error(err))
+            self._offer_retry()
+        elif status == "cancelled":
+            self._disconnect()
+            self._status.setText(tr("Stopped"))
+            self._offer_retry()
+        elif status == "stopping":
+            # The request already sent keeps running on the server and its
+            # answer will be discarded. A new ask does not wait for it.
+            self._disconnect()
+            self._status.setText(tr(
+                "Stopped. The AI server may still be finishing the request it already "
+                "started; that answer will not be shown."))
+            self._offer_retry()
+        else:
+            self._show_progress(status)
+
+    def _show_progress(self, status: str):
+        """Say where the request is: waiting its turn, being answered, or
+        being stopped. A request already sent cannot be withdrawn from the
+        server, so "stopping" lasts until the server returns it."""
+        if status == "analyzing":
+            self._status.setText(tr("Analyzing…"))
+        elif status == "stopping":
+            self._status.setText(tr("Stopping… waiting for the AI server to finish the "
+                                    "request it is already working on."))
+        else:
+            self._status.setText(tr("Queued · starts when the AI server is free."))
+
+    def _offer_retry(self):
+        self._btn_again.setText(tr("Try again"))
+        self._btn_again.setEnabled(True)
+        self._btn_again.setVisible(True)
 
     def _on_ask_again(self):
         """Generate a new explanation over the top of the stored one."""
         self._btn_again.setEnabled(False)
-        self._status.setText(tr("Analyzing…"))
+        self._show_progress("pending")
         if not self._connected:
             self._explainer.finding_updated.connect(self._on_updated)
             self._connected = True
@@ -169,6 +200,7 @@ class AskAIDialog(QDialog):
         self._body.setPlainText(text)
         self._body.setVisible(True)
         # Only once there is something to replace.
+        self._btn_again.setText(tr("Ask again"))
         self._btn_again.setEnabled(True)
         self._btn_again.setVisible(True)
 

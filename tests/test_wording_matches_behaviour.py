@@ -40,7 +40,7 @@ def qc_screen(qapp, monkeypatch):
 
 
 def _finish(screen, result):
-    screen._cleaning_rows = list(screen._rows)
+    screen._cleaning_plan = [(row, row.category) for row in screen._rows]
     screen._cleanup_start_time = time.monotonic()
     screen._on_cleanup_done(result)
 
@@ -115,7 +115,7 @@ def test_the_startups_header_describes_what_the_screen_does(qapp):
     screen = StartupsScreen()
     texts = [w.text() for w in screen.findChildren(QLabel)]
     assert not any("Startup controls update Podbye state" in t for t in texts)
-    assert any("Podbye explains startup entries" in t for t in texts)
+    assert any("Disable or re-enable user startup entries" in t for t in texts)
     screen.deleteLater()
 
 

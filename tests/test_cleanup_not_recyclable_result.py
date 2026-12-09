@@ -17,6 +17,7 @@ protected. Nothing here changes what the engine refuses.
 from app.services.cleanup_result_classifier import (
     assess_cleanup_counts,
     STATE_ALREADY_CLEAN,
+    STATE_PARTIAL,
     STATE_NOT_RECYCLABLE,
     STATE_SKIPPED,
     STATE_SUCCESS,
@@ -87,12 +88,17 @@ def test_nothing_at_all_is_still_already_clean():
     assert a.state == STATE_ALREADY_CLEAN
 
 
-def test_a_refusal_beside_a_success_is_still_a_success():
+def test_a_refusal_beside_a_success_is_partial_not_success():
+    """A selected item is still on disk, so the run did not clean what was
+    asked; "cleaned successfully" beside it contradicted the issue list and
+    the History record of the same run."""
     a = assess_cleanup_counts(succeeded_count=4, in_use_count=0,
                               failed_count=0, skipped_count=0,
                               not_recyclable_count=1,
                               not_recyclable_reason="too_large")
-    assert a.state == STATE_SUCCESS
+    assert a.state == STATE_PARTIAL
+    assert "successfully" not in a.explanation_text
+    assert "kept on disk" in a.explanation_text
 
 
 def test_the_dialog_passes_the_engine_s_refusals_through():
@@ -102,7 +108,7 @@ def test_the_dialog_passes_the_engine_s_refusals_through():
     import inspect
     from app.screens import cleanup_dialog
 
-    src = inspect.getsource(cleanup_dialog.CleanupConfirmDialog._on_finished)
+    src = inspect.getsource(cleanup_dialog.CleanupConfirmDialog._show_outcome)
     assert "skipped_not_recyclable" in src, (
         "the dialog must read the engine's not-recyclable bucket")
     assert "not_recyclable_count=" in src

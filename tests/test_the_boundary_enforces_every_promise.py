@@ -23,6 +23,13 @@ import os
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def known_recycle_policy(monkeypatch):
+    from app.services.recycle_bin import RecyclePolicy
+    monkeypatch.setattr("app.services.recycle_bin.recycle_bin_policy",
+                        lambda path: RecyclePolicy(False, 10**15))
+
 from app.services import cleanup_engine, keep_list
 from app.services.cleanup_engine import CleanupWorker
 from app.services.recycle_bin import RecyclePolicy

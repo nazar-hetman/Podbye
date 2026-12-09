@@ -36,13 +36,19 @@ def startups(qapp):
     screen = StartupsScreen()
     # The chips live in the results view; the screen opens on its idle state.
     screen._show_results()
-    return screen
+    yield screen
+    # Deleted by Qt, here, rather than left for Python's cycle collector,
+    # which frees a parentless screen at an arbitrary later point - inside
+    # another test, or on a worker thread - and crashed the run.
+    screen.deleteLater()
 
 
 @pytest.fixture
 def findings(qapp):
     from app.screens.findings_dashboard import CategoryDetailView
-    return CategoryDetailView()
+    view = CategoryDetailView()
+    yield view
+    view.deleteLater()
 
 
 # ── both screens offer the same chips ─────────────────────────────

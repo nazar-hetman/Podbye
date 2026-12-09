@@ -10,9 +10,38 @@ import os
 # Must be set before any QApplication is constructed.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import shutil
+import tempfile
+
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
+
+
+# The per-test fixture below redirects the profile only while a test runs.
+# Anything outside that window - module imports during collection, the
+# session teardown that delivers late signals, a cleanup that finishes after
+# its test - saw the real %APPDATA% and wrote cleanup records into the user's
+# own History. The whole process gets a throwaway profile first, so the real
+# one is never the fallback.
+#
+# Not restored at the end: the variables die with the test process, and Qt
+# can still deliver a queued signal while the interpreter shuts down.
+_session_profile_root: str = ""
+
+
+def pytest_configure(config):
+    global _session_profile_root
+    _session_profile_root = tempfile.mkdtemp(prefix="podbye-test-profile-")
+    for name in ("APPDATA", "LOCALAPPDATA"):
+        path = os.path.join(_session_profile_root, name)
+        os.makedirs(path, exist_ok=True)
+        os.environ[name] = path
+
+
+def pytest_unconfigure(config):
+    if _session_profile_root:
+        shutil.rmtree(_session_profile_root, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +66,13 @@ def _never_touch_the_real_session_store(tmp_path_factory, monkeypatch):
     for the rest of the run. Making a directory costs nothing next to that.
     """
     monkeypatch.setenv("APPDATA", str(tmp_path_factory.mktemp("appdata")))
+    # The AI explanation cache lives under %LOCALAPPDATA%; a fixture startup
+    # entry once landed in the user's real cache through it.
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("localappdata")))
+    from app.services.keep_list import reset_for_tests
+    reset_for_tests()
+    yield
+    reset_for_tests()
 
 
 @pytest.fixture(scope="session", autouse=True)

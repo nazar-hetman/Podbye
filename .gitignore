@@ -58,3 +58,12 @@ scratch_tr_report.json
 # never committed.
 SHA256SUMS.txt
 installer/Output/
+
+# Local QA evidence and old installers: screenshots, logs, scans and builds
+# from qualification runs. Kept on disk, never committed.
+Installations/
+beta7-*/
+release-readiness-*/
+responsive-qa-*/
+ui-exploration-*/
+ui-fixes-*/

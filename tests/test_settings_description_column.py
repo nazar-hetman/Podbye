@@ -116,6 +116,54 @@ def test_a_narrow_window_puts_descriptions_back_under_their_labels(
     assert x < se._LABEL_COL_WIDTH, f"still in a side column at {x}"
 
 
+def _orphaned_layout_item_wrappers():
+    """Python wrappers of layout items that no live layout holds any more.
+
+    PySide wraps a sub-layout's items when the sub-layout is added to another
+    layout. If Qt then deletes one of those items without PySide knowing, the
+    wrapper stays registered at a freed address, and the next object
+    allocated there - a worker thread in practice - is handed the old wrapper
+    and crashes the interpreter.
+    """
+    import shiboken6
+    from PySide6.QtCore import QObject
+    from PySide6.QtWidgets import QApplication, QLayoutItem, QWidget
+
+    live = set()
+    for top in QApplication.topLevelWidgets():
+        for w in [top, *top.findChildren(QWidget)]:
+            stack = [w.layout()] if w.layout() is not None else []
+            while stack:
+                current = stack.pop()
+                for i in range(current.count()):
+                    item = current.itemAt(i)
+                    live.add(shiboken6.getCppPointer(item)[0])
+                    if item.layout() is not None:
+                        stack.append(item.layout())
+    return {shiboken6.getCppPointer(o)[0]
+            for o in shiboken6.Shiboken.getAllValidWrappers()
+            if isinstance(o, QLayoutItem) and not isinstance(o, QObject)} - live
+
+
+def test_a_narrow_first_layout_deletes_no_wrapped_layout_item(dressed):
+    """The first decision in a narrow window leaves every description where it
+    already is. Re-adding a label to the column it is in makes Qt delete the
+    label's old layout item - one PySide had wrapped - and leaves a dangling
+    wrapper behind."""
+    before = _orphaned_layout_item_wrappers()
+    s = se.SettingsScreen()
+    try:
+        s.resize(BREAKPOINT - 200, 900)
+        s.show()
+        for _ in range(5):
+            dressed.processEvents()
+        assert s._desc_beside is False
+        assert _orphaned_layout_item_wrappers() - before == set()
+    finally:
+        s.deleteLater()
+        dressed.processEvents()
+
+
 @pytest.mark.parametrize("width,beside", [
     (BREAKPOINT - 1, False),
     (BREAKPOINT, True),

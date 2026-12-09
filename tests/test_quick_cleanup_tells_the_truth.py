@@ -116,14 +116,27 @@ def test_a_folder_with_anything_recent_inside_is_not_offered(temp_dir):
 
 
 def test_the_same_temp_folder_is_counted_once(temp_dir, tmp_path, monkeypatch):
-    """%TEMP% as a second spelling of %LOCALAPPDATA%\\Temp (a link stands in
-    for the 8.3 short name, which Linux does not have)."""
+    """A second spelling must not double-count the same Temp directory.
+
+    A junction stands in for an 8.3 name on Windows without requiring the
+    symlink privilege. Keep the real path first: link paths are deliberately
+    refused by the release's safety checks.
+    """
     item = temp_dir / "leftover.tmp"
     item.write_bytes(b"x" * 100)
     _aged(item, 30)
     alias = tmp_path / "SHORTN~1"
-    alias.symlink_to(temp_dir, target_is_directory=True)
-    monkeypatch.setenv("TEMP", str(alias))
+    if os.name == "nt":
+        import subprocess
+        result = subprocess.run([
+            "powershell", "-NoProfile", "-Command",
+            "New-Item -ItemType Junction -Path $env:PODBYE_TEST_LINK -Target $env:PODBYE_TEST_TARGET | Out-Null",
+        ], env={**os.environ, "PODBYE_TEST_LINK": str(alias), "PODBYE_TEST_TARGET": str(temp_dir)},
+           capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+    else:
+        alias.symlink_to(temp_dir, target_is_directory=True)
+    monkeypatch.setenv("TMP", str(alias))
 
     cat = qcd._scan_user_temp()
 

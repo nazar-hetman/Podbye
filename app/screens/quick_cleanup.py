@@ -3,17 +3,20 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import replace
 
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
+    QCheckBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from app.models.finding import _format_size, split_size
-from app.widgets.controls import style_container, TacticalCheckBox
-from app.services.cleanup_engine import CleanupWorker
+from app.widgets.controls import ElidedLabel, style_container, TacticalCheckBox
+from app.services.cleanup_engine import (
+    CleanupWorker, ScopeCaptureWorker, capture_cleanup_scope_inline,
+    count_verification_failures)
 from app.services.cleanup_result_classifier import (
     STATE_ALREADY_CLEAN,
     STATE_FAILED,
@@ -27,12 +30,13 @@ from app.services.quick_cleanup_detector import QuickCleanupCategory, QuickClean
 from app.themes.theme_manager import get_palette, theme_signaller
 from app.widgets.panels import Panel, SectionHeader, apply_tactical_label
 from app.widgets.pills import Badge
-from app.i18n import tr
+from app.i18n import tr, tr_count
 
 
 _IDLE     = "idle"
 _SCANNING = "scanning"
 _READY    = "ready"
+_VERIFYING = "verifying"
 _CLEANING = "cleaning"
 _DONE     = "done"
 
@@ -111,18 +115,15 @@ class _CategoryRow(QFrame):
         self._name_lbl.setStyleSheet("font-size: 13px; font-weight: bold;")
         title_row.addWidget(self._name_lbl)
 
-        self._items_lbl = QLabel(tr("{n:,} items", n=cat.file_count))
+        self._items_lbl = ElidedLabel(tr("{n:,} items", n=cat.file_count))
         self._items_lbl.setObjectName("Muted")
         self._items_lbl.setStyleSheet("font-size: 11px;")
-        title_row.addWidget(self._items_lbl)
-
-        title_row.addStretch()
+        title_row.addWidget(self._items_lbl, stretch=1)
         info.addLayout(title_row)
 
-        self._sub_lbl = QLabel(cat.subtitle)
+        self._sub_lbl = ElidedLabel(cat.subtitle, mode=Qt.ElideMiddle)
         self._sub_lbl.setObjectName("Muted")
         self._sub_lbl.setStyleSheet("font-size: 10px; font-family: 'JetBrains Mono';")
-        self._sub_lbl.setWordWrap(False)
         info.addWidget(self._sub_lbl)
 
         lay.addLayout(info, stretch=1)
@@ -131,7 +132,7 @@ class _CategoryRow(QFrame):
         self._size_lbl.setStyleSheet(
             "font-size: 13px; font-family: 'JetBrains Mono'; font-weight: bold;"
         )
-        self._size_lbl.setFixedWidth(self._VALUE_WIDTH)
+        self._size_lbl.setMinimumWidth(self._VALUE_WIDTH)
         self._size_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self._size_lbl.setWordWrap(False)
         lay.addWidget(self._size_lbl)
@@ -147,7 +148,7 @@ class _CategoryRow(QFrame):
 
     def _set_metric_text(self, text: str, status_mode: bool = False):
         self._size_lbl.setText(text)
-        self._size_lbl.setFixedWidth(
+        self._size_lbl.setMinimumWidth(
             self._STATUS_WIDTH if status_mode else self._VALUE_WIDTH
         )
 
@@ -292,6 +293,45 @@ def _skips_of(result) -> tuple:
     return skipped, refused
 
 
+def _category_result_paths(categories: list, result) -> dict:
+    """Assign concrete outcomes to their most specific category root once.
+
+    Keep exclusions can expand a queued folder into child operations. Those
+    children, rather than an untouched parent, are the units in the result.
+    """
+    def key(path):
+        return os.path.abspath(path).replace("\\", "/").lower().rstrip("/")
+
+    roots = {}
+    for cat in categories:
+        for path in cat.paths:
+            roots.setdefault(key(path), cat.key)
+    outcomes = dict.fromkeys(
+        list(result.succeeded) + list(result.failed) + list(result.in_use)
+        + list(result.skipped_protected) + list(getattr(result, "skipped_kept", []))
+        + list(getattr(result, "skipped_cloud", []))
+        + list(getattr(result, "skipped_not_recyclable", {})))
+    assigned = {cat.key: [] for cat in categories}
+    covered_roots = set()
+    for path in outcomes:
+        normalized = key(path)
+        owner = None
+        while normalized:
+            if normalized in roots:
+                covered_roots.add(normalized)
+                if owner is None:
+                    owner = roots[normalized]
+            normalized = normalized.rsplit("/", 1)[0] if "/" in normalized else ""
+        if owner is not None:
+            assigned[owner].append(path)
+    for cat in categories:
+        for path in dict.fromkeys(cat.paths):
+            root = key(path)
+            if root not in covered_roots:
+                assigned[cat.key].append(path)
+    return assigned
+
+
 def category_outcomes(categories: list, result) -> list:
     """[(category, bytes_moved, assessment)] for each cleaned category.
 
@@ -306,9 +346,10 @@ def category_outcomes(categories: list, result) -> list:
     skipped, refused = _skips_of(result)
     moved_by_path = getattr(result, "bytes_by_path", {}) or {}
     gone = set(getattr(result, "not_recycled", []) or [])
+    assigned = _category_result_paths(categories, result)
     out = []
     for cat in categories:
-        paths = cat.paths
+        paths = assigned[cat.key]
         cat_ok = [p for p in paths if p in succeeded_set]
         cat_refused = {p: refused[p] for p in paths if p in refused}
         reasons = set(cat_refused.values())
@@ -322,6 +363,8 @@ def category_outcomes(categories: list, result) -> list:
             category_key=cat.key,
             category_label=cat.label,
             all_recoverable=not any(p in gone for p in cat_ok),
+            verification_failed_count=count_verification_failures(
+                [p for p in paths if p in failed_set], getattr(result, "errors_by_path", {})),
         )
         out.append((cat, sum(moved_by_path.get(p, 0) for p in cat_ok), assessment))
     return out
@@ -330,9 +373,10 @@ def category_outcomes(categories: list, result) -> list:
 def history_items(categories: list, result) -> list:
     """The per-item rows Quick Cleanup writes to History, with what each moved."""
     moved_by_path = getattr(result, "bytes_by_path", {}) or {}
+    assigned = _category_result_paths(categories, result)
     items = []
     for cat in categories:
-        for path in cat.paths:
+        for path in assigned[cat.key]:
             items.append({
                 "path":     path,
                 "name":     cat.label,
@@ -353,9 +397,10 @@ class QuickCleanupScreen(QWidget):
         self._expanded_index: int = -1
         self._detector: QuickCleanupDetector | None = None
         self._worker: CleanupWorker | None = None
+        self._scope_worker: ScopeCaptureWorker | None = None
         self._settings_store = None
         self._cleanup_start_time: float = 0.0
-        self._cleaning_rows: list[_CategoryRow] = []
+        self._cleaning_plan: list[tuple[_CategoryRow, QuickCleanupCategory]] = []
         self._theme_checks: list[QLabel] = []
         self._row_assessments: dict[str, CleanupAssessment] = {}
 
@@ -395,6 +440,7 @@ class QuickCleanupScreen(QWidget):
         self._subtitle_lbl = QLabel(tr("scanning for safe categories…"))
         self._subtitle_lbl.setObjectName("Dim")
         self._subtitle_lbl.setStyleSheet("font-size: 12px;")
+        self._subtitle_lbl.setWordWrap(True)
         title_col.addWidget(self._subtitle_lbl)
         header.addLayout(title_col, stretch=1)
 
@@ -449,11 +495,11 @@ class QuickCleanupScreen(QWidget):
         sh = SectionHeader(tr("Safe Categories"))
         apply_tactical_label(sh, font_size=9, letter_spacing=2)
         left_hdr.addWidget(sh)
-        self._cat_summary_lbl = QLabel(tr("// scanning…"))
+        # Paths and changing result text must never widen the scroll content.
+        self._cat_summary_lbl = ElidedLabel(tr("// scanning…"))
         self._cat_summary_lbl.setObjectName("Muted")
         self._cat_summary_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 9px;")
-        left_hdr.addWidget(self._cat_summary_lbl)
-        left_hdr.addStretch()
+        left_hdr.addWidget(self._cat_summary_lbl, stretch=1)
         left_lay.addWidget(self._left_hdr_frame)
         self._left_hdr_sep = QFrame()
         self._left_hdr_sep.setFixedHeight(1)
@@ -487,11 +533,10 @@ class QuickCleanupScreen(QWidget):
             "font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 1px;"
         )
         exp_hdr.addWidget(self._exp_hdr_lbl)
-        self._exp_name_lbl = QLabel()
+        self._exp_name_lbl = ElidedLabel()
         self._exp_name_lbl.setObjectName("Dim")
         self._exp_name_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 10px;")
-        exp_hdr.addWidget(self._exp_name_lbl)
-        exp_hdr.addStretch()
+        exp_hdr.addWidget(self._exp_name_lbl, stretch=1)
         exp_lay.addLayout(exp_hdr)
 
         self._exp_text_lbl = QLabel()
@@ -545,11 +590,10 @@ class QuickCleanupScreen(QWidget):
         self._right_section_lbl = SectionHeader(tr("Will Clean"))
         apply_tactical_label(self._right_section_lbl, font_size=9, letter_spacing=2)
         wc_hdr.addWidget(self._right_section_lbl)
-        self._wc_sub = QLabel(tr("// scanning"))
+        self._wc_sub = ElidedLabel(tr("// scanning"))
         self._wc_sub.setObjectName("Muted")
         self._wc_sub.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 9px;")
-        wc_hdr.addWidget(self._wc_sub)
-        wc_hdr.addStretch()
+        wc_hdr.addWidget(self._wc_sub, stretch=1)
         right_lay.addWidget(self._right_hdr_frame)
         self._right_hdr_sep = QFrame()
         self._right_hdr_sep.setFixedHeight(1)
@@ -582,7 +626,7 @@ class QuickCleanupScreen(QWidget):
         self._info_key_labels: dict[str, QLabel] = {}
         self._info_rows: dict[str, QLabel] = {}
         for key, label in [
-            ("items",      tr("items removed")),
+            ("items",      tr("items selected")),
             ("categories", tr("categories")),
             ("duration",   tr("est. duration")),
         ]:
@@ -591,22 +635,29 @@ class QuickCleanupScreen(QWidget):
             kl = QLabel(label)
             kl.setObjectName("Dim")
             kl.setStyleSheet("font-size: 12px;")
-            row.addWidget(kl)
-            row.addStretch()
+            kl.setWordWrap(True)
+            row.addWidget(kl, stretch=1)
             vl = QLabel("—")
             vl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 12px;")
-            row.addWidget(vl)
+            vl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            vl.setWordWrap(True)
+            row.addWidget(vl, stretch=2)
             right_lay.addLayout(row)
             self._info_key_labels[key] = kl
             self._info_rows[key] = vl
 
         right_lay.addSpacing(4)
-        self._progress_lbl = QLabel("")
+        self._progress_lbl = ElidedLabel()
         self._progress_lbl.setObjectName("Dim")
         self._progress_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
-        self._progress_lbl.setWordWrap(True)
         self._progress_lbl.setVisible(False)
         right_lay.addWidget(self._progress_lbl)
+        self._permanent_candidates = {}
+        self._btn_permanent = QPushButton(tr("Review permanent deletion…"))
+        self._btn_permanent.setObjectName("Subtle")
+        self._btn_permanent.hide()
+        self._btn_permanent.clicked.connect(self._review_permanent)
+        right_lay.addWidget(self._btn_permanent)
 
         # Results breakdown (visible after done)
         self._breakdown_sep = QFrame()
@@ -722,6 +773,7 @@ class QuickCleanupScreen(QWidget):
         switch_lbl = QLabel(tr("Need deeper review?"))
         switch_lbl.setObjectName("Dim")
         switch_lbl.setStyleSheet("font-size: 11px;")
+        switch_lbl.setWordWrap(True)
         switch_row.addWidget(switch_lbl)
         self._btn_switch_analyze = QPushButton(tr("Open Analyze →"))
         self._btn_switch_analyze.setObjectName("LinkButton")
@@ -805,6 +857,7 @@ class QuickCleanupScreen(QWidget):
             self._detector.wait(2000)
 
         self._state = _SCANNING
+        self._scan_errors = []
         self._expanded_index = -1
         self._row_assessments.clear()
         self._clear_rows()
@@ -827,7 +880,7 @@ class QuickCleanupScreen(QWidget):
         )
         self._total_num.setText("—")
         self._total_unit.setText("")
-        self._info_key_labels["items"].setText(tr("items removed"))
+        self._info_key_labels["items"].setText(tr("items selected"))
         self._info_key_labels["categories"].setText(tr("categories"))
         self._info_key_labels["duration"].setText(tr("est. duration"))
         for v in self._info_rows.values():
@@ -838,6 +891,7 @@ class QuickCleanupScreen(QWidget):
         self._detector = QuickCleanupDetector(parent=self)
         self._detector.category_found.connect(self._on_category_found)
         self._detector.finished.connect(self._on_scan_done)
+        self._detector.failed.connect(self._on_scan_failed)
         self._detector.start()
 
     # ── Recycle Bin ───────────────────────────────────────────────
@@ -878,7 +932,7 @@ class QuickCleanupScreen(QWidget):
         if not (size_bytes or items):
             self.refresh_recycle_bin()
             return
-        # The one irreversible thing Podbye can do, so it says so plainly.
+        # Emptying the whole bin requires confirmation and defaults to No.
         reply = QMessageBox.question(
             self, tr("Empty Recycle Bin"),
             tr("Permanently delete all {n:,} items in the Recycle Bin and "
@@ -921,6 +975,8 @@ class QuickCleanupScreen(QWidget):
             return reason
         if self._worker is not None and self._worker.isRunning():
             return tr("a cleanup is removing files")
+        if self._scope_worker is not None and self._scope_worker.isRunning():
+            return tr("a cleanup is being checked")
         if self._detector is not None and self._detector.isRunning():
             return tr("a quick scan is running")
         return ""
@@ -934,7 +990,7 @@ class QuickCleanupScreen(QWidget):
         # of that is available for a shell call with no cancel handle. Cutting
         # this one loose is the crash, not the escape from it.
         bin_emptier.wait()
-        return stop_all(self._worker, self._detector, timeout_ms=timeout_ms)
+        return stop_all(self._worker, self._detector, self._scope_worker, timeout_ms=timeout_ms)
 
     def _clear_rows(self):
         # hide(), not setParent(None): unparenting stops the outgoing row
@@ -953,6 +1009,8 @@ class QuickCleanupScreen(QWidget):
         self._reset_explanation()
 
     def _hide_results_panel(self):
+        self._permanent_candidates.clear()
+        self._btn_permanent.hide()
         self._breakdown_sep.setVisible(False)
         self._breakdown_hdr.setVisible(False)
         self._breakdown_container.setVisible(False)
@@ -1048,8 +1106,24 @@ class QuickCleanupScreen(QWidget):
         self._left_panel.setMinimumHeight(base)
         self._right_panel.setMinimumHeight(base)
 
+    def _on_scan_failed(self, message: str):
+        self._scan_errors.append(message)
+
     def _on_scan_done(self):
         self._state = _READY
+        if getattr(self, "_scan_errors", []):
+            self._scan_placeholder.setVisible(False)
+            self._subtitle_lbl.setText(tr("Quick scan incomplete · some categories could not be checked. Rescan to retry."))
+            self._subtitle_lbl.setToolTip("\n".join(self._scan_errors))
+            self._btn_rescan.setEnabled(True)
+            if self._rows:
+                self._update_summary()
+            else:
+                self._btn_clean.setEnabled(False)
+                self._btn_clean.setText(tr("Scan failed"))
+                self._cat_summary_lbl.setText(tr("Scan failed"))
+                self._wc_sub.setText(tr("Scan failed"))
+            return
 
         if not self._rows:
             self._scan_placeholder.setVisible(False)
@@ -1059,6 +1133,7 @@ class QuickCleanupScreen(QWidget):
             self._btn_clean.setEnabled(False)
             self._btn_rescan.setEnabled(True)
             self._wc_sub.setText(tr("// empty"))
+            self._cat_summary_lbl.setText(tr("// empty"))
             self._total_num.setText("0")
             self._total_unit.setText("MB")
             QTimer.singleShot(0, self, self._sync_panel_heights)
@@ -1077,9 +1152,11 @@ class QuickCleanupScreen(QWidget):
         self._update_summary()
 
     def _update_summary(self):
+        if self._state == _DONE:
+            return  # bin notifications must not replace outcomes with scan estimates
         selected = [r for r in self._rows if r.is_checked]
         total_bytes = sum(r.category.size_bytes for r in selected)
-        total_items = sum(r.category.file_count for r in selected)
+        total_items = len({p for r in selected for p in r.category.paths})
         n_sel, n_total = len(selected), len(self._rows)
 
         self._sel_badge.set_badge(
@@ -1094,7 +1171,7 @@ class QuickCleanupScreen(QWidget):
         self._total_unit.setText(unit_str)
 
         self._info_rows["items"].setText(f"{total_items:,}")
-        self._info_rows["categories"].setText(f"{n_sel} of {n_total}")
+        self._info_rows["categories"].setText(tr("{n} of {total}", n=n_sel, total=n_total))
 
         if total_items > 0:
             est = max(1, total_items // 1500)
@@ -1126,21 +1203,101 @@ class QuickCleanupScreen(QWidget):
         # bin cannot be filled and emptied at once without the two counts
         # disagreeing about what is in there.
         from app.services import bin_emptier
-        if bin_emptier.is_emptying():
+        if self._state == _VERIFYING:
+            self._cancel_scope_check()
+            return
+        if self._state != _READY or bin_emptier.is_emptying():
             return
 
-        selected = [r for r in self._rows if r.is_checked]
-        if not selected:
-            return
-
-        all_paths: list = []
-        for row in selected:
-            all_paths.extend(row.category.paths)
+        plan = [(row, replace(row.category, paths=list(row.category.paths)))
+                for row in self._rows if row.is_checked]
+        all_paths = list(dict.fromkeys(path for _, cat in plan for path in cat.paths))
         if not all_paths:
             return
+        # Fingerprint what will be removed before asking. A large cache can
+        # take a while, so past a brief inline attempt it moves off the UI
+        # thread and Clean becomes Cancel meanwhile.
+        self._state = _VERIFYING
+        self._verify_plan = (plan, all_paths)
+        capture = capture_cleanup_scope_inline(all_paths)
+        if capture is not None:
+            self._on_scope_captured(capture)
+            return
+        for row in self._rows:
+            row.set_interactive(False)
+        self._btn_rescan.setEnabled(False)
+        self._btn_clean.setText(tr("Cancel check"))
+        self._btn_clean.setEnabled(True)
+        self._progress_lbl.setText(tr("Checking what will be removed…"))
+        self._progress_lbl.setVisible(True)
+        from app.services.workers import retire_worker
+        retire_worker(self._scope_worker)
+        self._scope_worker = ScopeCaptureWorker(all_paths)
+        self._scope_worker.progress.connect(self._on_scope_progress)
+        self._scope_worker.captured.connect(self._on_scope_captured)
+        self._scope_worker.start()
+
+    def _on_scope_progress(self, entries: int):
+        if self._state == _VERIFYING:
+            self._progress_lbl.setText(tr(
+                "Checking what will be removed… {n:,} entries checked", n=entries))
+
+    def _cancel_scope_check(self):
+        from app.services.workers import stop_worker
+        stop_worker(self._scope_worker)
+        self._end_scope_check()
+
+    def _end_scope_check(self):
+        """Return from verification to the selection, unchanged."""
+        self._state = _READY
+        self._progress_lbl.setVisible(False)
+        self._btn_rescan.setEnabled(True)
+        for row in self._rows:
+            row.set_interactive(True)
+        self._update_summary()
+
+    def _on_scope_captured(self, approved_scope):
+        from app.services import bin_emptier
+        if self._state != _VERIFYING or approved_scope.cancelled:
+            return
+        plan, all_paths = self._verify_plan
+        self._end_scope_check()
+        if bin_emptier.is_emptying() or any(row not in self._rows for row, _ in plan):
+            return
+        temp_paths = {path for _, cat in plan if cat.key == "user_temp" for path in cat.paths}
+        temp_scan_scope = {path: token for _, cat in plan if cat.key == "user_temp"
+                           for path, token in cat.scan_scope.items() if path in temp_paths}
+
+        store = self._settings_store
+        if store is None or store.get("confirm_risky_cleanup", True):
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle(tr("Confirm Cleanup"))
+            dialog.setTextFormat(Qt.PlainText)
+            dialog.setText(tr("{n} item(s) · {size} will be sent to the Recycle Bin",
+                              n=len(all_paths),
+                              size=_format_size(sum(cat.size_bytes for _, cat in plan))))
+            info = "\n".join(f"{cat.label} · {_format_size(cat.size_bytes)}" for _, cat in plan)
+            if approved_scope.reasons:
+                info += "\n\n" + tr_count(
+                    "{n} item(s) could not be verified and will be left in place. "
+                    "Each is listed with its reason after the cleanup.",
+                    len(approved_scope.reasons), n=len(approved_scope.reasons))
+            dialog.setInformativeText(info)
+            dialog.setDetailedText("\n".join(all_paths))
+            move = dialog.addButton(tr("Move to Recycle Bin"), QMessageBox.AcceptRole)
+            move.setMinimumWidth(180)
+            cancel = dialog.addButton(QMessageBox.Cancel)
+            dialog.setDefaultButton(cancel)
+            dialog.setEscapeButton(cancel)
+            dialog.exec()
+            if dialog.clickedButton() is not move:
+                return
+            if (self._state != _READY or bin_emptier.is_emptying()
+                    or any(row not in self._rows for row, _ in plan)):
+                return
 
         self._state = _CLEANING
-        self._cleaning_rows = selected
+        self._cleaning_plan = plan
         self._cleanup_start_time = time.monotonic()
 
         # An open explanation stays open. Closing it here was the other half
@@ -1153,19 +1310,17 @@ class QuickCleanupScreen(QWidget):
         for row in self._rows:
             row.set_interactive(False)
 
-        total_items = sum(r.category.file_count for r in selected)
+        total_items = len(all_paths)
         self._progress_lbl.setText(tr("Moving 0 / {total:,}…", total=total_items))
         self._progress_lbl.setVisible(True)
         self._wc_sub.setText(tr("// cleaning"))
 
-        perm_delete = (
-            self._settings_store.get("perm_delete_enabled", False)
-            if self._settings_store else False
-        )
         self._worker = CleanupWorker(
             paths=all_paths,
             mode=CleanupWorker.MODE_RECYCLE,
-            perm_delete_enabled=perm_delete,
+            approved_scope=approved_scope,
+            temp_paths=temp_paths,
+            temp_scan_scope=temp_scan_scope,
             parent=self,
         )
         self._worker.progress.connect(self._on_cleanup_progress)
@@ -1182,7 +1337,23 @@ class QuickCleanupScreen(QWidget):
 
     def _on_cleanup_done(self, result):
         self._state = _DONE
-        elapsed = time.monotonic() - self._cleanup_start_time
+        self._cleanup_elapsed = time.monotonic() - self._cleanup_start_time
+        self._render_result(result)
+        self._record_id = ""
+        if not self._write_history(result):
+            self._progress_lbl.setText(tr("Could not save all cleanup information to History."))
+            self._progress_lbl.setVisible(True)
+        self._permanent_candidates = dict(getattr(result, "permanent_candidates", {}))
+        self._btn_permanent.setVisible(bool(self._permanent_candidates))
+
+    def _render_result(self, result):
+        """Show *result*. Called again, merged, after a permanent follow-up."""
+        elapsed = self._cleanup_elapsed
+        while self._breakdown_layout.count():
+            old = self._breakdown_layout.takeAt(0).widget()
+            if old is not None:
+                old.hide()
+                old.deleteLater()
 
         n_ok  = len(result.succeeded)
         n_in_use = len(result.in_use)
@@ -1200,6 +1371,8 @@ class QuickCleanupScreen(QWidget):
             not_recyclable_reason=reasons.pop() if len(reasons) == 1 else "",
             category_label="Quick Cleanup",
             all_recoverable=not getattr(result, "not_recycled", None),
+            verification_failed_count=count_verification_failures(
+                result.failed, getattr(result, "errors_by_path", {})),
         )
 
         self.refresh_recycle_bin()
@@ -1211,7 +1384,12 @@ class QuickCleanupScreen(QWidget):
         warn_color = p.get("review", "#d8b46a")
         danger_color = p.get("risk", "#d68a78")
         # Moving to the bin frees nothing until the bin is emptied, and this
-        # screen says so a few lines further down.
+        # screen says so a few lines further down. Items deleted permanently
+        # are not in the bin, so they are not counted as moved there.
+        gone = set(getattr(result, "not_recycled", []) or [])
+        sizes = getattr(result, "bytes_by_path", {}) or {}
+        gone_bytes = sum(sizes.get(path, 0) for path in gone)
+        freed = max(freed - gone_bytes, 0)
         self._total_hdr.setText(tr("MOVED TO RECYCLE BIN"))
         self._total_num.setStyleSheet(
             f"font-family: 'JetBrains Mono'; font-size: 32px; "
@@ -1222,6 +1400,7 @@ class QuickCleanupScreen(QWidget):
         self._total_unit.setText(freed_unit)
 
         self._info_key_labels["items"].setText(tr("items moved"))
+        n_ok = max(n_ok - len(gone), 0)
         self._info_key_labels["categories"].setText(overall.summary_key_label)
         self._info_key_labels["duration"].setText(tr("completed in"))
 
@@ -1246,11 +1425,10 @@ class QuickCleanupScreen(QWidget):
 
         # Per-category breakdown, read per path from the worker's result.
         cat_rows: list[tuple] = []
-        outcomes = category_outcomes([r.category for r in self._cleaning_rows],
-                                     result)
-        for row, (_cat, cat_freed, assessment) in zip(self._cleaning_rows, outcomes):
-            self._row_assessments[row.category.key] = assessment
-            cat_rows.append((row.category.label, cat_freed, assessment))
+        outcomes = category_outcomes([cat for _, cat in self._cleaning_plan], result)
+        for (row, cat), (_, cat_freed, assessment) in zip(self._cleaning_plan, outcomes):
+            self._row_assessments[cat.key] = assessment
+            cat_rows.append((cat.label, cat_freed, assessment))
             row.show_result(assessment)
 
         for label, cat_freed, assessment in cat_rows:
@@ -1269,6 +1447,7 @@ class QuickCleanupScreen(QWidget):
 
             name_lbl = QLabel(label)
             name_lbl.setStyleSheet("font-size: 11px;")
+            name_lbl.setWordWrap(True)
             b_row.addWidget(name_lbl, stretch=1)
 
             freed_lbl = QLabel(_format_size(cat_freed) if cat_freed > 0 else "—")
@@ -1278,7 +1457,8 @@ class QuickCleanupScreen(QWidget):
             freed_lbl.setAlignment(Qt.AlignRight)
             b_row.addWidget(freed_lbl)
 
-            status_lbl = QLabel(f"  {assessment.breakdown_label}")
+            status_lbl = QLabel(assessment.breakdown_label)
+            status_lbl.setWordWrap(True)
             if assessment.state == STATE_FAILED:
                 status_lbl.setStyleSheet(f"font-size: 10px; color: {danger_color};")
             elif assessment.state in (STATE_PARTIAL, STATE_IN_USE):
@@ -1309,12 +1489,12 @@ class QuickCleanupScreen(QWidget):
         self._btn_rescan.setEnabled(True)
 
         n_cleaned = sum(1 for _, _, assessment in cat_rows if assessment.succeeded_count > 0)
-        if overall.state in (STATE_PARTIAL, STATE_IN_USE):
+        if overall.state in (STATE_PARTIAL, STATE_IN_USE) and n_in_use:
             self._subtitle_lbl.setText(tr(
                 "{cleaned} categories cleaned · {locked} files still in use — "
                 "steps to finish are shown below",
                 cleaned=n_cleaned, locked=n_in_use))
-        elif overall.state == STATE_FAILED:
+        elif overall.state in (STATE_PARTIAL, STATE_FAILED):
             self._subtitle_lbl.setText(tr(
                 "{cleaned} categories cleaned · some items need attention — "
                 "details are shown below", cleaned=n_cleaned))
@@ -1323,6 +1503,10 @@ class QuickCleanupScreen(QWidget):
                 "{cleaned} categories cleaned · {size} moved to the Recycle Bin",
                 cleaned=n_cleaned, size=_format_size(freed)))
         self._sel_badge.setVisible(False)
+
+        self._cat_summary_lbl.setText(tr(
+            "{cleaned} categories cleaned · {size} moved to the Recycle Bin",
+            cleaned=n_cleaned, size=_format_size(freed)))
 
         # Proactively surface WHY a category didn't fully clean and HOW to fix
         # it. A beginner won't know to click a row to find the "close the
@@ -1334,10 +1518,43 @@ class QuickCleanupScreen(QWidget):
              if r.assessment is not None and r.assessment.state in attention_states),
             -1,
         )
-        if attention_idx >= 0:
+        if attention_idx >= 0 and attention_idx != self._expanded_index:
             self._on_row_clicked(attention_idx)
+        if gone:
+            self._progress_lbl.setText(tr("{count} item(s) · {size} permanently deleted",
+                                          count=len(gone), size=_format_size(gone_bytes)))
+            self._progress_lbl.setVisible(True)
 
-        self._write_history(result)
+    def _review_permanent(self):
+        from app.screens.permanent_cleanup import PermanentCleanupDialog, permanent_result_summary
+        from app.services import bin_emptier
+
+        if self._state != _DONE or not self._permanent_candidates or bin_emptier.is_emptying():
+            return
+        if self._worker is not None:
+            self._worker.wait()
+        dialog = PermanentCleanupDialog(
+            self._permanent_candidates, session_id="quick_cleanup", parent=self,
+            follow_up_of=getattr(self, "_record_id", ""),
+        )
+        dialog.exec()
+        retry = dialog.result
+        history_saved = dialog.history_saved
+        dialog.deleteLater()
+        if retry is None:
+            return
+        self._permanent_candidates.clear()
+        self._btn_permanent.hide()
+        from app.services.cleanup_engine import merge_permanent_followup
+        self._last_result = merge_permanent_followup(self._last_result, retry)
+        self._render_result(self._last_result)
+        self.refresh_recycle_bin()
+        notes = [self._progress_lbl.full_text()] if self._progress_lbl.isVisible() else []
+        notes.append(permanent_result_summary(retry))
+        if not history_saved:
+            notes.append(tr("Could not save all cleanup information to History."))
+        self._progress_lbl.setText("\n".join(notes))
+        self._progress_lbl.setVisible(True)
 
     @staticmethod
     def _completion_label(state: str) -> str:
@@ -1355,21 +1572,24 @@ class QuickCleanupScreen(QWidget):
             return tr("Cleanup complete")
         return tr("Cleanup finished")
 
-    def _write_history(self, result):
-        if not (result.succeeded or result.in_use or result.failed):
-            return
+    def _write_history(self, result) -> bool:
+        self._last_result = result
         try:
-            from app.state.session_store import save_cleanup_record
-            items = history_items([r.category for r in self._cleaning_rows],
+            from app.state.session_store import new_cleanup_record_id, save_cleanup_record
+            items = history_items([cat for _, cat in self._cleaning_plan],
                                   result)
-            save_cleanup_record(
+            record_id = new_cleanup_record_id()
+            saved = save_cleanup_record(
                 session_id="quick_cleanup",
                 items=items,
                 result=result,
                 mode=CleanupWorker.MODE_RECYCLE,
+                record_id=record_id,
             )
+            self._record_id = record_id if saved else ""
+            return saved
         except Exception:
-            pass
+            return False
 
     # ── Theme ─────────────────────────────────────────────────────
 

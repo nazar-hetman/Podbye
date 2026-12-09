@@ -23,13 +23,13 @@ import time
 from typing import Callable, Optional
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
     QLineEdit, QTextEdit, QFrame, QMessageBox,
     QScrollArea, QGridLayout, QAbstractItemView, QHeaderView,
     QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QTreeWidget,
     QTreeWidgetItem
 )
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 
 from app.widgets.pills import Badge
@@ -1869,6 +1869,22 @@ class StorageOverviewWidget(QFrame):
 _LIVE_CONTENT_WALKS: list = []
 
 
+def begin_contents_shutdown(window):
+    # Include hidden inspectors awaiting deferred deletion after a shell rebuild.
+    for panel in window.findChildren(_PreallocDetailPanel):
+        panel._contents_shutting_down = True
+
+
+def drain_contents_walks():
+    """Keep every parentless walk alive until its native thread has returned."""
+    workers = tuple(_LIVE_CONTENT_WALKS)
+    for worker in workers:
+        worker.cancel()
+    for worker in workers:
+        while not worker.wait(50):
+            QApplication.processEvents()
+
+
 class ContentsWalkWorker(QThread):
     """Measures what is inside a folder, off the UI thread.
 
@@ -1879,7 +1895,7 @@ class ContentsWalkWorker(QThread):
     rows faster than the biggest of them can be measured.
     """
 
-    measured = Signal(str, object)      # path, Contents
+    measured = Signal(object, str, object)  # worker, path, Contents
 
     def __init__(self, path: str, file_paths=None, exclude=None,
                  budget_ms: int = 0):
@@ -1913,7 +1929,7 @@ class ContentsWalkWorker(QThread):
         except Exception:
             return
         if not self._stop:
-            self.measured.emit(self._path, contents)
+            self.measured.emit(self, self._path, contents)
 
 
 class ContentRowWidget(QFrame):
@@ -2187,6 +2203,7 @@ class _PreallocDetailPanel(QWidget):
     part_clicked = Signal(int)          # source row — open that part
     part_toggled = Signal(int, bool)    # source row, checked — arm it
     parts_select_all = Signal()
+    file_selection_changed = Signal(object, object)  # entity, explicit file paths
 
     # How many parts the section draws before folding the rest away. More than
     # CONTENTS shows, because each of these is an armable decision rather than
@@ -2263,10 +2280,12 @@ class _PreallocDetailPanel(QWidget):
         self._contents = None
         self._contents_expanded = False
         self._checked_files: set = set()
+        self._file_selection_active = False
         self._contents_worker = None
         # Per-selection state for the inspector's one deeper walk.
         self._contents_inputs_seen: tuple = ()
         self._deep_walk_for = ""
+        self._contents_shutting_down = False
         self._measuring_more = False
         self._contents_file_paths: list = []
         self._contents_exclude: list = []
@@ -2896,7 +2915,12 @@ class _PreallocDetailPanel(QWidget):
 
     def _on_recycle(self):
         if self._current_entity and self._recycle_cb:
-            self._recycle_cb(self._current_entity)
+            entity = dict(self._current_entity)
+            if self._file_selection_active:
+                if not self._checked_files:
+                    return
+                entity["cleanup_selected_paths"] = sorted(self._checked_files)
+            self._recycle_cb(entity)
 
     def _on_uninstall(self):
         if self._current_entity and self._uninstall_cb:
@@ -3189,8 +3213,10 @@ class _PreallocDetailPanel(QWidget):
         suite with it). Parentless, the thread outlives the widget harmlessly
         and Qt drops the signal connection when the receiver goes.
         """
+        if self._contents_shutting_down:
+            return
         worker = ContentsWalkWorker(path, file_paths, exclude, budget_ms)
-        worker.measured.connect(self._on_contents_measured)
+        worker.measured.connect(self._deliver_contents_measurement)
         # Python has to hold it too: drop the last reference and PySide
         # destroys the C++ QThread, which is the same crash by another route.
         _LIVE_CONTENT_WALKS.append(worker)
@@ -3212,11 +3238,17 @@ class _PreallocDetailPanel(QWidget):
         if worker is None:
             return
         try:
-            worker.measured.disconnect(self._on_contents_measured)
+            worker.measured.disconnect(self._deliver_contents_measurement)
         except (RuntimeError, TypeError):
             pass
         from app.services.workers import stop_worker
         stop_worker(worker, timeout_ms)
+
+    @Slot(object, str, object)
+    def _deliver_contents_measurement(self, worker, path: str, contents):
+        # Disconnecting leaves already queued signals in the event queue.
+        if worker is self._contents_worker and not worker._stop and not self._contents_shutting_down:
+            self._on_contents_measured(path, contents)
 
     def _on_contents_measured(self, path: str, contents):
         if path != self._current_path:
@@ -3455,7 +3487,7 @@ class _PreallocDetailPanel(QWidget):
         # Never over FINDINGS INSIDE. Those rows are separate findings that
         # this cleanup leaves alone — they are the *remain* side — so naming
         # the action above them would say the exact opposite of what happens.
-        action_header = ("" if is_items else
+        action_header = ("" if is_items or (is_files and self._file_selection_active) else
                          self._action_header(action) if action else "")
         self._contents_title.setText(
             action_header if action_header else
@@ -3552,6 +3584,11 @@ class _PreallocDetailPanel(QWidget):
                 meta.append(tr("PARTIAL"))
         if is_files or is_items:
             meta.insert(0, tr("{n} items", n=len(contents.rows)))
+        if is_files and self._file_selection_active:
+            from app.models.deletion_scope import deletion_scope_bytes
+            scope = {**entity, "cleanup_selected_paths": sorted(self._checked_files)}
+            meta = [tr("{n} selected", n=len(self._checked_files)),
+                    _format_size(deletion_scope_bytes(scope))]
         self._contents_meta.setText(" · ".join(meta))
         self._contents_meta.setToolTip(
             tr("Only part of this folder was measured, so the breakdown "
@@ -3673,10 +3710,23 @@ class _PreallocDetailPanel(QWidget):
         Only a collection of independently removable files gets boxes; the
         components of one folder go with it whether or not anyone ticks them.
         """
+        if path not in (self._current_entity.get("removable_file_paths") or []):
+            return
+        self._file_selection_active = True
         if checked:
             self._checked_files.add(path)
         else:
             self._checked_files.discard(path)
+        self.file_selection_changed.emit(self._current_entity, sorted(self._checked_files))
+        self._btn_recycle.setEnabled(bool(self._checked_files))
+        self._render_contents()
+
+    def set_file_selection(self, paths):
+        """Mirror model selection without turning an empty subset into a folder."""
+        self._file_selection_active = paths is not None
+        self._checked_files = set(paths or [])
+        self._btn_recycle.setEnabled(paths is None or bool(paths))
+        self._render_contents()
 
     def _on_content_clicked(self, path: str):
         """Drilling into an item. Nothing else - see _on_content_ask."""
@@ -3940,6 +3990,10 @@ class _PreallocDetailPanel(QWidget):
         )
         if path and signature == self._current_signature:
             return
+        if (path, entity.get("entity_type")) != (
+                self._current_path, self._current_entity.get("entity_type")):
+            self._checked_files.clear()
+            self._file_selection_active = False
         self._current_path = path
         self._current_entity = dict(entity)
         self._current_signature = signature
@@ -3987,7 +4041,7 @@ class _PreallocDetailPanel(QWidget):
         _ai_map = {
             # U+25D4, not U+25D0 — see _AI_SYMBOL in findings_table_model.
             "ready": ("✓ AI", _ai_safe), "done":      ("✓ AI", _ai_safe),
-            "pending": ("◔ AI", _ai_warn), "analyzing": ("◔ AI", _ai_warn),
+            "pending": ("◔ AI", _ai_warn), "analyzing": ("◔ AI", _ai_warn), "stopping": ("◔ AI", _ai_warn),
             "failed": ("✗ AI", _ai_risk), "error":     ("✗ AI", _ai_risk),
             "none": ("— AI", _ai_idle), "disabled": ("⊘ AI", _ai_idle),
         }
@@ -4032,7 +4086,8 @@ class _PreallocDetailPanel(QWidget):
         # when the model hasn't produced its own prose, so the panel reads as
         # reasoning rather than a second copy of the path list.
         has_ai_prose = ai_status in ("ready", "done") and bool(ai_explanation)
-        is_container = _is_content_container(entity)
+        is_container = (_is_content_container(entity)
+                        and ai_status not in ("failed", "error", "cancelled"))
         # On-demand: offer "Ask AI" when this item has no answer yet (or failed)
         # and an explainer is wired. This lets the user get reasoning for a
         # single item even if the bulk AI pass never ran.
@@ -4047,7 +4102,8 @@ class _PreallocDetailPanel(QWidget):
         )
         ask_again = can_ask_ai and has_ai_prose
         show_ai = (
-            bool(ai_explanation or ai_status in ("pending", "analyzing", "failed", "error"))
+            bool(ai_explanation or ai_status in ("pending", "analyzing", "stopping",
+                                                  "failed", "error"))
             or is_duplicate
             or is_container
             or can_ask_ai
@@ -4062,13 +4118,20 @@ class _PreallocDetailPanel(QWidget):
         if show_ai:
             # Quiet, integrated reasoning block — no accent glow.
             self._apply_block_styles()
-            if ai_status in ("pending", "analyzing"):
+            if ai_status in ("pending", "analyzing", "stopping"):
                 self._ai_has_long_reasoning = False
-                self._ai_state_badge.setText(tr("Analyzing"))
+                # Waiting its turn, being answered, or being stopped: three
+                # different things to wait for.
+                self._ai_state_badge.setText(
+                    tr("Analyzing") if ai_status == "analyzing"
+                    else tr("Stopping") if ai_status == "stopping" else tr("Queued"))
                 self._ai_state_badge.setStyleSheet(
                     f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('review', '#d8b46a')};"
                 )
-                self._ai_content_lbl.setText(tr("Reasoning will appear when analysis finishes."))
+                self._ai_content_lbl.setText(
+                    tr("Stopping… waiting for the AI server to finish the request it is "
+                       "already working on.") if ai_status == "stopping"
+                    else tr("Reasoning will appear when analysis finishes."))
                 self._ai_content_lbl.setStyleSheet(
                     f"font-family: 'JetBrains Mono'; font-size: 12px; "
                     f"color: {get_palette().get('review', '#d8b46a')};"
@@ -4097,7 +4160,7 @@ class _PreallocDetailPanel(QWidget):
                 )
                 self._ai_text.setPlainText(ai_explanation)
                 self._apply_ai_reasoning_visibility()
-            elif is_duplicate:
+            elif is_duplicate and ai_status not in ("failed", "error", "cancelled"):
                 # Rule-based duplicate explanation in place of AI prose.
                 self._ai_has_long_reasoning = False
                 self._ai_state_badge.setText(tr("Podbye's summary"))
@@ -4124,16 +4187,17 @@ class _PreallocDetailPanel(QWidget):
                     f"color: {get_palette().get('text', '#d6e2da')};"
                 )
                 self._apply_ai_reasoning_visibility()
-            elif ai_status in ("failed", "error"):
+            elif ai_status in ("failed", "error", "cancelled"):
                 self._ai_has_long_reasoning = False
-                self._ai_state_badge.setText(tr("Unavailable"))
+                self._ai_state_badge.setText(tr("Stopped") if ai_status == "cancelled"
+                                             else tr("Unavailable"))
                 self._ai_state_badge.setStyleSheet(
                     f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('risk', '#d68a78')};"
                 )
-                ai_error = entity.get("ai_error", "Unknown error")
-                self._ai_content_lbl.setText(
-                    tr("Reasoning is not available right now: {error}").format(error=ai_error)
-                )
+                from app.services.ai_explainer import explain_ai_error
+                ai_error = entity.get("ai_error", "") or tr("Unknown error")
+                self._ai_content_lbl.setText(tr("Analysis was cancelled.")
+                    if ai_status == "cancelled" else explain_ai_error(ai_error))
                 self._ai_content_lbl.setStyleSheet(
                     f"font-family: 'JetBrains Mono'; font-size: 12px; "
                     f"color: {get_palette().get('risk', '#d68a78')}; "
@@ -4947,6 +5011,7 @@ class CategoryDetailView(QFrame):
         self.category: Optional[str] = None
         self.entities: list = []
         self._scan_state = None
+        self._session_context = None
         self._selected_path: str = ""
         # What the inspector is showing, and how it got there. Equal to
         # the selection until someone drills into an item.
@@ -5208,6 +5273,7 @@ class CategoryDetailView(QFrame):
         self._detail_widget.part_clicked.connect(self._select_source_row)
         self._detail_widget.part_toggled.connect(self._set_checked_state)
         self._detail_widget.parts_select_all.connect(self._select_all_parts)
+        self._detail_widget.file_selection_changed.connect(self._on_file_selection_changed)
         results_shell_layout.addWidget(self._right_sidebar, stretch=7)
 
         soft_line = QColor(get_palette().get("border", "#213028"))
@@ -5262,6 +5328,9 @@ class CategoryDetailView(QFrame):
 
     def set_category(self, category: str, entities: list, cap_notice: str = ""):
         """Set the category and entities to display."""
+        self._session_context = getattr(self._scan_state, "session_context", None)
+        if self._session_context is not None:
+            entities = [dict(entity, _session_context=self._session_context) for entity in entities]
         self.category = category
         self.entities = entities
         self._selected_path = ""
@@ -5278,7 +5347,7 @@ class CategoryDetailView(QFrame):
                                    n=len(entities), size=_format_size(total_size)))
 
         ai_analyzed = sum(1 for e in entities if e.get("ai_status") in ("ready", "done"))
-        ai_pending = sum(1 for e in entities if e.get("ai_status") in ("pending", "analyzing"))
+        ai_pending = sum(1 for e in entities if e.get("ai_status") in ("pending", "analyzing", "stopping"))
         ai_failed = sum(1 for e in entities if e.get("ai_status") in ("failed", "error"))
 
         if ai_pending:
@@ -5394,8 +5463,6 @@ class CategoryDetailView(QFrame):
 
     def _refresh_select_all_label(self):
         """Say how many the button will arm, before it is pressed."""
-        if self._btn_select_all.isHidden():
-            return
         n = len(self._eligible_rows())
         self._btn_select_all.setText(tr("Select all {n}", n=n) if n
                                      else tr("Select all"))
@@ -5479,10 +5546,12 @@ class CategoryDetailView(QFrame):
         if row < 0:
             for candidate in range(self._model.rowCount()):
                 entity = self._model.get_entity(candidate)
-                if entity and entity.get("path", "") == path:
+                if (entity and entity.get("path", "") == path
+                        and entity.get("entity_type") == panel._current_entity.get("entity_type")):
                     row = candidate
                     break
         panel.set_armed(row >= 0 and self._model.is_checked(row))
+        panel.set_file_selection(self._model.file_selection(row) if row >= 0 else None)
 
     def _all_entities(self) -> list:
         """Every entity the model holds, for working out what lives inside what."""
@@ -5707,7 +5776,8 @@ class CategoryDetailView(QFrame):
 
     def _update_selection_display(self):
         checked = self._model.checked_entities()
-        count = len(checked)
+        count = sum(len(e["cleanup_selected_paths"])
+                    if "cleanup_selected_paths" in e else 1 for e in checked)
         if count == 0:
             self._sel_count_lbl.setText(tr("0 selected"))
             self._sel_size_lbl.setText("")
@@ -5737,6 +5807,16 @@ class CategoryDetailView(QFrame):
                 self._sync_row_selection()
                 self._clear_detail_sidebar()
 
+    def _on_file_selection_changed(self, entity: dict, paths: list[str]):
+        if entity.get("_session_context") != self._session_context:
+            return
+        for row in range(self._model.rowCount()):
+            candidate = self._model.get_entity(row)
+            if (candidate.get("path"), candidate.get("entity_type")) == (
+                    entity.get("path"), entity.get("entity_type")):
+                self._model.set_file_selection(row, paths)
+                return
+
     def _run_cleanup(self, items: list[dict]) -> bool:
         if not items or not self._scan_state:
             return False
@@ -5750,19 +5830,22 @@ class CategoryDetailView(QFrame):
                 tr("The Recycle Bin is being emptied. Wait for that to finish, "
                    "then try again."))
             return False
+        context = self._session_context
+        if (context is None or context != self._scan_state.session_context
+                or any(item.get("_session_context") != context for item in items)):
+            return False
         # Results reopened from History carry the verdicts they were saved
         # with. From an older classifier they are not trusted to delete from;
         # from more than a day ago the folders may have changed. The cleanup
         # dialog and the worker hold their own guards - this one is about the
         # age and provenance of the plan itself.
-        from app.state.result_freshness import OUTDATED, STALE, cleanup_gate
+        from app.state.result_freshness import (
+            OUTDATED, STALE, cleanup_gate, outdated_results_message)
         gate = cleanup_gate(self._scan_state)
         if gate == OUTDATED:
             QMessageBox.information(
                 self, tr("Scan again before cleaning up"),
-                tr("These results were made by an earlier version of Podbye, "
-                   "which judged some folders safe on weaker evidence. Scan "
-                   "this location again to clean up from up-to-date results."))
+                outdated_results_message())
             return False
         if gate == STALE:
             answer = QMessageBox.question(
@@ -5773,7 +5856,8 @@ class CategoryDetailView(QFrame):
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer != QMessageBox.Yes:
                 return False
-        session_id = getattr(self._scan_state, "_session_id", "")
+        if self._scan_state.session_context != context:
+            return False
         def _log(msg: str):
             if hasattr(self._scan_state, "log_line"):
                 self._scan_state.log_line.emit(msg)
@@ -5786,29 +5870,38 @@ class CategoryDetailView(QFrame):
         dlg = CleanupConfirmDialog(
             items=items,
             scan_state=self._scan_state,
-            session_id=session_id,
+            session_id=context[0],
+            session_context=context,
             log_fn=_log,
             auto_confirm=not confirm,
             parent=self,
         )
         dlg.exec()
         result = dlg.cleanup_result()
-        if result and result.succeeded:
+        if result and result.succeeded and self._scan_state.session_context == context:
             # Remove the cleaned rows from THIS category view immediately so the
             # user can't re-click cleanup on items that are already gone.
-            self._model.remove_cleaned(result.succeeded)
+            self._model.remove_cleaned(result.succeeded, bytes_by_path=result.bytes_by_path)
             self._rebuild_entity_rows()
             self._update_footer()
             self._clear_detail_sidebar()
-            freed = _format_size(result.total_bytes_freed)
-            n = len(result.succeeded)
+            permanently_deleted = set(getattr(result, "not_recycled", ()))
+            recycled = [path for path in result.succeeded if path not in permanently_deleted]
+            freed = _format_size(sum(result.bytes_by_path.get(path, 0) for path in recycled)
+                                 if permanently_deleted else result.total_bytes_freed)
+            n = len(recycled)
             # The same sentence the cleanup dialog reports, and the locale
             # already carried it — this copy was an f-string, so the one
             # place a user reads the outcome after the dialog closes stayed
             # English in every language.
-            self._show_toast(tr(
-                "✓  {count} item(s) · {freed} moved to the Recycle Bin",
-                count=n, freed=freed))
+            if permanently_deleted:
+                self._show_toast(tr(
+                    "{recycled} recycled · {deleted} permanently deleted",
+                    recycled=n, deleted=len(permanently_deleted)))
+            else:
+                self._show_toast(tr(
+                    "✓  {count} item(s) · {freed} moved to the Recycle Bin",
+                    count=n, freed=freed))
             return True
         return False
 
@@ -6009,6 +6102,14 @@ class CategoryDetailView(QFrame):
         """
         root = group.get("root") or {}
         members = ([root] if root else []) + list(group.get("members") or [])
+        owner = group.get("owner", "")
+        representative = next((e for e in members
+                               if _path_key(e.get("path", "")) == _path_key(owner)), {})
+        for row in self._model.rows_for_path(owner):
+            candidate = self._model.get_entity(row)
+            if not representative or candidate.get("entity_type") == representative.get("entity_type"):
+                representative = candidate
+                break
         return {
             "name": group_label(group),
             "path": group.get("owner", ""),
@@ -6026,7 +6127,8 @@ class CategoryDetailView(QFrame):
             "entity_type_label": tr("{n} items in this app", n=total),
             "group_locations": group_locations(group),
             "is_group": True,
-            "ai_status": "none",
+            **{key: representative.get(key, "none" if key == "ai_status" else "")
+               for key in ("ai_status", "ai_explanation", "ai_error", "ai_language", "ai_model")},
         }
 
     # Every row is a real widget in one QVBoxLayout, and each one's
@@ -6075,6 +6177,7 @@ class CategoryDetailView(QFrame):
             self._selected_thing_key = ""
             self._selected_path = ""
             self._rebuild_parts()
+            self._refresh_select_all_label()
             self._update_footer()
             return
 
@@ -6239,12 +6342,14 @@ class CategoryDetailView(QFrame):
             return
         if is_kept(path):
             root = kept_root_for(path)
-            unkeep_path(root or path)
-        elif not keep_path(path):
-            self._show_toast(tr(
-                "{name} is too broad to keep — pick the folder you actually "
-                "want to protect.", name=os.path.basename(path.rstrip("/\\"))
-                or path))
+            saved = unkeep_path(root or path)
+        elif not can_keep(path):
+            self._show_toast(tr("This path is too broad to keep."))
+            return
+        else:
+            saved = keep_path(path)
+        if not saved:
+            self._show_toast(tr("Could not save Keep preferences. Nothing changed. Check disk space and permissions."))
             return
         # A Keep mark can un-arm something that was already ticked.
         for row in range(self._model.rowCount()):
@@ -6277,6 +6382,8 @@ class CategoryDetailView(QFrame):
 
     def update_entity(self, entity: dict):
         """Update a single entity in-place without resetting filters/checks."""
+        if self._session_context is not None:
+            entity = dict(entity, _session_context=self._session_context)
         row_idx = self._model.update_entity_by_path(entity)
         if row_idx < 0:
             return
@@ -6286,8 +6393,11 @@ class CategoryDetailView(QFrame):
             checked = self._model.is_checked(row_idx)
             row.bind(row_idx, entity, checked)
             row.set_selected(path == self._selected_path and bool(self._selected_path))
-        if path and path == self._inspected_path:
-            self._show_detail_sidebar(entity, keep_trail=True)
+        if path and _path_key(path) == _path_key(self._inspected_path):
+            if self._detail_widget._current_entity.get("is_group"):
+                self._inspect_parent()
+            else:
+                self._show_detail_sidebar(entity, keep_trail=True)
 
     def _part_trail(self) -> list:
         """The crumb over a selected part: the thing it belongs to.
@@ -6346,6 +6456,7 @@ class EmptyStateWidget(QFrame):
 
         # Title
         title = QLabel(tr("ANALYSIS NOT STARTED"))
+        self._title_lbl = title
         title.setStyleSheet(
             f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 14px; letter-spacing: 4px; "
             f"color: {p.get('text_dim', '#8a9b8f')};"
@@ -6364,6 +6475,7 @@ class EmptyStateWidget(QFrame):
         desc.setAlignment(Qt.AlignCenter)
         desc.setWordWrap(True)
         layout.addWidget(desc)
+        self._desc_lbl = desc
 
         layout.addSpacing(20)
 
@@ -6377,6 +6489,24 @@ class EmptyStateWidget(QFrame):
             layout.addWidget(start_btn, alignment=Qt.AlignCenter)
 
         layout.addStretch()
+
+
+    def set_saved_results(self, saved: bool):
+        """Say whether an analysis exists that simply is not open here.
+
+        Home shows the last saved analysis; this view only knows what is
+        loaded. "Analysis not started" beside Home's completed results read
+        as a contradiction.
+        """
+        if saved:
+            self._title_lbl.setText(tr("NO RESULTS OPEN"))
+            self._desc_lbl.setText(tr("Your last analysis is saved. Open it from Home or "
+                                      "History, or run a new analysis."))
+        else:
+            self._title_lbl.setText(tr("ANALYSIS NOT STARTED"))
+            self._desc_lbl.setText(
+                tr("Run an analysis to see a visual breakdown of your storage.\n"
+                   "Podbye will categorize files into meaningful groups."))
 
 
 class LoadingStateWidget(QFrame):
@@ -6841,6 +6971,23 @@ class FindingsDashboard(QWidget):
         self._partial_notice.setVisible(False)
         self._main_layout.addWidget(self._partial_notice)
 
+        # Results an older classifier made, which could not be migrated, can
+        # be browsed but not cleaned from. Said here, before a cleanup is
+        # attempted, rather than only when the gate refuses one.
+        self._outdated_notice = QFrame()
+        self._outdated_notice.setObjectName("PanelAlt")
+        _on_row = QHBoxLayout(self._outdated_notice)
+        _on_row.setContentsMargins(22, 7, 22, 7)
+        _on_row.setSpacing(10)
+        _on_row.addWidget(Badge(tr("SCAN AGAIN"), "partial_halted"),
+                          alignment=Qt.AlignVCenter)
+        self._outdated_text = QLabel("")
+        self._outdated_text.setObjectName("Dim")
+        self._outdated_text.setWordWrap(True)
+        _on_row.addWidget(self._outdated_text, stretch=1, alignment=Qt.AlignVCenter)
+        self._outdated_notice.setVisible(False)
+        self._main_layout.addWidget(self._outdated_notice)
+
         # Stacked widget for view switching
         self._stack = QStackedWidget()
 
@@ -6908,6 +7055,7 @@ class FindingsDashboard(QWidget):
         ss.scan_started.connect(self._on_scan_started)
         ss.scan_finished.connect(self._on_scan_finished)
         ss.entities_ready.connect(self._on_entities_ready)
+        ss.session_restored.connect(self._on_session_restored)
         ss.skipped_entries_updated.connect(self._on_skipped_updated)
         ss.ui_refresh.connect(self._on_ui_refresh)
         ss.ai_finding_updated.connect(self._on_ai_finding_updated)
@@ -6959,6 +7107,12 @@ class FindingsDashboard(QWidget):
             self._show_empty()
 
     def _show_empty(self):
+        try:
+            from app.state.session_store import load_session_summary
+            saved = bool(load_session_summary())
+        except Exception:
+            saved = False
+        self._empty_view.set_saved_results(saved)
         self._stack.setCurrentWidget(self._empty_view)
         self._current_view = "empty"
         self._sync_partial_notice()
@@ -7018,6 +7172,16 @@ class FindingsDashboard(QWidget):
         if show:
             notice.set_counts(self._partial_count(), self._partial_size_str())
         notice.setVisible(show)
+        outdated = getattr(self, "_outdated_notice", None)
+        if outdated is not None:
+            from app.state.result_freshness import outdated_results_message
+            is_current = getattr(self._scan_state, "classifier_is_current", None)
+            stale_rules = bool(showing_results and callable(is_current)
+                               and not self._scan_state.is_running
+                               and not is_current())
+            if stale_rules:
+                self._outdated_text.setText(outdated_results_message())
+            outdated.setVisible(stale_rules)
 
     def _on_view_partial_results(self):
         """Open the ordinary Findings views over what the stopped run found."""
@@ -7035,8 +7199,8 @@ class FindingsDashboard(QWidget):
         still better than a button that does nothing.
         """
         try:
-            from app.state.session_store import load_session_summary
-            data = load_session_summary()
+            from app.state.session_store import load_session
+            data = load_session()
         except Exception:
             data = None
         if data and data.get("status") in ("stopped", "running"):
@@ -7060,6 +7224,9 @@ class FindingsDashboard(QWidget):
 
     def _on_phase_changed(self, phase: str, message: str):
         """Handle scan phase change."""
+        if phase in ("complete", "stopped") and self._current_view == "loading":
+            self._update_for_current_state()
+            return
         if self._current_view == "loading":
             self._loading_view.set_phase(phase, message)
 
@@ -7151,6 +7318,12 @@ class FindingsDashboard(QWidget):
         cap_notice = f"Showing {cap:,} of {total:,} — use Analyze for the full list." if total > cap else ""
         self._category_view.set_category(category, entities, cap_notice=cap_notice)
         self._stack.setCurrentWidget(self._category_view)
+        # This view is reused across categories. Reset only on navigation;
+        # background refreshes of the current category keep normal scrolling.
+        self._category_view._list_scroll.verticalScrollBar().setValue(0)
+        inspector_scroll = self._category_view._right_sidebar._scroll
+        if inspector_scroll is not None:
+            inspector_scroll.verticalScrollBar().setValue(0)
         self._current_view = "category"
         self._current_category = category
         self._viewed_categories.add(category)
@@ -7190,10 +7363,28 @@ class FindingsDashboard(QWidget):
         self._category_view.clear_selection()
         self._show_dashboard()
 
+    def _reset_session_views(self):
+        self._current_category = None
+        self._viewing_partial = False
+        self._viewed_categories.clear()
+        self._last_category_data = None
+        self._pending_refresh = False
+        if self._refresh_timer:
+            self._refresh_timer.stop()
+        self._category_view.set_category("", [])
+        self._category_view._search.clear()
+        self._tree_view.set_entities([])
+
+    def _on_session_restored(self):
+        self._reset_session_views()
+        self._update_for_current_state()
+
     def _on_scan_started(self, target: str):
         """Scan started - show loading state (entities not ready yet)."""
         # A new or resumed run makes the previous partial view irrelevant: it
         # either completes, or stops again and gets asked for afresh.
+        if self._category_view._session_context != self._scan_state.session_context:
+            self._reset_session_views()
         self._viewing_partial = False
         self._show_loading("filesystem")
 
@@ -7201,7 +7392,9 @@ class FindingsDashboard(QWidget):
         """Scan finished - show loading state for entity detection."""
         # Don't show dashboard yet - entity detection is still running
         # The entities_ready signal will trigger _on_entities_ready to show dashboard
-        if self._current_view not in ("category", "dashboard"):
+        if self._scan_state and self._scan_state.scan_mode == "all":
+            self._update_for_current_state()
+        elif self._current_view not in ("category", "dashboard"):
             self._show_loading("entity_detection")
 
     def _on_ui_refresh(self):
@@ -7306,7 +7499,7 @@ class FindingsDashboard(QWidget):
             ai_status = item.get("ai_status", "none")
             if ai_status in ("ready", "done"):
                 categories[cat]["ai_analyzed"] += 1
-            elif ai_status in ("pending", "analyzing"):
+            elif ai_status in ("pending", "analyzing", "stopping"):
                 categories[cat]["ai_pending"] += 1
             elif ai_status in ("failed", "error"):
                 categories[cat]["ai_failed"] += 1

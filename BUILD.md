@@ -1,7 +1,7 @@
 # Building Podbye
 
 ```
-.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
+.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller==6.21.0
 .venv\Scripts\python.exe -m PyInstaller --noconfirm podbye.spec
 ```
 
@@ -23,12 +23,17 @@ or checksum the Qt DLLs in a way that stops them being replaced.
 
 - `LICENSE`, `THIRD-PARTY-NOTICES.md` and `licenses\*.txt` must be present in
   `dist\Podbye\_internal\`. The spec bundles them; verify after any spec edit.
-- Run the tests the way CI does, as two processes:
-  `.venv\Scripts\python.exe -m pytest -q -m qt` and
-  `.venv\Scripts\python.exe -m pytest -q -m "not qt"`. Do not rely on a
+- `DEPENDENCY-SOURCES.md` and `README.md` must also ship. The Release workflow
+  downloads the matching Qt/PySide source archives and distributes them next
+  to the binary assets. A locally distributed build needs those archives too.
+- Run the tests the way CI does:
+  `.venv\Scripts\python.exe tools/run_tests.py --selection qt` and
+  `.venv\Scripts\python.exe tools/run_tests.py --selection "not qt"`. The Qt
+  selection runs in bounded batches to avoid native-resource exhaustion. Do not rely on a
   historical test count; the expected suite changes as the product evolves.
-- pywin32 is optional. Without it, .lnk targets are resolved by parsing
-  MS-SHLLINK directly instead of via win32com; both paths are exercised.
+- pywin32 is required for Windows' recycle-on-delete API. No legacy deletion
+  fallback is used when COM is unavailable. The startup detector retains its
+  MS-SHLLINK parsing fallback; both shortcut-reading paths are exercised.
 
 ## Beta distribution
 

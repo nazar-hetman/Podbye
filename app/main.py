@@ -36,12 +36,14 @@ from app.widgets.tray import PodbyeTray
 from app.widgets.close_dialog import (
     CloseRunningDialog, OUTCOME_QUIT, OUTCOME_BACKGROUND,
 )
-from app.themes.theme_manager import build_qss, get_palette
+from app.themes.theme_manager import build_qss
 
 from app.screens.home import HomeScreen
 from app.screens.quick_cleanup import QuickCleanupScreen
 from app.screens.analyze import AnalyzeScreen
-from app.screens.findings_dashboard import FindingsDashboard
+from app.screens.findings_dashboard import (
+    FindingsDashboard, begin_contents_shutdown, drain_contents_walks,
+)
 from app.screens.startups import StartupsScreen
 from app.screens.history import HistoryScreen
 from app.screens.settings import SettingsScreen
@@ -49,6 +51,7 @@ from app.state.scan_state import ScanState
 from app.config.settings_store import SettingsStore
 from app.services import keep_list
 from app.services.ai_explainer import AIExplainer
+from app.services.model_download import ModelDownload
 from app.i18n import init_language, tr
 
 
@@ -58,10 +61,23 @@ def _screen_subtitles() -> dict:
         "Quick Cleanup": tr("Fast confidence-based safe cleanup"),
         "Analyze":       tr("Folder / drive / custom path analysis"),
         "Findings":      tr("Review findings and decide actions"),
-        "Startups":      tr("Recommendation-only startup analysis"),
+        "Startups":      tr("Review and control user startup entries"),
         "History":       tr("Analysis session history"),
         "Settings":      tr("Configuration"),
     }
+
+
+def _duplicate_activity_of(analyze) -> str:
+    """The Analyze screen's duplicate-comparison status, or ""."""
+    if analyze is None:
+        return ""
+    activity = getattr(analyze, "duplicate_activity", None)
+    if callable(activity):
+        return activity()
+    busy = getattr(analyze, "busy_reason", None)
+    if callable(busy) and busy() == tr("duplicates are being compared"):
+        return tr("Duplicate comparison")
+    return ""
 
 
 class PodbyeWindow(QMainWindow):
@@ -76,6 +92,7 @@ class PodbyeWindow(QMainWindow):
         # Background / tray state.
         self._tray: PodbyeTray | None = None
         self._force_quit = False        # set by the tray "Quit" action
+        self._shutting_down = False
         self._in_background = False     # window hidden, work continuing in tray
         self._tray_intro_shown = False  # one-time "still running" balloon
         self._bg_done_notified = False  # completion notice fired for this stint
@@ -89,6 +106,9 @@ class PodbyeWindow(QMainWindow):
         self._scan_state = ScanState(self)
         self._scan_state.set_settings_store(self._settings_store)
         self._ai_explainer = AIExplainer(self._settings_store, parent=self)
+        self._model_download = ModelDownload(self)
+        self._model_download.changed.connect(self._refresh_shell_chrome)
+        self._model_download.changed.connect(self._maybe_apply_pending_language)
         self._scan_state.set_ai_explainer(self._ai_explainer)
         self._connect_shell_status_signals()
         self._build_ui()
@@ -190,8 +210,26 @@ class PodbyeWindow(QMainWindow):
 
     def _build_ui(self):
         """Build (or rebuild) the entire UI. Safe to call again for language changes."""
+        if getattr(self, "_shutting_down", False):
+            return
         old_central = self.centralWidget()
+        old_screens = list(getattr(self, "_screens", {}).values())
         carried = self._carried_state()
+        if old_central:
+            from app.services.workers import _ORPHANED, _is_running
+            from PySide6.QtCore import QThread
+            if (self._scan_state.is_analysis_active or self._ai_explainer.is_running
+                    or any(_is_running(t) for t in self.findChildren(QThread) + list(_ORPHANED))):
+                return
+            # Stop old screen-owned readers before replacing their tree. The
+            # download is window-owned and is adopted by the new Settings.
+            for screen in self._screens.values():
+                if isinstance(screen, SettingsScreen):
+                    screen._flush_pending_sliders()
+                else:
+                    stop = getattr(screen, "stop_background_work", None)
+                    if callable(stop) and not stop(3000):
+                        return
 
         central = QWidget()
         root = QHBoxLayout(central)
@@ -231,6 +269,8 @@ class PodbyeWindow(QMainWindow):
 
         startups = StartupsScreen()
         startups.set_settings_store(self._settings_store)
+        startups.background_work_changed.connect(self._refresh_shell_chrome)
+        startups.background_work_changed.connect(self._maybe_apply_pending_language)
         self._add_screen("Startups", startups)
 
         history = HistoryScreen()
@@ -243,6 +283,7 @@ class PodbyeWindow(QMainWindow):
             # must wait for every screen-owned worker too, including a Startup
             # AI explanation or cleanup dialog, not only the shared pipeline.
             is_busy_callback=lambda: bool(self._busy_reason()),
+            download=self._model_download,
         )
         self._add_screen("Settings", settings)
 
@@ -264,6 +305,8 @@ class PodbyeWindow(QMainWindow):
         findings.ai_settings_requested.connect(self._navigate_to_ai_settings)
 
         analyze_screen = self._screens["Analyze"]
+        analyze_screen.duplicate_activity_changed.connect(self._refresh_shell_chrome)
+        analyze_screen.duplicate_activity_changed.connect(self._maybe_apply_pending_language)
         analyze_screen.category_clicked.connect(
             lambda cat: self._navigate_to_findings_category(cat)
         )
@@ -281,12 +324,14 @@ class PodbyeWindow(QMainWindow):
         # unparenting would make the whole outgoing UI a top-level window.
         self.setCentralWidget(central)
         if old_central:
+            for screen in old_screens:
+                if isinstance(screen, SettingsScreen):
+                    screen.detach_download_view()
             # Safety net, not the primary guard. Deleting this tree destroys
             # every QThread parented to a screen inside it, and destroying a
             # RUNNING QThread aborts the process (0xC0000409) with no
             # traceback. Callers are expected to have stopped work first; this
             # makes it impossible to crash even when one forgets.
-            self._stop_all_background_work()
             old_central.hide()
             old_central.deleteLater()
             # Deferred on purpose, and it must stay that way. _build_ui() is
@@ -317,6 +362,15 @@ class PodbyeWindow(QMainWindow):
         reason = bin_emptier.busy_reason()
         if reason:
             return reason
+        ai = getattr(self, "_ai_explainer", None)
+        if ai and ai.is_running:
+            return tr("AI analysis")
+        download = getattr(self, "_model_download", None)
+        if download and download.is_running:
+            return tr("Downloading model…")
+        state = getattr(self, "_scan_state", None)
+        if state and state.is_analysis_active:
+            return tr("an analysis is running")
         for screen in self._screens.values():
             reason = getattr(screen, "busy_reason", None)
             if callable(reason):
@@ -326,6 +380,9 @@ class PodbyeWindow(QMainWindow):
                     continue
                 if text:
                     return text
+        from app.services.workers import _ORPHANED, _is_running
+        if any(_is_running(t) for t in _ORPHANED):
+            return tr("A task is still running.")
         return ""
 
     def _stop_all_background_work(self, timeout_ms: int = 3000) -> bool:
@@ -337,6 +394,10 @@ class PodbyeWindow(QMainWindow):
         bin_emptier.wait()
 
         stopped = True
+        ai = getattr(self, "_ai_explainer", None)
+        if ai:
+            ai.stop()
+            stopped = ai.wait(timeout_ms)
         for screen in list(self._screens.values()):
             stop = getattr(screen, "stop_background_work", None)
             if callable(stop):
@@ -386,8 +447,7 @@ class PodbyeWindow(QMainWindow):
         # the new shell is already wearing it.
         if app.styleSheet() != qss:
             app.setStyleSheet(qss)
-        # Recolour the window / taskbar icon to match the theme accent.
-        icon = logo_icon(get_palette(theme_key)["accent"])
+        icon = logo_icon()
         self.setWindowIcon(icon)
         QApplication.instance().setWindowIcon(icon)
         if self._tray is not None:
@@ -396,6 +456,8 @@ class PodbyeWindow(QMainWindow):
 
     def _on_settings_saved(self):
         """Handle settings save: refresh sidebar and apply language change live."""
+        if getattr(self, "_shutting_down", False):
+            return
         self._refresh_shell_chrome()
         from app.i18n import get_language
         stored_lang = self._settings_store.get("ui_language", "English")
@@ -416,6 +478,13 @@ class PodbyeWindow(QMainWindow):
 
     def _apply_language_change(self, lang: str):
         """Activate *lang* and rebuild the shell so every screen re-translates."""
+        if getattr(self, "_shutting_down", False):
+            return
+        # A queued idle callback can run after another operation has started.
+        if self._scan_state.is_analysis_active or self._busy_reason():
+            self._pending_lang = lang
+            self._start_pending_language_poll()
+            return
         from app.i18n import set_language
         self._pending_lang = None
         set_language(lang)
@@ -445,6 +514,8 @@ class PodbyeWindow(QMainWindow):
         defers the rebuild to the next event-loop tick to avoid tearing down
         screens from inside the signal that is still being dispatched.
         """
+        if getattr(self, "_shutting_down", False):
+            return
         from app.i18n import get_language
         if not self._pending_lang or self._pending_lang == get_language():
             self._pending_lang = None
@@ -493,15 +564,26 @@ class PodbyeWindow(QMainWindow):
         self._scan_state.scan_halted.connect(self._maybe_apply_pending_language)
         self._ai_explainer.queue_finished.connect(self._maybe_apply_pending_language)
         self._ai_explainer.queue_progress.connect(lambda *_: self._refresh_shell_chrome())
+        self._ai_explainer.activity_changed.connect(self._refresh_shell_chrome)
+        self._ai_explainer.activity_changed.connect(self._maybe_apply_pending_language)
 
     def _shell_status_text(self) -> str:
         """Return the calm, user-facing footer status."""
+        analyze = getattr(self, "_screens", {}).get("Analyze")
+        duplicate_status = _duplicate_activity_of(analyze)
+        if duplicate_status:
+            return duplicate_status
         if self._ai_explainer and self._ai_explainer.is_running:
             return tr("AI active")
-        if self._scan_state.is_analysis_active or self._scan_state.current_phase in ("filesystem", "entity_detection"):
-            return tr("Scanning")
-        if self._scan_state.current_phase == "ai_classification":
+        startups = getattr(self, "_screens", {}).get("Startups")
+        if startups and startups.busy_reason():
             return tr("AI active")
+        download = getattr(self, "_model_download", None)
+        if download and download.is_running:
+            return tr("Downloading model…")
+        if (self._scan_state.is_analysis_active or (analyze and analyze.busy_reason())
+                or self._scan_state.current_phase in ("filesystem", "entity_detection")):
+            return tr("Scanning")
         # This footer reports what the app is doing, and "Complete" is its
         # idle-with-data label — but idle and complete are not the same claim.
         # A run the user stopped left data behind and nothing running, so it
@@ -549,7 +631,13 @@ class PodbyeWindow(QMainWindow):
         self._navigate("Analyze")
         analyze = self._screens.get("Analyze")
         if analyze and hasattr(analyze, "prepare_new_scan"):
-            QTimer.singleShot(0, analyze, analyze.prepare_new_scan)
+            context = self._scan_state.session_context
+
+            def prepare():
+                if self._scan_state.session_context == context:
+                    analyze.prepare_new_scan()
+
+            QTimer.singleShot(0, analyze, prepare)
 
     def _on_stop_from_home(self):
         """Stop active scan from the Home screen."""
@@ -570,7 +658,19 @@ class PodbyeWindow(QMainWindow):
         Returns True when the caller may proceed; the running work has been
         stopped by then, so it is not still writing underneath.
         """
-        if not self._is_busy():
+        from app.services.cleanup_engine import CleanupWorker
+        from app.services.scanner import ScanWorker
+        from app.services.workers import _ORPHANED, _is_running
+        from PySide6.QtCore import QThread
+        if any(isinstance(t, CleanupWorker) and t.isRunning() for t in self.findChildren(QThread)):
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(self, tr("Cleanup is still running"), tr("Wait for cleanup to finish before opening another scan."))
+            return False
+        def scanner_running():
+            return any(isinstance(t, ScanWorker) and _is_running(t)
+                       for t in self.findChildren(QThread) + list(_ORPHANED))
+
+        if not self._is_busy() and not scanner_running():
             return True
         from PySide6.QtWidgets import QMessageBox
         answer = QMessageBox.question(
@@ -586,13 +686,33 @@ class PodbyeWindow(QMainWindow):
             return False
         # Stop before displacing anything, so no worker is still writing into
         # the state that is about to be replaced.
+        stopped = True
+        try:
+            self._scan_state.stop_all()
+        except Exception:
+            logging.exception("Could not cancel the active scan before opening History")
+            stopped = False
         for screen in self._screens.values():
             stop = getattr(screen, "stop_background_work", None)
             if callable(stop):
                 try:
-                    stop(3000)
+                    stopped = bool(stop(3000)) and stopped
                 except Exception:
-                    pass
+                    logging.exception("Could not stop background work before opening History")
+                    stopped = False
+        ai = getattr(self, "_ai_explainer", None)
+        if ai:
+            stopped = ai.wait(3000) and stopped
+        if not stopped or scanner_running():
+            QMessageBox.information(
+                self, tr("Something is still running"),
+                tr("{activity} is still running.", activity=self._activity_label()))
+            return False
+        # QThread.wait() joins the producer, but its batches, frontier and
+        # finished signal can still be queued on the UI thread. Deliver those
+        # against the stopped session before clear()/restore replaces it.
+        # MetaCall-only delivery avoids processing another user action here.
+        QCoreApplication.sendPostedEvents(None, QEvent.MetaCall)
         return True
 
     def _on_rerun_from_history(self, target: str):
@@ -608,10 +728,18 @@ class PodbyeWindow(QMainWindow):
         """Open Findings with restored session data — no re-analysis."""
         if not self._confirm_interrupting_running_work():
             return
+        if session_data.get("findings_omitted") and not session_data.get("entities"):
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(self, tr("Rescan required"), tr(
+                "This large scan saved totals only. Individual files cannot be reviewed or cleaned from this snapshot. Start a new scan in Analyze."))
+            self._navigate("Analyze")
+            analyze = self._screens.get("Analyze")
+            if analyze:
+                analyze.set_target(session_data.get("target", ""),
+                                   roots=session_data.get("scan_roots", []), start=False)
+            return
         if self._scan_state:
-            # Set restore mode so AI cache shows appropriate messages
-            self._scan_state._run_mode = "restore"
-            self._scan_state.restore_from_session(session_data)
+            self._scan_state.restore_saved_results(session_data)
 
         # Navigate to Findings
         self._navigate("Findings")
@@ -650,16 +778,38 @@ class PodbyeWindow(QMainWindow):
         bin. Closing still waits for it, in _stop_all_background_work, and a
         shell rebuild is still blocked by _busy_reason.
         """
-        if self._scan_state.is_running:
+        from app.services.cleanup_engine import CleanupWorker
+        from PySide6.QtCore import QThread
+        if any(isinstance(t, CleanupWorker) and t.isRunning()
+                                           for t in self.findChildren(QThread)):
             return True
-        return bool(self._ai_explainer and self._ai_explainer.is_running)
+        if self._scan_state.is_analysis_active:
+            return True
+        if self._ai_explainer and self._ai_explainer.is_running:
+            return True
+        download = getattr(self, "_model_download", None)
+        if download and download.is_running:
+            return True
+        from app.services.workers import _ORPHANED, _is_running
+        return any(_is_running(t) for t in self.findChildren(QThread) + list(_ORPHANED))
 
     def _activity_label(self) -> str:
         """Noun phrase describing the running work, for the close dialog."""
+        from app.services.cleanup_engine import CleanupWorker
+        from app.services.duplicate_detector import DuplicateDetector
+        from app.services.scanner import ScanWorker
+        from app.services.workers import _ORPHANED, _is_running
+        from PySide6.QtCore import QThread
+        active = [t for t in self.findChildren(QThread) + list(_ORPHANED) if _is_running(t)]
+        if any(isinstance(t, CleanupWorker) for t in active):
+            return tr("A cleanup (the current file operation must finish before quitting)")
         if self._ai_explainer and self._ai_explainer.is_running:
             return tr("AI analysis")
-        if self._scan_state.is_running:
+        if self._scan_state.is_analysis_active or any(isinstance(t, ScanWorker) for t in active):
             return tr("A scan")
+        if (any(isinstance(t, DuplicateDetector) for t in active)
+                or _duplicate_activity_of(getattr(self, "_screens", {}).get("Analyze"))):
+            return tr("Duplicate comparison")
         return tr("A task")
 
     def _ensure_tray(self) -> "PodbyeTray | None":
@@ -668,7 +818,7 @@ class PodbyeWindow(QMainWindow):
             return self._tray
         if not PodbyeTray.is_available():
             return None
-        icon = logo_icon(get_palette(self._current_theme)["accent"])
+        icon = logo_icon()
         self._tray = PodbyeTray(icon, parent=self)
         self._tray.show_requested.connect(self._restore_from_tray)
         self._tray.quit_requested.connect(self._quit_from_tray)
@@ -714,9 +864,14 @@ class PodbyeWindow(QMainWindow):
 
         Qt will warn ("QThread: Destroyed while thread is still running") and
         can crash on Windows if a parented QThread is alive when its parent
-        widget is destroyed. We cancel/halt every running worker and give it
-        a short window to exit cleanly.
+        widget is destroyed. Cancel cooperatively and retain every worker
+        until its in-flight operation exits.
         """
+        if getattr(self, "_shutting_down", False):
+            return
+        self._shutting_down = True
+        self._stop_pending_language_poll()
+        begin_contents_shutdown(self)
         if self._scan_state.is_running:
             self._scan_state.save_session_final("running")
 
@@ -725,14 +880,64 @@ class PodbyeWindow(QMainWindow):
             self._scan_state.stop_all()
         except Exception:
             pass
+        self._model_download.cancel()
 
         # Hide immediately so the close feels instant while workers wind down
         # in the background, rather than looking frozen.
         if self.isVisible():
             self.hide()
             QApplication.processEvents()
+        drain_contents_walks()
 
         from PySide6.QtCore import QThread
+        from app.services import bin_emptier
+        from app.services.cleanup_engine import CleanupWorker
+        from app.services.duplicate_detector import DuplicateDetector
+        from app.services.workers import _ORPHANED, _is_running, _request_stop
+        from app.screens.startups import StartupAIWorker
+
+        # Request cancellation together: a slow HTTP return must not leave
+        # the scanner, duplicate hasher or cleanup queue doing new work.
+        threads = self.findChildren(QThread) + list(_ORPHANED)
+        duplicate_threads = [thread for thread in threads if isinstance(thread, DuplicateDetector)]
+        for thread in threads:
+            if _is_running(thread):
+                _request_stop(thread)
+
+        # AI and downloads cannot be force-terminated: cancellation stops new
+        # work, but the in-flight HTTP call retains ownership until it returns.
+        startup_threads = [t for t in self.findChildren(QThread) + list(_ORPHANED)
+                           if isinstance(t, StartupAIWorker) and _is_running(t)]
+        for thread in startup_threads:
+            thread.cancel()
+        while True:
+            ai_done = self._ai_explainer.wait(50)
+            download_done = self._model_download.wait(50)
+            grouping_done = self._scan_state.wait_for_analysis(50)
+            QApplication.processEvents()
+            if ai_done and download_done and grouping_done:
+                break
+        for thread in startup_threads:
+            while _is_running(thread):
+                thread.wait(50)
+                QApplication.processEvents()
+        QApplication.processEvents()
+
+        # A shell delete cannot be interrupted safely. Wait for an in-flight
+        # call, then let cancellation stop the remaining items. Keep completion
+        # signals alive so cleanup history records what actually happened.
+        cleanup_threads = [t for t in self.findChildren(QThread) + list(_ORPHANED)
+                           if isinstance(t, CleanupWorker) and _is_running(t)]
+        for thread in cleanup_threads:
+            thread.cancel()
+        while bin_emptier.is_emptying():
+            bin_emptier.wait(50)
+            QApplication.processEvents()
+        for thread in cleanup_threads:
+            while _is_running(thread):
+                thread.wait(50)
+                QApplication.processEvents()
+        QApplication.processEvents()
 
         # Phase 1 — ask every worker to stop and mute its late signals.
         # Workers (ScanWorker, DuplicateDetector, StartupAIWorker,
@@ -743,39 +948,28 @@ class PodbyeWindow(QMainWindow):
         # which are parented to the dialog and so never appeared in a
         # screen-only sweep.
         running = []
-        for thread in self.findChildren(QThread):
-            if not thread.isRunning():
+        for thread in self.findChildren(QThread) + list(_ORPHANED):
+            if thread in running or not _is_running(thread):
                 continue
             # Block signals first so no callback fires into a screen that
             # is about to be torn down.
             thread.blockSignals(True)
-            for method_name in ("cancel", "halt", "stop"):
-                if hasattr(thread, method_name):
-                    try:
-                        getattr(thread, method_name)()
-                    except Exception:
-                        pass
-                    break
+            _request_stop(thread)
             running.append(thread)
 
-        # Phase 2 — wait for a graceful exit, pumping the event loop so the UI
-        # stays responsive and queued work can drain. Bounded total budget.
-        deadline = time.monotonic() + 3.0
+        # Keep ownership until cooperative cancellation finishes. A deadline
+        # cannot make a blocked scan/hash/native call safe to destroy.
         for thread in running:
-            while thread.isRunning() and time.monotonic() < deadline:
+            while _is_running(thread):
                 thread.wait(50)
                 QApplication.processEvents()
-
-        # Phase 3 — force-stop any straggler. A QThread that is still running
-        # when its parent is destroyed aborts the process on Windows, so this
-        # last resort is what actually prevents the close-while-busy crash.
-        for thread in running:
-            if thread.isRunning():
-                try:
-                    thread.terminate()
-                    thread.wait(1000)
-                except Exception:
-                    pass
+        for thread in duplicate_threads:
+            try:
+                while not thread.wait(50):
+                    QApplication.processEvents()
+            except RuntimeError:
+                # Analyze may already have joined and deleted this wrapper.
+                pass
 
         # Session saves run on daemon threads, which the interpreter kills at
         # exit — without this join, the session the user just stopped can be
@@ -795,6 +989,9 @@ class PodbyeWindow(QMainWindow):
         exit. Otherwise honour `close_behavior`: prompt, always background, or
         always quit.
         """
+        if getattr(self, "_shutting_down", False):
+            event.ignore()
+            return
         if self._force_quit or not self._is_busy():
             self._shutdown()
             event.accept()
@@ -816,16 +1013,32 @@ class PodbyeWindow(QMainWindow):
 
         # "ask" — prompt the user.
         dlg = CloseRunningDialog(activity_label=self._activity_label(), parent=self)
+        work_finished = False
+
+        def refresh_prompt():
+            nonlocal work_finished
+            if self._is_busy():
+                dlg.set_activity_label(self._activity_label())
+            else:
+                work_finished = True
+                dlg.accept()
+
+        poll = QTimer(dlg)
+        poll.timeout.connect(refresh_prompt)
+        poll.start(100)
         dlg.exec()
-        remembered = dlg.persisted_setting()
+        poll.stop()
+        outcome = dlg.outcome
+        remembered = None if work_finished else dlg.persisted_setting()
+        dlg.deleteLater()
         if remembered:
             self._settings_store.set_and_save("close_behavior", remembered)
 
-        if dlg.outcome == OUTCOME_QUIT:
+        if work_finished or outcome == OUTCOME_QUIT:
             self._shutdown()
             event.accept()
             QApplication.instance().quit()
-        elif dlg.outcome == OUTCOME_BACKGROUND:
+        elif outcome == OUTCOME_BACKGROUND:
             self._enter_background()
             event.ignore()
         else:  # OUTCOME_CANCEL — stay open and visible
@@ -856,6 +1069,10 @@ def main():
     # The window can hide to the system tray while background work continues,
     # so closing the last window must not auto-quit the app.
     app.setQuitOnLastWindowClosed(False)
+
+    # Yes/No/Cancel on message boxes follow the chosen language.
+    from app.i18n import install_qt_button_translator
+    install_qt_button_translator(app)
 
     # Load bundled fonts
     load_fonts()

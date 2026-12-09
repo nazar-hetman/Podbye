@@ -61,6 +61,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
 OutputDir=Output
 OutputBaseFilename=PodbyeSetup-{#AppVersion}
+SetupIconFile=..\app\assets\podbye.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -70,6 +71,8 @@ LicenseFile=..\LICENSE
 InfoBeforeFile=Readme-before-install.txt
 UninstallDisplayIcon={app}\{#AppExeName}
 ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed=x64compatible
+MinVersion=10.0.17763
 
 [Languages]
 ; One entry per language the application itself ships (app/locales/, and

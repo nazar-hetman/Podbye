@@ -58,6 +58,129 @@ def _restore_reason(ed: dict):
     return ed.get("risk_reason", "")
 
 
+def _finding_from_dict(fd: dict) -> Finding:
+    """A saved finding, as a restored session holds it."""
+    return Finding(
+        path=fd["path"],
+        name=fd["name"],
+        is_dir=fd.get("is_dir", False),
+        size_bytes=fd.get("size_bytes", 0),
+        extension=fd.get("name", "").rsplit(".", 1)[-1] if "." in fd.get("name", "") else "",
+        # Carry the real mtime across a resume. Hardcoding 0.0 here
+        # made every restored finding look ~55 years old and broke
+        # age-based sorting for the whole restored session.
+        modified=fd.get("modified", 0.0) or 0.0,
+        accessed=fd.get("accessed", 0.0) or 0.0,
+        parent=fd.get("path", "").rsplit("/", 1)[0].rsplit("\\", 1)[0],
+        category=fd.get("category", ""),
+        risk=fd.get("risk", ""),
+        source_rule=fd.get("source_rule", ""),
+        risk_reason=fd.get("risk_reason", ""),
+        # Sub-type label; the "What it is:" half of `why` reads it,
+        # so dropping it made every restored finding fall back to
+        # its coarse category.
+        semantic_label=fd.get("semantic_label", ""),
+        owner_confidence=fd.get("owner_confidence", "none"),
+        size=fd.get("size", ""),
+        age=fd.get("age", ""),
+        ai_status=fd.get("ai_status", "none"),
+        ai_explanation=fd.get("ai_explanation", ""),
+        ai_error=fd.get("ai_error", ""),
+        ai_model=fd.get("ai_model", ""),
+        ai_language=fd.get("ai_language", ""),
+        cloud_only=fd.get("cloud_only", False),
+    )
+
+
+def _entity_from_dict(ed: dict) -> SmartEntity:
+    """A saved entity, as a restored session holds it."""
+    return SmartEntity(
+        path=ed["path"],
+        name=ed.get("name", ed["path"]),
+        entity_type=ed.get("entity_type", "unknown_folder"),
+        size_bytes=ed.get("size_bytes", 0),
+        file_count=ed.get("file_count", 0),
+        folder_count=ed.get("folder_count", 0),
+        risk=ed.get("risk", ""),
+        # Rebuild the Reason so a reopened scan can still be
+        # re-rendered in the language the reader picks now,
+        # not the one that was active when it was saved.
+        risk_reason=_restore_reason(ed),
+        confidence=ed.get("confidence", "heuristic"),
+        confidence_score=ed.get("confidence_score", 0.0),
+        ai_status=ed.get("ai_status", "none"),
+        ai_explanation=ed.get("ai_explanation", ""),
+        ai_error=ed.get("ai_error", ""),
+        ai_model=ed.get("ai_model", ""),
+        ai_language=ed.get("ai_language", ""),
+        ai_updated_at=ed.get("ai_updated_at", 0.0),
+        summary=ed.get("summary", ""),
+        cloud_sync_provider=ed.get("cloud_sync_provider", ""),
+        modified=ed.get("modified", 0.0),
+        accessed=ed.get("accessed", 0.0),
+        age_boost=ed.get("age_boost", 0.0),
+        dup_reclaimable=ed.get("dup_reclaimable", 0),
+        children_sample=ed.get("children_sample", []),
+        duplicate_locations=ed.get("duplicate_locations", []),
+        removable_duplicate_paths=ed.get("removable_duplicate_paths", []),
+        # Everything below is persisted but used to be dropped on
+        # restore, so reopening a session from History silently
+        # weakened it: no uninstall command or publisher on app
+        # rows, Downloads/Desktop entities falling back to their
+        # type category, loose-file groups losing the files they
+        # actually stand for, and Podbye's own data losing the
+        # is_self flag that protects it from cleanup.
+        removable_file_paths=ed.get("removable_file_paths", []),
+        contained_bytes=int(ed.get("contained_bytes", 0) or 0),
+        contained_files=int(ed.get("contained_files", 0) or 0),
+        contained_paths=list(ed.get("contained_paths", []) or []),
+        install_date=ed.get("install_date", ""),
+        app_version=ed.get("app_version", ""),
+        app_publisher=ed.get("app_publisher", ""),
+        uninstall_string=ed.get("uninstall_string", ""),
+        is_self=ed.get("is_self", False),
+        origin=ed.get("origin", ""),
+    )
+
+
+def migrated_classification_totals(data: dict) -> dict | None:
+    """A migratable saved session's risk_totals and reclaimable bytes, re-judged.
+
+    The same rows restore_from_session rebuilds, re-judged by the same
+    migrate_saved_verdicts, and totalled the way a save totals them - so Home
+    and History show what Findings shows once the session is opened. None when
+    the session's classifier cannot be migrated, or when the rows the totals
+    come from were not saved. Nothing is written.
+    """
+    from app.models.risk import reclaimable_bytes
+    from app.services.entity_detector import migrate_saved_verdicts
+    version = int(data.get("classifier_version", 1) or 1)
+    entities, findings = [], []
+    for ed in data.get("entities", []) or []:
+        try:
+            entities.append(_entity_from_dict(ed))
+        except (KeyError, TypeError):
+            continue
+    for fd in data.get("findings", []) or []:
+        try:
+            findings.append(_finding_from_dict(fd))
+        except (KeyError, TypeError):
+            continue
+    if migrate_saved_verdicts(version, entities, findings) is None:
+        return None
+    if entities:
+        rows = [(e.risk, e.to_dict()["reclaimable_bytes"]) for e in entities]
+    elif findings:
+        rows = [(f.risk, reclaimable_bytes(f.risk, f.size_bytes)) for f in findings]
+    else:
+        return None
+    risk_totals: dict[str, int] = {}
+    for risk, _ in rows:
+        risk_totals[risk] = risk_totals.get(risk, 0) + 1
+    return {"risk_totals": risk_totals,
+            "total_reclaimable_bytes": sum(int(b or 0) for _, b in rows)}
+
+
 def _measure_paths(paths: list, limit: int = 5000) -> int | None:
     """Total bytes of *paths*, or None when it would cost too many stats.
 
@@ -81,6 +204,8 @@ class ScanState(QObject):
 
     # Throttled signal — UI should connect to this, not findings_changed
     ui_refresh = Signal()
+    analysis_failed = Signal(str)
+    _entity_failed_internal = Signal(int, str)
 
     # Emitted when scan starts (target path)
     scan_started = Signal(str)
@@ -102,6 +227,7 @@ class ScanState(QObject):
 
     # Emitted after entity detection completes in smart mode
     entities_ready = Signal()
+    session_restored = Signal()
     
     # Emitted when scan phase changes: (phase_name, message)
     # phases: "filesystem", "entity_detection", "ai_classification", "complete"
@@ -113,13 +239,16 @@ class ScanState(QObject):
     
     # Internal signal for thread-safe entity results delivery from worker to main thread
     # Carries the entity list directly — emitted by worker, received on main thread
-    _entity_results_internal = Signal(list, list)  # (entities, discovered_entities)
+    _entity_results_internal = Signal(int, list, list)  # (generation, entities, discovered_entities)
 
     # Emitted when new skipped/protected entries arrive from ScanWorker
     skipped_entries_updated = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._scan_error = ""
+        self._analysis_generation = 0
+        self._entity_failed_internal.connect(self._on_entity_failure, Qt.QueuedConnection)
         self._findings: list[Finding] = []
         self._dict_cache: list[dict] = []
         self._dict_cache_dirty: bool = True
@@ -134,6 +263,7 @@ class ScanState(QObject):
         # Session tracking
         self._session_id: str = ""
         self._start_time: float = 0.0
+        self._omitted_finding_count = 0
         # The classifier version behind the results held here. A live scan's
         # is always current; a restored session's is whatever it was saved
         # with (1 when it predates the field).
@@ -152,6 +282,9 @@ class ScanState(QObject):
         self._current_phase: str = "idle"  # idle, filesystem, entity_detection, ai_classification, complete
         self._entity_detection_running: bool = False
         self._entity_detection_cancelled: bool = False
+        self._entity_threads: set[threading.Thread] = set()
+        self._bulk_ai_run = None
+        self._pending_bulk_ai = None
         
         # AI run mode tracking (new, resume, restore)
         self._run_mode: str = "new"
@@ -188,6 +321,11 @@ class ScanState(QObject):
         # save that was already started actually lands on disk.
         self._save_lock = threading.Lock()
         self._save_threads: set = set()
+        # Reserve a place on the caller's thread, before dispatching work.
+        # Each save releases its successor only after the whole write/history
+        # operation, including failure handling, has finished.
+        self._save_tail = threading.Event()
+        self._save_tail.set()
 
         # Throttle timer
         self._throttle = QTimer(self)
@@ -226,7 +364,17 @@ class ScanState(QObject):
     @property
     def is_analysis_active(self) -> bool:
         """True if any analysis phase is running (scan, entity detection, or AI)."""
-        return self._is_running or self._entity_detection_running
+        self._entity_threads = {t for t in self._entity_threads if t.is_alive()}
+        return self._is_running or self._entity_detection_running or bool(self._entity_threads)
+
+    def wait_for_analysis(self, timeout_ms: int = 3000) -> bool:
+        """Join cancelled grouping work before its QObject owner is destroyed."""
+        deadline = time.monotonic() + timeout_ms / 1000
+        pending = list(self._entity_threads)
+        for thread in pending:
+            thread.join(max(0, deadline - time.monotonic()))
+        self._entity_threads.difference_update(t for t in pending if not t.is_alive())
+        return not self._entity_threads
     
     @property
     def current_phase(self) -> str:
@@ -241,6 +389,11 @@ class ScanState(QObject):
     @property
     def total_count(self) -> int:
         return len(self._findings)
+
+    @property
+    def scanned_count(self) -> int:
+        """Display count, including saved summaries that omit raw rows."""
+        return self._omitted_finding_count or self.total_count
 
     @property
     def total_size(self) -> int:
@@ -261,6 +414,11 @@ class ScanState(QObject):
     @property
     def session_id(self) -> str:
         return self._session_id
+
+    @property
+    def session_context(self) -> tuple[str, int]:
+        """Identify this live load, including a later reload of the same saved ID."""
+        return self._session_id, self._analysis_generation
 
     @property
     def start_time(self) -> float:
@@ -300,7 +458,7 @@ class ScanState(QObject):
         self._invalidate_path_index()
         self.ui_refresh.emit()
 
-    def remove_entities_by_path(self, paths: set) -> int:
+    def remove_entities_by_path(self, paths: set, bytes_by_path: dict | None = None) -> int:
         """Remove (or shrink) entities whose files were cleaned.
 
         Called after a successful Recycle Bin operation. An entity is dropped
@@ -310,7 +468,8 @@ class ScanState(QObject):
         while files remain. Emits ui_refresh so connected screens update.
         """
         norm = {p.replace("\\", "/").lower().rstrip("/") for p in paths}
-        norm_full = {p.replace("\\", "/").lower() for p in paths}
+        if not norm:
+            return 0
         # Folders are recycled whole, so everything under a cleaned folder is
         # gone too. Only the entity's *own* path was being checked, which left
         # every nested row pointing at a path that no longer exists: recycling
@@ -320,6 +479,21 @@ class ScanState(QObject):
         #
         # Prefixes only — a plain set membership test cannot express "inside".
         removed_roots = tuple(r + "/" for r in norm if r)
+        def normalized(path):
+            return path.replace("\\", "/").lower().rstrip("/")
+
+        def cleaned(path):
+            path = normalized(path)
+            return path in norm or path.startswith(removed_roots)
+
+        moved_bytes = {normalized(p): size for p, size in (bytes_by_path or {}).items()}
+        had_findings = bool(self._findings)
+        removed_findings = [f for f in self._findings if cleaned(f.path)]
+        needed = {normalized(p) for e in self._entities
+                  if any(cleaned(p) for p in e.removable_file_paths)
+                  for p in e.removable_file_paths if not cleaned(p)}
+        findings_by_path = ({normalized(f.path): f for f in self._findings
+                             if normalized(f.path) in needed} if needed else {})
         before = len(self._entities)
         kept: list = []
         for e in self._entities:
@@ -329,10 +503,36 @@ class ScanState(QObject):
             if removed_roots and ep.startswith(removed_roots):
                 continue  # it lived inside a folder that was recycled
             rfp = [p for p in getattr(e, "removable_file_paths", []) if p]
-            if rfp:
+            changed = False
+            if e.entity_type == "duplicate_group" and e.removable_duplicate_paths:
+                remaining = [p for p in e.removable_duplicate_paths if not cleaned(p)]
+                if not remaining:
+                    continue
+                if len(remaining) != len(e.removable_duplicate_paths):
+                    removed_copies = len(e.removable_duplicate_paths) - len(remaining)
+                    removed_copy_paths = {normalized(p) for p in e.removable_duplicate_paths
+                                          if cleaned(p)}
+                    locations = [row for row in e.duplicate_locations if not cleaned(row["path"])]
+                    e.removable_duplicate_paths = remaining
+                    e.duplicate_locations = locations
+                    e.file_count = max(1, e.file_count - removed_copies)
+                    if locations:
+                        e.size_bytes = sum(row.get("size_bytes", 0) for row in locations)
+                        e.dup_reclaimable = sum(row.get("size_bytes", 0) for row in locations
+                                                if row["path"] in remaining)
+                    else:
+                        removed_bytes = sum(f.size_bytes for f in removed_findings
+                                            if normalized(f.path) in removed_copy_paths)
+                        e.size_bytes = max(0, e.size_bytes - removed_bytes)
+                        e.dup_reclaimable = max(0, e.dup_reclaimable - removed_bytes)
+                    base, separator, suffix = e.name.rpartition(" · ")
+                    if separator and suffix.endswith(" copies"):
+                        e.name = f"{base} · {e.file_count} copies"
+                    changed = True
+            elif rfp:
                 remaining = [
                     p for p in rfp
-                    if p.replace("\\", "/").lower() not in norm_full
+                    if not cleaned(p)
                 ]
                 if not remaining:
                     continue  # every file this entity represented is gone
@@ -340,27 +540,78 @@ class ScanState(QObject):
                     # Partial cleanup: keep the entity but drop cleaned files.
                     e.removable_file_paths = remaining
                     e.file_count = len(remaining)
+                    changed = True
                     # ...and re-weigh it. The count was updated here but the
                     # size was not, so a bucket half of which had just been
                     # recycled still reported all of its original bytes — in
                     # its own row, in its category total and in the donut —
                     # until the next scan. Measured rather than scaled: the
                     # files that went are not necessarily the average ones.
-                    measured = _measure_paths(remaining)
+                    if all(normalized(p) in findings_by_path for p in remaining):
+                        measured = sum(findings_by_path[normalized(p)].size_bytes for p in remaining)
+                    else:
+                        measured = _measure_paths(remaining)
+                    removed_members = [normalized(p) for p in rfp if cleaned(p)]
+                    if measured is None and all(p in moved_bytes for p in removed_members):
+                        measured = max(0, e.size_bytes - sum(moved_bytes[p] for p in removed_members))
                     if measured is not None:
                         e.size_bytes = measured
                         if hasattr(e, "reclaimable_bytes"):
                             e.reclaimable_bytes = min(
                                 getattr(e, "reclaimable_bytes", measured), measured)
+            else:
+                # Folder-backed entities own their raw files except subtrees
+                # already charged to separate nested entities.
+                contained = tuple(normalized(p) + "/" for p in e.contained_paths)
+                own_removed = [f for f in removed_findings
+                               if normalized(f.path).startswith(ep + "/")
+                               and not any(normalized(f.path) == p[:-1]
+                                           or normalized(f.path).startswith(p)
+                                           for p in contained)]
+                if own_removed:
+                    e.size_bytes = max(0, e.size_bytes - sum(f.size_bytes for f in own_removed))
+                    e.file_count = max(0, e.file_count - sum(not f.is_dir for f in own_removed))
+                    e.folder_count = max(0, e.folder_count - sum(f.is_dir for f in own_removed))
+                    changed = True
+                nested_removed = [f for f in removed_findings
+                                  if any(normalized(f.path) == p[:-1]
+                                         or normalized(f.path).startswith(p) for p in contained)]
+                if nested_removed:
+                    e.contained_bytes = max(0, e.contained_bytes - sum(f.size_bytes for f in nested_removed))
+                    e.contained_files = max(0, e.contained_files - sum(not f.is_dir for f in nested_removed))
+                e.contained_paths = [p for p in e.contained_paths if not cleaned(p)]
+            if changed:
+                e.children_sample = [p for p in e.children_sample if not cleaned(p)]
+                e.refresh_metrics()
             kept.append(e)
         self._entities = kept
         removed = before - len(self._entities)
         # Always purge matching raw findings so counts/caches stay consistent.
         self._findings = [
             f for f in self._findings
-            if f.path.replace("\\", "/").lower() not in norm_full
+            if not cleaned(f.path)
         ]
-        if removed or norm_full:
+        for f in removed_findings:
+            self._known_paths.discard(f.path.replace("\\", "/").lower())
+            self._total_size = max(0, self._total_size - f.size_bytes)
+            for counts, key, amount in ((self._cat_counts, f.category, 1),
+                                        (self._cat_sizes, f.category, f.size_bytes),
+                                        (self._risk_counts, f.risk, 1)):
+                counts[key] = max(0, counts.get(key, 0) - amount)
+                if not counts[key]:
+                    counts.pop(key, None)
+        if not had_findings and moved_bytes:
+            # Large restored Adaptive snapshots retain entity aggregates, not
+            # raw rows. Use confirmed moved bytes without inventing raw files.
+            self._total_size = max(0, self._total_size - sum(
+                size for path, size in moved_bytes.items() if path in norm))
+            self._cat_counts, self._cat_sizes, self._risk_counts = {}, {}, {}
+            for entity in kept:
+                cat = entity.category
+                self._cat_counts[cat] = self._cat_counts.get(cat, 0) + 1
+                self._cat_sizes[cat] = self._cat_sizes.get(cat, 0) + entity.size_bytes
+                self._risk_counts[entity.risk] = self._risk_counts.get(entity.risk, 0) + 1
+        if removed or norm:
             self._entity_dict_dirty = True
             self._dict_cache_dirty = True
             self._invalidate_path_index()
@@ -381,6 +632,53 @@ class ScanState(QObject):
         self._ai_explainer = explainer
         explainer.finding_updated.connect(self._on_ai_finding_updated)
         explainer.log_line.connect(self.log_line.emit)
+        if hasattr(explainer, "run_finished"):
+            explainer.run_finished.connect(self._on_bulk_ai_finished)
+            explainer.run_started.connect(self._on_bulk_ai_started)
+
+    def _start_bulk_ai_run(self, run_mode):
+        ai = self._ai_explainer
+        self._bulk_ai_run = None
+        self._pending_bulk_ai = (self._analysis_generation, self._session_id)
+        ai._session_id = self._session_id
+        ai.start(run_mode=run_mode)
+        run = getattr(ai, "_run", None)
+        if run is not None and ai.is_running:
+            self._on_bulk_ai_started(run)
+        if self._bulk_ai_run is None and not ai.is_running:
+            self._pending_bulk_ai = None
+        if (self._bulk_ai_run is None and self._current_phase == "ai_classification"
+                and not ai.is_running):
+            self._set_phase("complete", "storage analysis complete · AI not started")
+
+    def _on_bulk_ai_started(self, run):
+        context = (self._analysis_generation, self._session_id)
+        if (self._pending_bulk_ai != context or self._current_phase != "ai_classification"
+                or run is not self._ai_explainer._run or run.session_id != self._session_id
+                or run.cancel.is_set()):
+            return
+        self._bulk_ai_run = (run, *context)
+        self._pending_bulk_ai = None
+
+    def _on_bulk_ai_finished(self, run):
+        tracked = self._bulk_ai_run
+        if (not tracked or tracked[0] is not run
+                or tracked[1:] != (self._analysis_generation, self._session_id)
+                or run.session_id != self._session_id):
+            return
+        self._bulk_ai_run = None
+        if (self._current_phase != "ai_classification" or self._is_running
+                or self._entity_detection_running):
+            return
+        if run.cancel.is_set():
+            message = "storage analysis complete · AI cancelled"
+        elif not run.completed:
+            message = "storage analysis complete · AI queue did not complete"
+        elif run.failed:
+            message = f"storage analysis complete · AI finished with {run.failed} failed requests"
+        else:
+            message = "storage analysis complete · AI complete"
+        self._set_phase("complete", message)
 
     def _on_ai_finding_updated(self, finding):
         """Forward AIExplainer updates to the UI signal.
@@ -419,12 +717,16 @@ class ScanState(QObject):
             count = len(self._findings)
             self.log_line.emit(f"[ai] enqueuing {count} findings for explanation")
             self._ai_explainer.enqueue(list(self._findings))
-        self._ai_explainer.start(run_mode=run_mode)
+        self._start_bulk_ai_run(run_mode)
 
     def stop_ai_queue(self):
         """Cancel AI explanation queue."""
         if self._ai_explainer:
             self._ai_explainer.stop()
+        if self._pending_bulk_ai == (self._analysis_generation, self._session_id):
+            self._pending_bulk_ai = None
+            if self._current_phase == "ai_classification":
+                self._set_phase("complete", "storage analysis complete · AI cancelled before starting")
 
     # ── Lifecycle ────────────────────────────────────────────
 
@@ -448,7 +750,10 @@ class ScanState(QObject):
 
     def clear(self):
         """Clear all findings and caches."""
+        self._analysis_generation += 1
+        self._bulk_ai_run = self._pending_bulk_ai = None
         self.stop_ai_queue()
+        self._scan_error = ""
         self._findings.clear()
         self._dict_cache.clear()
         self._dict_cache_dirty = True
@@ -460,6 +765,7 @@ class ScanState(QObject):
         self._cat_sizes.clear()
         self._risk_counts.clear()
         self._total_size = 0
+        self._omitted_finding_count = 0
         self._scan_frontier = []
         self._resume_frontier = []
         self._scan_roots = []
@@ -532,6 +838,17 @@ class ScanState(QObject):
     def halt(self):
         """Mark scan as halted — partial results preserved."""
         self._halted = True
+
+    def fail_analysis(self, message: str):
+        """Failure is incomplete work, never a successful empty result."""
+        self._scan_error = message
+        self.stop_all()
+        self._entity_detection_running = False
+        self._throttle.stop()
+        self._autosave.stop()
+        self._set_phase("stopped", f"Scan failed: {message} · partial results only")
+        self.analysis_failed.emit(message)
+        self.save_session_final("stopped", background_large=True)
 
     def stop_all(self):
         """Full stop: cancel scan worker, entity detection, AI queue, mark stopped."""
@@ -792,12 +1109,21 @@ class ScanState(QObject):
         self._set_phase("entity_detection", "grouping storage into semantic entities…")
         self.log_line.emit("[smart] starting entity detection in background…")
         
-        t = threading.Thread(target=self._entity_detection_worker, daemon=True)
-        t.start()
+        t = threading.Thread(target=self._entity_detection_worker,
+                             args=(self._analysis_generation,), daemon=True)
+        self._entity_threads.add(t)
+        try:
+            t.start()
+        except Exception:
+            self._entity_threads.discard(t)
+            self._entity_detection_running = False
+            raise
 
-    def _entity_detection_worker(self):
+    def _entity_detection_worker(self, generation: int | None = None):
         """Background worker for entity detection — runs off UI thread."""
         from app.services.entity_detector import detect_entities
+        if generation is None:
+            generation = self._analysis_generation
 
         def progress_fn(phase: str, grouped_files: int, ungrouped_files: int, entities_created: int, coverage_pct: int = 0):
             """Emit progress updates via signal for UI consumption."""
@@ -863,22 +1189,32 @@ class ScanState(QObject):
             # CRITICAL: Deliver results to main thread via signal (NOT QTimer from worker!)
             # QueuedConnection ensures _on_entity_results_delivered runs on main thread
             _log.debug(f"[thread] entity worker finished · emitting results signal · {len(entities)} entities")
-            self._entity_results_internal.emit(entities, discovered_entities)
+            self._entity_results_internal.emit(generation, entities, discovered_entities)
             
         except Exception as e:
             self.log_line.emit(f"[smart] entity detection error: {e}")
             import traceback
             self.log_line.emit(f"[smart] traceback: {traceback.format_exc()}")
             # Emit error state to main thread
-            self._entity_results_internal.emit([], [])
+            self._entity_failed_internal.emit(generation, str(e))
 
-    def _on_entity_results_delivered(self, entities: list, discovered_entities: list):
+    def _on_entity_failure(self, generation: int, message: str):
+        if generation == self._analysis_generation:
+            self.fail_analysis(message)
+
+    def _on_entity_results_delivered(self, generation: int, entities: list,
+                                     discovered_entities: list):
         """Slot for _entity_results_internal signal — runs on main thread.
         
         This receives entity results from the worker thread via queued signal,
         then stores them and applies to ScanState on the main thread.
         """
         import threading
+        # A stopped detector can finish after History has replaced its state,
+        # or after a new scan has reset the shared cancellation flag. Only the
+        # generation that launched it may commit results or report a failure.
+        if generation != self._analysis_generation:
+            return
         current_thread = threading.current_thread().name
         _log.debug(f"[thread] _on_entity_results_delivered on: {current_thread}")
         
@@ -1023,7 +1359,7 @@ class ScanState(QObject):
                 self._set_phase("ai_classification", f"{n_entities} entities · AI starting...")
                 # Enqueue entities and start AI queue with run_mode
                 self._ai_explainer.enqueue_entities(explainable)
-                self._ai_explainer.start(run_mode=self._run_mode)
+                self._start_bulk_ai_run(self._run_mode)
                 _log.debug("[ai] [LIFECYCLE] Step 6b: AI queue started successfully")
             else:
                 _log.debug(f"[ai] [LIFECYCLE] Step 6a: AI skipped · {skip_reason}")
@@ -1139,7 +1475,7 @@ class ScanState(QObject):
             risk_totals = aggregates["risk_counts"]
             cat_totals = aggregates["cat_totals"]
 
-        return build_snapshot(
+        snapshot = build_snapshot(
             session_id=self._session_id,
             target=self._target,
             scan_mode=self._scan_mode,
@@ -1154,10 +1490,22 @@ class ScanState(QObject):
             scan_frontier=frontier,
             findings_omitted=findings_omitted,
             classifier_version=self._classifier_version or None,
+            scan_roots=list(self._scan_roots),
         )
+        snapshot["scan_error"] = self._scan_error
+        return snapshot
+
+    def _reserve_save(self) -> tuple[threading.Event, threading.Event]:
+        with self._save_lock:
+            previous = self._save_tail
+            done = threading.Event()
+            self._save_tail = done
+        return previous, done
 
     def _save_session(self, status: str):
         from app.state.session_store import save_session, append_to_history
+        previous, done = self._reserve_save()
+        previous.wait()
         try:
             data = self._build_snapshot(status)
             save_session(data)
@@ -1165,6 +1513,8 @@ class ScanState(QObject):
                 append_to_history(data)
         except Exception:
             pass  # best-effort
+        finally:
+            done.set()
 
     def _autosave_session(self):
         """Periodic auto-save during active scan — always off the UI thread.
@@ -1175,12 +1525,9 @@ class ScanState(QObject):
         starves the UI thread through the GIL even when done in a worker, causing
         a multi-second freeze every couple of minutes.
 
-        Full findings for a large scan are written at the moments that matter —
-        on Stop, on app close, and on completion (see set_running / _shutdown /
-        save_session_final) — where a brief pause is expected. A hard crash
-        mid-scan loses the in-progress findings, but the filesystem walk is fast
-        (scandir) so re-running is cheap; the frontier still lets an intentional
-        Stop/close resume without re-walking.
+        Large snapshots omit raw findings even on Stop/close/completion; their
+        resume action explicitly rescans the roots. Completed Adaptive scans
+        retain grouped entities. Small snapshots retain findings and frontier.
         """
         if not self._is_running:
             return
@@ -1193,13 +1540,22 @@ class ScanState(QObject):
         Snapshots the findings/entities list references on the *caller's* thread
         (a GIL-atomic ``list()`` copy) so the worker serializes a stable view
         and never races with the scanner appending findings on the main thread.
+        Saves commit in request order, including their history updates. A slow
+        autosave therefore cannot finish after a newer final snapshot.
         """
         findings_snap = list(self._findings)
         entities_snap = list(self._entities)
         frontier_snap = list(self._scan_frontier)
         aggregates_snap = self._aggregates_snapshot()
+        metadata_snap = dict(session_id=self._session_id, target=self._target,
+                             scan_mode=self._scan_mode, start_time=self._start_time,
+                             scan_roots=list(self._scan_roots),
+                             classifier_version=self._classifier_version or None,
+                             scan_error=self._scan_error)
+        previous, done = self._reserve_save()
 
         def _bg_save():
+            previous.wait()
             try:
                 from app.state.session_store import save_session, append_to_history
                 data = self._build_snapshot(status, lightweight=lightweight,
@@ -1207,19 +1563,31 @@ class ScanState(QObject):
                                             entities=entities_snap,
                                             frontier=frontier_snap,
                                             aggregates=aggregates_snap)
+                data.update(metadata_snap)
                 save_session(data)
                 if append_history and status in ("completed", "stopped"):
                     append_to_history(data)
             except Exception:
                 _log.exception("[session] background save failed")
             finally:
+                done.set()
                 with self._save_lock:
                     self._save_threads.discard(threading.current_thread())
 
-        t = threading.Thread(target=_bg_save, daemon=True)
-        with self._save_lock:
-            self._save_threads.add(t)
-        t.start()
+        t = None
+        try:
+            t = threading.Thread(target=_bg_save, daemon=True)
+            with self._save_lock:
+                self._save_threads.add(t)
+            t.start()
+        except Exception:
+            # Keep the chain ordered even if the thread could not be started.
+            # Otherwise a later save could overtake its still-writing predecessor.
+            previous.wait()
+            done.set()
+            with self._save_lock:
+                self._save_threads.discard(t)
+            raise
 
     def wait_for_saves(self, timeout: float = 5.0) -> bool:
         """Block until in-flight background saves finish. Returns True if all did.
@@ -1252,6 +1620,17 @@ class ScanState(QObject):
         else:
             self._save_session(status)
 
+    def restore_saved_results(self, data: dict):
+        """Replace the displayed results after the caller has stopped the outgoing run."""
+        phase = "complete" if data.get("status", "completed") == "completed" else "stopped"
+        if data.get("session_id") == self.session_id and self.current_phase == phase:
+            return
+        self._run_mode = "restore"
+        self.clear()
+        self.restore_from_session(data)
+        self._set_phase(phase)
+        self.session_restored.emit()
+
     def restore_from_session(self, data: dict):
         """Restore findings/entities from a saved session snapshot.
 
@@ -1259,48 +1638,24 @@ class ScanState(QObject):
         entities from the saved dicts.  After calling this, the UI can
         show restored findings immediately.
         """
+        self._analysis_generation += 1
+        self._bulk_ai_run = self._pending_bulk_ai = None
         self._session_id = data.get("session_id", str(uuid.uuid4())[:8])
         self._target = data.get("target", "")
         self._scan_mode = data.get("scan_mode", "smart")
         self._start_time = data.get("start_time", time.time())
         self._classifier_version = int(data.get("classifier_version", 1) or 1)
+        self._scan_error = data.get("scan_error", "") or ""
         # Directories the interrupted scan never reached — handed to the next
         # ScanWorker so it continues from here instead of re-walking everything.
-        self._resume_frontier = list(data.get("scan_frontier", []) or [])
+        self._scan_roots = list(data.get("scan_roots", []) or [])
+        self._resume_frontier = ([] if data.get("findings_omitted")
+                                 else list(data.get("scan_frontier", []) or []))
 
         # Restore findings
         for fd in data.get("findings", []):
             try:
-                f = Finding(
-                    path=fd["path"],
-                    name=fd["name"],
-                    is_dir=fd.get("is_dir", False),
-                    size_bytes=fd.get("size_bytes", 0),
-                    extension=fd.get("name", "").rsplit(".", 1)[-1] if "." in fd.get("name", "") else "",
-                    # Carry the real mtime across a resume. Hardcoding 0.0 here
-                    # made every restored finding look ~55 years old and broke
-                    # age-based sorting for the whole restored session.
-                    modified=fd.get("modified", 0.0) or 0.0,
-                    accessed=fd.get("accessed", 0.0) or 0.0,
-                    parent=fd.get("path", "").rsplit("/", 1)[0].rsplit("\\", 1)[0],
-                    category=fd.get("category", ""),
-                    risk=fd.get("risk", ""),
-                    source_rule=fd.get("source_rule", ""),
-                    risk_reason=fd.get("risk_reason", ""),
-                    # Sub-type label; the "What it is:" half of `why` reads it,
-                    # so dropping it made every restored finding fall back to
-                    # its coarse category.
-                    semantic_label=fd.get("semantic_label", ""),
-                    owner_confidence=fd.get("owner_confidence", "none"),
-                    size=fd.get("size", ""),
-                    age=fd.get("age", ""),
-                    ai_status=fd.get("ai_status", "none"),
-                    ai_explanation=fd.get("ai_explanation", ""),
-                    ai_error=fd.get("ai_error", ""),
-                    ai_model=fd.get("ai_model", ""),
-                    ai_language=fd.get("ai_language", ""),
-                    cloud_only=fd.get("cloud_only", False),
-                )
+                f = _finding_from_dict(fd)
                 norm = f.path.replace("\\", "/").lower()
                 self._known_paths.add(norm)
                 self._findings.append(f)
@@ -1317,62 +1672,36 @@ class ScanState(QObject):
         # Restore entities (for smart mode)
         for ed in data.get("entities", []):
             try:
-                e = SmartEntity(
-                    path=ed["path"],
-                    name=ed.get("name", ed["path"]),
-                    entity_type=ed.get("entity_type", "unknown_folder"),
-                    size_bytes=ed.get("size_bytes", 0),
-                    file_count=ed.get("file_count", 0),
-                    folder_count=ed.get("folder_count", 0),
-                    risk=ed.get("risk", ""),
-                    # Rebuild the Reason so a reopened scan can still be
-                    # re-rendered in the language the reader picks now,
-                    # not the one that was active when it was saved.
-                    risk_reason=_restore_reason(ed),
-                    confidence=ed.get("confidence", "heuristic"),
-                    confidence_score=ed.get("confidence_score", 0.0),
-                    ai_status=ed.get("ai_status", "none"),
-                    ai_explanation=ed.get("ai_explanation", ""),
-                    ai_error=ed.get("ai_error", ""),
-                    ai_model=ed.get("ai_model", ""),
-                    ai_language=ed.get("ai_language", ""),
-                    ai_updated_at=ed.get("ai_updated_at", 0.0),
-                    summary=ed.get("summary", ""),
-                    cloud_sync_provider=ed.get("cloud_sync_provider", ""),
-                    modified=ed.get("modified", 0.0),
-                    accessed=ed.get("accessed", 0.0),
-                    age_boost=ed.get("age_boost", 0.0),
-                    dup_reclaimable=ed.get("dup_reclaimable", 0),
-                    children_sample=ed.get("children_sample", []),
-                    duplicate_locations=ed.get("duplicate_locations", []),
-                    removable_duplicate_paths=ed.get("removable_duplicate_paths", []),
-                    # Everything below is persisted but used to be dropped on
-                    # restore, so reopening a session from History silently
-                    # weakened it: no uninstall command or publisher on app
-                    # rows, Downloads/Desktop entities falling back to their
-                    # type category, loose-file groups losing the files they
-                    # actually stand for, and Podbye's own data losing the
-                    # is_self flag that protects it from cleanup.
-                    removable_file_paths=ed.get("removable_file_paths", []),
-                    contained_bytes=int(ed.get("contained_bytes", 0) or 0),
-                    contained_files=int(ed.get("contained_files", 0) or 0),
-                    contained_paths=list(ed.get("contained_paths", []) or []),
-                    install_date=ed.get("install_date", ""),
-                    app_version=ed.get("app_version", ""),
-                    app_publisher=ed.get("app_publisher", ""),
-                    uninstall_string=ed.get("uninstall_string", ""),
-                    is_self=ed.get("is_self", False),
-                    origin=ed.get("origin", ""),
-                )
+                e = _entity_from_dict(ed)
                 self._entities.append(e)
             except (KeyError, TypeError):
                 continue
+
+        # Results from a classifier whose later rules need only a row's path
+        # and saved verdict are re-judged here, so they can be cleaned up
+        # without a rescan. The session file is not rewritten; older results
+        # keep their version and the cleanup gate still refuses them.
+        from app.services.entity_detector import (
+            CLASSIFIER_VERSION, migrate_saved_verdicts)
+        if self._classifier_version != CLASSIFIER_VERSION:
+            changed = migrate_saved_verdicts(
+                self._classifier_version, self._entities, self._findings)
+            if changed is not None:
+                self.log_line.emit(
+                    f"[restore] results from classifier {self._classifier_version} "
+                    f"re-judged by classifier {CLASSIFIER_VERSION}: {changed} row(s) changed")
+                self._classifier_version = CLASSIFIER_VERSION
+                if changed:
+                    self._risk_counts = {}
+                    for f in self._findings:
+                        self._risk_counts[f.risk] = self._risk_counts.get(f.risk, 0) + 1
 
         # A large scan does not persist its raw findings (see _build_snapshot),
         # so the aggregates the loop above would have accumulated are empty.
         # Seed them from the snapshot's own totals instead — without this the
         # restored session reports "0 B" scanned and an empty category table.
         if not self._findings and data.get("scanned_count"):
+            self._omitted_finding_count = int(data["scanned_count"])
             self._total_size = int(data.get("total_size", 0) or 0)
             for cat, info in (data.get("category_totals") or {}).items():
                 if isinstance(info, dict):

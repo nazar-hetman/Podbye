@@ -74,6 +74,11 @@ class OperatorFeed(QFrame):
         self._buffer.extend(lines)
         self._flush()
 
+    def clear(self):
+        self._flush_timer.stop()
+        self._buffer.clear()
+        self._text.clear()
+
     def _flush(self):
         """Append buffered lines to the text widget in one shot."""
         if not self._buffer:

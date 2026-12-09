@@ -13,7 +13,7 @@ from app.services import startup_control as sc
 
 # ── a registry that lives in a dict ───────────────────────────────
 
-class FakeError(OSError):
+class FakeError(FileNotFoundError):
     pass
 
 
@@ -299,10 +299,10 @@ def test_a_missing_value_reads_as_enabled(reg):
     assert sc.read_state(_entry()) is True
 
 
-def test_an_empty_value_reads_as_enabled(reg):
+def test_an_empty_value_is_unknown(reg):
     reg.existing_keys.add(APPROVED_RUN)
     reg.values[APPROVED_RUN] = {"Grammarly": b""}
-    assert sc.read_state(_entry()) is True
+    assert sc.read_state(_entry()) is None
 
 
 def test_read_state_on_an_unsupported_source_is_unknown():
@@ -332,7 +332,7 @@ def test_a_write_that_changes_nothing_fails_closed(monkeypatch):
     monkeypatch.setattr(sc, "_winreg", lambda: fake)
     code, detail = sc.set_enabled(_entry(), False)
     assert code == sc.FAILED
-    assert "did not take effect" in detail
+    assert "could not be verified" in detail
 
 
 def test_a_failed_disable_leaves_the_state_alone(monkeypatch):

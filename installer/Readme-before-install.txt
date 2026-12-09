@@ -14,12 +14,16 @@ BEFORE YOU START
   Podbye is beta software that moves files. Cleanup uses the Windows Recycle
   Bin by default, so items can be restored. Emptying the Recycle Bin is an
   optional, separately confirmed permanent action and cannot be undone. If
-  Windows cannot accept a selected item in the Recycle Bin, it can remove that
-  item permanently; Podbye reports that outcome. Please make sure anything you
-  cannot lose is backed up, as you would with any tool that touches your files.
+  Windows' Recycle Bin policy is disabled, too small or cannot be verified,
+  Podbye skips the item. It requests recycling explicitly and refuses
+  permanent-delete callbacks. A separate confirmation may let you permanently
+  delete eligible items left on disk. That action cannot be undone. Back up
+  anything you cannot lose, as you would with any tool that touches your files.
 
 LICENSING
   Podbye itself is free for non-commercial use (PolyForm Noncommercial 1.0.0).
-  It includes Qt, psutil and three open fonts under their own licenses, which
+  It includes Python, Qt, pywin32, psutil and three open fonts under their own licenses, which
   grant you rights Podbye's license does not restrict. The full texts are
   installed alongside the program and linked in the Start Menu.
+  Matching Qt/PySide source archives accompany the release downloads; see
+  _internal/DEPENDENCY-SOURCES.md for source access and replacement instructions.

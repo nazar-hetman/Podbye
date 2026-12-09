@@ -1,9 +1,7 @@
-"""Podbye logo — renders the monochrome `currentColor` cube SVG in any colour.
+"""Podbye's transparent in-app Cycle mark and tiled Windows icon.
 
-Qt's QSvgRenderer does not resolve CSS `currentColor`, so we substitute it with
-a concrete hex colour before rendering. Per-path opacity is preserved, which is
-what gives the cube its shaded faces. Used for both the sidebar mark and the
-window / taskbar icon, recoloured to the active theme accent.
+The in-app mark is wider than it is tall, so it is drawn at its own aspect
+ratio. Sources and rationale: branding/cycle/generate.py.
 """
 from __future__ import annotations
 
@@ -16,6 +14,7 @@ from PySide6.QtSvg import QSvgRenderer
 _LOGO_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "logo.svg"
 )
+_ICON_PATH = os.path.join(os.path.dirname(_LOGO_PATH), "podbye.ico")
 
 _template: str | None = None
 
@@ -29,25 +28,27 @@ def _svg_template() -> str:
 
 
 def logo_pixmap(color: str, size: int, dpr: float = 1.0) -> QPixmap:
-    """Render the mark at `size` logical px in `color`, crisp for the given dpr."""
+    """Render the mark `size` logical px wide in `color`, crisp for the given dpr.
+
+    The height follows the SVG's own aspect ratio.
+    """
     svg = _svg_template().replace("currentColor", color)
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-    px = QPixmap(max(1, round(size * dpr)), max(1, round(size * dpr)))
+    vb = renderer.viewBoxF()
+    height = size * vb.height() / vb.width() if vb.width() > 0 else size
+    px = QPixmap(max(1, round(size * dpr)), max(1, round(height * dpr)))
     px.setDevicePixelRatio(dpr)
     px.fill(Qt.transparent)
     painter = QPainter(px)
     painter.setRenderHint(QPainter.Antialiasing, True)
-    renderer.render(painter, QRectF(0, 0, size, size))
+    renderer.render(painter, QRectF(0, 0, size, height))
     painter.end()
     return px
 
 
-def logo_icon(color: str, sizes=(16, 24, 32, 48, 64, 128, 256)) -> QIcon:
-    """Build a multi-resolution window / taskbar icon in `color`."""
-    icon = QIcon()
-    for s in sizes:
-        icon.addPixmap(logo_pixmap(color, s))
-    return icon
+def logo_icon() -> QIcon:
+    """Load the same multi-resolution icon used by the Windows executable."""
+    return QIcon(_ICON_PATH)
 
 
 # ── Small UI glyphs ───────────────────────────────────────────────

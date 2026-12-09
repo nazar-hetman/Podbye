@@ -31,6 +31,11 @@ than buying a commercial Qt license) means:
    next to the executable as ordinary replaceable files.
 4. **No anti-relinking measures.** Don't sign, encrypt or checksum the Qt
    binaries in a way that stops them being replaced.
+5. **Provide corresponding source.** `DEPENDENCY-SOURCES.md` contains exact
+   source links and replacement instructions; the release workflow provides
+   those same source archives next to the binary downloads. Qt's bundled
+   third-party notices are in `licenses/qtbase-third-party.txt` and
+   `licenses/qtsvg-third-party.txt`. PySide6 includes the LGPL Shiboken runtime.
 
 > Podbye's own noncommercial terms do **not** apply to Qt. Anyone who receives a
 > Podbye build receives the LGPL rights to the Qt parts, and nothing in Podbye's
@@ -76,6 +81,23 @@ them, including in a commercial product. Two conditions matter here:
 Not distributed in a build, listed for completeness: **pytest** (MIT),
 **PyInstaller** (GPL v2 with a linking exception that explicitly permits
 shipping proprietary or otherwise-licensed applications built with it).
+
+The PyInstaller bootloader does ship in the executable. Its GPL exception
+permits this distribution; `licenses/PyInstaller-COPYING.txt` retains its terms.
+
+## Python and native runtime dependencies
+
+Python 3.12 ships under the PSF license and historical terms in
+`licenses/Python-PSF.txt`; incorporated-library acknowledgments are retained in
+`licenses/Python-third-party.txt`. OpenSSL 3.x (Copyright The OpenSSL Project
+Authors) uses Apache 2.0 (`licenses/OpenSSL-Apache-2.0.txt`); Qt's optional ICU
+attribution uses the Unicode license (`licenses/ICU-Unicode.txt`); libffi uses MIT
+(`licenses/libffi-MIT.txt`). Windows and MSVC runtime DLLs are Microsoft's
+redistributable runtime components. They remain subject to Microsoft's terms;
+they are not covered by Podbye's license.
+
+pywin32 311 provides Windows COM bindings. Its upstream license and contributor
+notices are retained in `licenses/pywin32-LICENSE.txt`.
 
 ---
 

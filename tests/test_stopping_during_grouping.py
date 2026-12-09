@@ -297,7 +297,9 @@ def _analyze(dressed, scan_state):
     s = AnalyzeScreen()
     s.resize(1500, 900)
     s.set_scan_state(scan_state)
+    s._grouping_context = scan_state.session_context
     scan_state.entities_ready.connect(s._on_entities_ready)
+    scan_state.entity_progress.connect(s._on_entity_progress)
     s.show()
     for _ in range(6):
         dressed.processEvents()

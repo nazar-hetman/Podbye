@@ -42,16 +42,40 @@ def detect_cloud_roots() -> dict[str, str]:
     if sys.platform != "win32":
         return {}
 
+    roots: dict[str, str] = {}
+    for variable in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        location = os.environ.get(variable, "")
+        if location:
+            roots[_norm(location)] = "OneDrive"
+    # OneDrive account roots may be outside USERPROFILE and differ from the
+    # process environment after account setup/change.
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\OneDrive\Accounts") as accounts:
+            index = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(accounts, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with winreg.OpenKey(accounts, name) as account:
+                        location, _ = winreg.QueryValueEx(account, "UserFolder")
+                        if isinstance(location, str) and location:
+                            roots[_norm(location)] = "OneDrive"
+                except OSError:
+                    continue
+    except OSError:
+        pass
     user_profile = os.environ.get("USERPROFILE", "")
     if not user_profile:
-        return {}
+        return roots
 
     try:
         entries = os.listdir(user_profile)
     except OSError:
-        return {}
-
-    roots: dict[str, str] = {}
+        return roots
     for entry in entries:
         full = os.path.join(user_profile, entry)
         if not os.path.isdir(full):
@@ -66,12 +90,19 @@ def detect_cloud_roots() -> dict[str, str]:
 
 
 def is_cloud_path(path: str, cloud_roots: dict[str, str]) -> str | None:
-    """Return provider name if path is inside a cloud-sync root, else None."""
+    """Return a provider whose sync root overlaps the target in either direction.
+
+    Recycling a parent removes the sync root too, so it needs the same
+    acknowledgment as recycling the root itself or anything inside it.
+    """
     if not cloud_roots:
         return None
     n = _norm(path)
+    if not n:
+        return None
     for root, provider in cloud_roots.items():
-        if n == root or n.startswith(root + "/"):
+        if root and (n == root or n.startswith(root + "/")
+                     or root.startswith(n + "/")):
             return provider
     return None
 

@@ -39,7 +39,8 @@ class _RowHoverFilter(QObject):
         self._table = table
         self._color = color
         self._row = -1
-        table.viewport().installEventFilter(self)
+        self._viewport = table.viewport()
+        self._viewport.installEventFilter(self)
         self._delegate = RowHighlightDelegate(
             lambda row: self._color if row == self._row else None, table
         )
@@ -47,7 +48,10 @@ class _RowHoverFilter(QObject):
 
     def eventFilter(self, obj, event):
         try:
-            if obj is self._table.viewport():
+            # The viewport kept at installation, not fetched through the
+            # table: while the table is torn down it can return a pointer to
+            # a viewport already freed, and wrapping that is a native crash.
+            if obj is getattr(self, "_viewport", None):
                 et = event.type()
                 if et == QEvent.MouseMove:
                     try:
@@ -422,6 +426,19 @@ class _DistBar(QFrame):
             lay.addWidget(seg, stretch=max(int(pct), 1))
 
 
+def _cleanup_skipped_count(record: dict) -> int:
+    return sum(int(record.get(key, 0) or 0) for key in (
+        "skipped_protected_count", "skipped_kept_count", "skipped_cloud_count",
+        "skipped_not_recyclable_count"))
+
+
+def _verification_failures(record: dict) -> int:
+    """Failed paths a pre-removal check refused, where the record kept them."""
+    from app.services.cleanup_engine import count_verification_failures
+    failed = (record.get("outcomes") or {}).get("failed") or []
+    return count_verification_failures(failed, record.get("errors_by_path") or {})
+
+
 def _cleanup_status(record: dict) -> tuple[str, str]:
     """(label, palette key) for how a cleanup run turned out.
 
@@ -444,7 +461,7 @@ def _cleanup_status(record: dict) -> tuple[str, str]:
             succeeded_count=record.get("succeeded_count", 0),
             in_use_count=record.get("in_use_count", 0),
             failed_count=record.get("failed_count", 0),
-            skipped_count=record.get("skipped_protected_count", 0),
+            skipped_count=_cleanup_skipped_count(record),
             category_label="Cleanup run",
             retry_label="the cleanup",
         ).state
@@ -455,6 +472,7 @@ def _cleanup_status(record: dict) -> tuple[str, str]:
         STATE_PARTIAL:       (tr("Partial"),   "review"),
         STATE_FAILED:        (tr("Attention"), "risk"),
         STATE_SKIPPED:       (tr("Skipped"),   "text_dim"),
+        "cancelled":        (tr("Cleanup cancelled"), "text_dim"),
     }.get(state, (tr("Complete"), "safe"))
 
 
@@ -471,11 +489,17 @@ def _cleanup_assessment_for_history(record: dict):
         succeeded_count=record.get("succeeded_count", 0),
         in_use_count=record.get("in_use_count", 0),
         failed_count=record.get("failed_count", 0),
-        skipped_count=record.get("skipped_protected_count", 0),
+        skipped_count=_cleanup_skipped_count(record),
         category_label="Cleanup run",
         retry_label="the cleanup",
+        all_recoverable=record.get("mode") != "permanent",
+        verification_failed_count=_verification_failures(record),
     )
     stored = record.get("result_state")
+    if ("outcomes" in record and assessment.state == STATE_SKIPPED
+            and _cleanup_skipped_count(record) > record.get("skipped_protected_count", 0)):
+        assessment = replace(assessment, explanation_text=tr(
+            "Nothing was removed from {label}.", label=tr("Cleanup run")))
     if not stored or stored == assessment.state:
         return assessment
 
@@ -528,17 +552,21 @@ class CleanupRecordDetail(QFrame):
         layout.setSpacing(6)
 
         items = record.get("items", [])
+        if "outcomes" in record:
+            succeeded_paths = set(record["outcomes"].get("succeeded", []))
+            items = [item for item in items if item.get("path") in succeeded_paths]
         mode = record.get("mode", "recycle_bin")
         succeeded = record.get("succeeded_count", 0)
         in_use = record.get("in_use_count", 0)
         failed = record.get("failed_count", 0)
         skipped = record.get("skipped_protected_count", 0)
         freed = int(record.get("total_bytes_freed", 0) or 0)
-        # Protected items are not exceptions: refusing to touch them is Podbye
-        # working, and counting them here made a clean run report "ATTENTION 12"
-        # for twelve files it had correctly declined to delete. What is worth a
-        # second look is what was *meant* to go and did not.
+        # Preserve legacy display semantics; complete new records can account
+        # for every item left on disk, including safeguard refusals.
         total_exceptions = in_use + failed
+        if "outcomes" in record:
+            total_exceptions += _cleanup_skipped_count(record)
+            total_exceptions += len(record["outcomes"].get("unattempted", ()))
         assessment = _cleanup_assessment_for_history(record)
 
         # ── Outcome row ───────────────────────────────────────────
@@ -553,9 +581,9 @@ class CleanupRecordDetail(QFrame):
         # and the panel opens directly beneath the row it belongs to, so
         # repeating it here just spent the widest slot on a word the eye had
         # already read.
-        _bold_keys = (tr("CLEANED"),)
+        _bold_keys = (tr("PERMANENTLY DELETED"),)
         for lbl, val, col in [
-            (tr("CLEANED") if mode == "permanent" else tr("RECYCLED"),
+            (tr("PERMANENTLY DELETED") if mode == "permanent" else tr("RECYCLED"),
              _format_size(freed), p.get("safe", "#7aa88a")),
             (tr("ITEMS MOVED") if mode == "recycle_bin" else tr("ITEMS REMOVED"),
              f"{succeeded:,}", ""),
@@ -578,7 +606,9 @@ class CleanupRecordDetail(QFrame):
             # cleaning and wondering why the disk had not changed. Quick
             # Cleanup says so on its own results screen; History claimed the
             # space was already back.
-            f"{tr('freed') if mode == 'permanent' else tr('moved to the Recycle Bin')}",
+            # A permanent delete removed these bytes, but Podbye did not
+            # measure the drive afterwards, so it does not claim them as freed.
+            f"{tr('permanently deleted') if mode == 'permanent' else tr('moved to the Recycle Bin')}",
             p))
 
         # ── Status note ───────────────────────────────────────────
@@ -595,8 +625,17 @@ class CleanupRecordDetail(QFrame):
             exceptions.append(tr("{n:,} in use", n=in_use))
         if failed:
             exceptions.append(tr("{n:,} failed", n=failed))
+        if record.get("outcomes", {}).get("unattempted"):
+            exceptions.append(tr("Not attempted") + f" · {len(record['outcomes']['unattempted']):,}")
         if skipped:
             exceptions.append(tr("{n:,} protected skipped", n=skipped))
+        for key, label in (("skipped_kept_count", tr("Keep")),
+                           ("skipped_cloud_count", tr("Cloud-synced"))):
+            count = record.get(key, 0)
+            if count:
+                exceptions.append(f"{label} · {count:,}")
+        if record.get("skipped_not_recyclable_count", 0):
+            exceptions.append(tr("{n:,} not recyclable", n=record["skipped_not_recyclable_count"]))
         if exceptions:
             exc = QLabel(tr("Still requires attention: {details}",
                             details=" · ".join(exceptions)))
@@ -708,6 +747,17 @@ class SessionDetail(QFrame):
         )
         layout.addWidget(dtext)
 
+        # Results that the cleanup gate will refuse say so before they open.
+        from app.state.result_freshness import (
+            outdated_results_message, saved_results_need_rescan)
+        from app.state.session_store import saved_classifier_version
+        if saved_results_need_rescan(saved_classifier_version(record)):
+            note = QLabel(outdated_results_message())
+            note.setObjectName("RescanNotice")
+            note.setWordWrap(True)
+            note.setStyleSheet(f"font-size: 10px; color: {p.get('review', '#c7a66c')};")
+            layout.addWidget(note)
+
         # ── Actions ───────────────────────────────────────────────
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
@@ -808,8 +858,15 @@ class HistoryScreen(QWidget):
         if getattr(self, "_outer", None) is None:
             return
         if self._stacked_layout() != self._is_stacked:
+            cleanup_row = self._cleanup_expanded_row
+            session_row = self._sess_expanded_row
             self._reset_panel_state()
             self._build_content()
+            # A resize rebuilds the widgets from the same loaded records.
+            if cleanup_row >= 0:
+                self._toggle_cleanup_detail(cleanup_row)
+            if session_row >= 0:
+                self._toggle_sess_detail(session_row)
         else:
             # Width changes how the wrapping text inside a panel lays out, so
             # the taller of the two can swap over as the window is dragged.
@@ -937,7 +994,9 @@ class HistoryScreen(QWidget):
         return t
 
     def _cap_table_height(self, table: QTableWidget):
-        """Size the table to exactly five visible rows with no scrollbar."""
+        """Size the table to five visible rows; older rows scroll into view."""
+        if table.rowCount() > self._MAX_VISIBLE_ROWS:
+            table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         visible = self._MAX_VISIBLE_ROWS
         header_h = table.horizontalHeader().sizeHint().height()
         row_h = table.verticalHeader().defaultSectionSize()
@@ -947,11 +1006,10 @@ class HistoryScreen(QWidget):
     def _limited_history_note(self, total: int, noun: str) -> QLabel | None:
         """`noun` is an English key — it is translated here, not by the caller,
         which used to hand a raw English word into a translated sentence."""
-        hidden = total - self._MAX_VISIBLE_ROWS
-        if hidden <= 0:
+        if total <= self._MAX_VISIBLE_ROWS:
             return None
-        lbl = QLabel(tr("Showing latest {n} {noun}; {hidden} older hidden.",
-                        n=self._MAX_VISIBLE_ROWS, noun=tr(noun), hidden=hidden))
+        lbl = QLabel(tr("{total} {noun} · scroll the list for older ones.",
+                        total=total, noun=tr(noun)))
         lbl.setObjectName("Muted")
         lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 9px;")
         return lbl
@@ -1016,16 +1074,21 @@ class HistoryScreen(QWidget):
         self._outer.addWidget(scroll)
 
     def _summary_label(self) -> QLabel:
-        from app.state.session_store import load_summary
+        from app.state.session_store import cleanup_totals, load_summary
         s = load_summary()
+        totals = cleanup_totals(getattr(self, "_cleanup_records", None))
         lbl = QLabel(
-            tr("{freed} moved  ·  {cleanups} cleanups  ·  {scanned} scanned"
-               "  ·  {analyses} analyses",
-               freed=_format_size(s.get('total_recovered_bytes', 0)),
-               cleanups=s.get('cleanup_sessions', 0),
+            tr("{recycled} recycled  ·  {deleted} permanently deleted  ·  {cleanups} cleanups"
+               "  ·  {scanned} scanned  ·  {analyses} analyses",
+               recycled=_format_size(totals["recycled_bytes"]),
+               deleted=_format_size(totals["permanent_bytes"]),
+               cleanups=totals["cleanups"],
                scanned=_format_size(s.get('total_scanned_bytes', 0)),
                analyses=s.get('analyze_sessions', 0))
         )
+        lbl.setWordWrap(True)
+        lbl.setToolTip(tr("Recycled files still use disk space until the Recycle Bin is "
+                          "emptied. Podbye does not re-measure the drive after a cleanup."))
         lbl.setObjectName("Muted")
         lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 10px;")
         return lbl
@@ -1042,10 +1105,12 @@ class HistoryScreen(QWidget):
         v.setContentsMargins(12, 10, 12, 10)
         v.setSpacing(8)
 
-        total_freed = sum(r.get("total_bytes_freed", 0) for r in records)
         if records:
-            subtitle = tr("// {n} operations · {size} moved",
-                          n=len(records), size=_format_size(total_freed))
+            from app.state.session_store import cleanup_totals
+            totals = cleanup_totals(records)
+            subtitle = tr("// {n} records · {recycled} recycled · {deleted} permanently deleted",
+                          n=len(records), recycled=_format_size(totals["recycled_bytes"]),
+                          deleted=_format_size(totals["permanent_bytes"]))
         else:
             subtitle = tr("// no cleanup operations yet")
         v.addLayout(self._section_header(tr("CLEANUP SESSIONS"), subtitle))
@@ -1061,7 +1126,7 @@ class HistoryScreen(QWidget):
         # completed, matching the detail panel; attempted-but-not-completed
         # items are shown there as NOT REMOVED.
         table = self._new_table(
-            [tr("WHEN"), tr("STATUS"), tr("MOVED"), tr("ITEMS")],
+            [tr("WHEN"), tr("STATUS"), tr("CLEANED"), tr("ITEMS")],
             [Qt.AlignLeft, Qt.AlignHCenter, Qt.AlignRight, Qt.AlignRight])
         hdr = table.horizontalHeader()
         for col, w in ((1, 116), (2, 100), (3, 78)):
@@ -1069,17 +1134,20 @@ class HistoryScreen(QWidget):
             table.setColumnWidth(col, w)
         hdr.setSectionResizeMode(0, QHeaderView.Stretch)
 
-        visible_records = records[:self._MAX_VISIBLE_ROWS]
-        table.setRowCount(len(visible_records))
-        for i, rec in enumerate(visible_records):
+        table.setRowCount(len(records))
+        for i, rec in enumerate(records):
 
             when_item = QTableWidgetItem(_format_when(rec.get("timestamp", 0)))
+            if rec.get("mode") == "permanent":
+                when_item.setText(when_item.text() + " · " + tr("Permanent"))
             when_item.setFlags(when_item.flags() & ~Qt.ItemIsEditable)
             table.setItem(i, 0, when_item)
 
             table.setCellWidget(i, 1, self._badge_cell(_StatusBadge(rec)))
 
             freed_item = QTableWidgetItem(_format_size(rec.get("total_bytes_freed", 0)))
+            if rec.get("mode") == "permanent":
+                freed_item.setToolTip(tr("Permanently deleted"))
             freed_item.setFlags(freed_item.flags() & ~Qt.ItemIsEditable)
             freed_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             freed_item.setForeground(QBrush(QColor(p.get("safe", "#7aa88a"))))
@@ -1151,7 +1219,7 @@ class HistoryScreen(QWidget):
             table.setColumnWidth(col, w)
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
 
-        visible_sessions = sessions[:self._MAX_VISIBLE_ROWS]
+        visible_sessions = sessions
         table.setRowCount(len(visible_sessions))
         for i, s in enumerate(visible_sessions):
 
@@ -1306,10 +1374,12 @@ class HistoryScreen(QWidget):
         if self._sess_table:
             self._sess_table.selectRow(row)
         if row < len(self._sessions) and self._sess_detail_area:
+            from app.state.session_store import with_current_classification
             record = self._sessions[row]
             sid = record.get("session_id", "")
             widget = SessionDetail(
-                record,
+                # Counts as Findings will show them, for a scan it re-judges on opening.
+                with_current_classification(record),
                 on_open=lambda: self._open_findings(sid),
                 on_rerun=lambda: self.rerun_requested.emit(record.get("target", "")),
             )

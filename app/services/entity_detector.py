@@ -903,6 +903,8 @@ def _is_protected_path(norm_path: str) -> bool:
     wherever they appear.
     """
     parts = norm_path.rstrip("/").split("/")
+    if ".ssh" in parts:
+        return True
     # parts[0] = drive (c:), parts[1] = top-level dir.
     if len(parts) >= 2 and parts[1] in _PROTECTED_ROOT_DIR_NAMES:
         return True
@@ -4296,6 +4298,109 @@ def _enforce_system_protection(entities: list, log_fn=None) -> int:
     return changed
 
 
+def install_location_risk(norm_path: str) -> tuple[str, "Reason"] | None:
+    """(risk, reason) for a path whose location alone decides how careful to be.
+
+    The cleanup executor refuses Windows and ProgramData outright, so a row
+    there is Protected: labelling it Safe offered a cleanup that could only be
+    refused. An installed program's own folder, and the global npm package
+    folder, hold what those programs run on; removing a "cache" or
+    node_modules there can break the program, so it is left for review.
+    """
+    parts = norm_path.replace("\\", "/").lower().rstrip("/").split("/")
+    if len(parts) < 2:
+        return None
+    if parts[1] == "windows":
+        return RISK_PROTECTED, Reason(
+            "Inside the Windows folder — part of the operating system; "
+            "Podbye does not remove it")
+    if parts[1] == "programdata":
+        return RISK_PROTECTED, Reason(
+            "Inside ProgramData — shared by installed programs and services; "
+            "Podbye does not remove it")
+    if parts[1] in _INSTALL_ROOT_NAMES:
+        return "Review", Reason(
+            "Inside an installed program's folder — removing it can break "
+            "that program; review it manually")
+    for i in range(len(parts) - 2):
+        if parts[i] == "appdata" and parts[i + 1] == "roaming" and parts[i + 2] == "npm":
+            return "Review", Reason(
+                "Globally installed npm packages — removing them uninstalls "
+                "those tools; review it manually")
+    return None
+
+
+def _enforce_install_location_risk(entities: list, log_fn=None) -> int:
+    """Hold every Safe/Optional row in a system or install location back."""
+    changed = 0
+    for e in entities:
+        if e.risk not in ("Safe", "Optional"):
+            continue
+        verdict = install_location_risk(e.path)
+        if verdict is None:
+            continue
+        e.risk, e.risk_reason = verdict
+        changed += 1
+    if changed and log_fn:
+        log_fn(f"[smart] {changed} row(s) in system or install locations held back from Safe")
+    return changed
+
+
+# Saved results from these classifier versions can be brought up to the current
+# one without the folders: everything added since is decided by a row's path
+# and the verdict it was saved with. Version 2 and older differ by rules that
+# read folder contents (version 3's .ssh and .gradle evidence), which a saved
+# session does not hold, so those still need a scan.
+MIGRATABLE_CLASSIFIER_VERSIONS = frozenset({3})
+
+
+def _saved_cloud_review(e) -> bool:
+    """Was this row Safe until the cloud-sync pass made it Review?"""
+    return (e.risk == "Review" and bool(getattr(e, "cloud_sync_provider", ""))
+            and str(e.risk_reason).startswith("cloud-synced ("))
+
+
+def migrate_saved_verdicts(version: int, entities: list, findings: list) -> int | None:
+    """Re-judge rows saved by classifier *version* by the current rules, in place.
+
+    Returns how many rows changed, or None when *version* cannot be migrated.
+    Only the verdicts version 4 added change; every other field, and every
+    row the rule does not reach, stays as saved. Duplicate groups never pass
+    through _postprocess, so the rule does not apply to them in a live scan
+    either.
+    """
+    if version not in MIGRATABLE_CLASSIFIER_VERSIONS:
+        return None
+    changed = 0
+    for e in entities:
+        if e.entity_type == "duplicate_group":
+            continue
+        # The rule ran before the cloud pass, so a row that pass moved from
+        # Safe to Review was still Safe when the rule saw it.
+        if e.risk not in ("Safe", "Optional") and not _saved_cloud_review(e):
+            continue
+        verdict = install_location_risk(e.path)
+        if verdict is None:
+            continue
+        e.risk, e.risk_reason = verdict
+        # The age pass runs last in a live scan and appends to the reason,
+        # under the same condition it uses there.
+        if e.age_boost and e.risk_reason and "old" not in e.risk_reason:
+            e.risk_reason += f" · {e.age} old"
+        changed += 1
+    for f in findings:
+        # Finding.assign_risk: a protected path stays Protected; otherwise
+        # the location decides before the category does.
+        if f.risk == "Protected":
+            continue
+        verdict = install_location_risk(f.path.replace("\\", "/").lower())
+        if verdict is None:
+            continue
+        f.risk, f.risk_reason = verdict[0], str(verdict[1])
+        changed += 1
+    return changed
+
+
 def _disambiguate_names(entities: list) -> int:
     """Append a path hint to entities that share a display name.
 
@@ -4547,7 +4652,12 @@ def _retype_workspaces(ctx: "_DetectionContext", entities: list, log_fn):
 # scan from before it.
 #   1  everything up to and including 1.0.0-beta.5
 #   2  Safe requires evidence beyond a name (_enforce_safe_evidence)
-CLASSIFIER_VERSION = 2
+#   3  anything in a .ssh folder is Protected; .gradle is Safe only inside a
+#      project and never when it holds Gradle settings or init scripts
+#   4  nothing under Windows, ProgramData, an install root or the global npm
+#      package folder is Safe or Optional (_enforce_install_location_risk).
+#      Version 3 results are migrated on restore (migrate_saved_verdicts).
+CLASSIFIER_VERSION = 4
 
 
 # ── Safe needs evidence ───────────────────────────────────────────
@@ -4646,6 +4756,14 @@ def _safe_evidence(ctx: "_DetectionContext", e: SmartEntity) -> str:
     parts = norm.split("/")
     leaf = parts[-1] if parts else ""
     ancestors = set(parts[:-1])
+
+    # Gradle User Home also holds credentials, init scripts and global config.
+    # Only a project-local .gradle with project evidence is disposable.
+    if leaf == ".gradle":
+        direct = {c.name.lower() for c in ctx.gather_direct(norm)}
+        if direct & {"gradle.properties", "init.gradle", "init.gradle.kts", "init.d"}:
+            return ""
+        return "project build" if _parent_is_project(ctx, norm) else ""
 
     try:
         from app.services.known_paths import lookup as _known_lookup
@@ -4875,6 +4993,7 @@ def _postprocess(ctx: "_DetectionContext", t0: float) -> list:
     # store are never cleanable, whatever an earlier pass decided. Runs after
     # absorption so it applies to the entities that actually survive.
     _enforce_system_protection(entities, log_fn)
+    _enforce_install_location_risk(entities, log_fn)
 
     # Disambiguate identically-named entities (e.g. two "Qt" installs) so the
     # list is scannable. Runs last so absorbed/renamed entities are settled.

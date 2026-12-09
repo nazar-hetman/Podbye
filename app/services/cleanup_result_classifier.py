@@ -25,11 +25,13 @@ STATE_FAILED = "failed"
 # codes rather than sentences so the reason survives a session round-trip and
 # is translated here, once, at call time.
 _NOT_RECYCLABLE_HEADLINE = {
+    "policy_unknown": "Recycle Bin settings could not be verified. Nothing was deleted.",
     "too_large": "Too large for the Recycle Bin. Nothing was deleted.",
     "bin_disabled": ("The Recycle Bin is turned off for this drive. "
                      "Nothing was deleted."),
 }
 _NOT_RECYCLABLE_DETAIL = {
+    "policy_unknown": "Open this drive's Recycle Bin Properties, enable recycling and set a custom size, then retry. Podbye leaves files on disk when it cannot verify the policy.",
     "too_large": ("Windows answers a request the bin cannot hold by deleting "
                   "the item permanently and reporting success, so it was left "
                   "on disk instead. Empty the Recycle Bin or raise its size "
@@ -40,6 +42,7 @@ _NOT_RECYCLABLE_DETAIL = {
                      "again."),
 }
 _NOT_RECYCLABLE_BREAKDOWN = {
+    "policy_unknown": "Recycle Bin settings unknown",
     "too_large": "too large for the bin",
     "bin_disabled": "Recycle Bin off",
 }
@@ -151,6 +154,31 @@ def _fallback_expected_rule() -> dict:
     }
 
 
+def _failure_explanation(failed_count: int, verification_failed: int, retry_label: str) -> str:
+    """Why items failed, without blaming Windows for Podbye's own refusals."""
+    windows_failed = failed_count - verification_failed
+    parts = []
+    if verification_failed:
+        parts.append(tr(
+            "Podbye left {n:,} item(s) in place because a check right before removal "
+            "did not pass: their contents changed, could not be read, or no longer "
+            "matched what was confirmed. Nothing unverified was removed.",
+            n=verification_failed))
+    if windows_failed:
+        parts.append(tr(
+            "Windows reported an unexpected error for {n:,} item(s), so Podbye could not confirm "
+            "them as recycled. Check the affected paths and the Recycle Bin before "
+            "retrying.", n=windows_failed))
+    actions = [tr("close any app that may be using them, then run {retry} again",
+                  retry=retry_label)]
+    if verification_failed:
+        actions.append(tr("scan again if the contents changed"))
+    actions.append(tr("if this keeps happening, review the affected folder manually"))
+    return ("\n\n".join(parts) + "\n\n" + tr("Each item is listed with its reason.")
+            + "\n\n" + tr("You can:") + "\n"
+            + "\n".join("• " + a for a in actions))
+
+
 def assess_cleanup_counts(
     *,
     succeeded_count: int,
@@ -163,12 +191,26 @@ def assess_cleanup_counts(
     category_label: str | None = None,
     retry_label: str = "Quick Cleanup",
     all_recoverable: bool = True,
+    verification_failed_count: int = 0,
+    protected_count: int | None = None,
+    review_count: int = 0,
 ) -> CleanupAssessment:
     """Convert cleanup counters into calm, user-facing result language.
+
+    ``verification_failed_count`` is how many of ``failed_count`` Podbye left
+    in place itself, because a check right before removal did not pass; those
+    are not errors from Windows and are not described as such.
 
     ``retry_label`` names the action the user should repeat to finish the
     cleanup (e.g. "Quick Cleanup" or "the cleanup"). It keeps the guidance
     accurate regardless of which flow triggered the cleanup.
+
+    ``protected_count`` and ``review_count`` split ``skipped_count`` by why
+    each item was left: Podbye's fixed protection, or content it cannot vouch
+    for that the user may review and remove by hand. Anything else skipped (a
+    Keep mark, an unacknowledged cloud folder) is left in place for its own
+    listed reason. Callers that do not know pass neither, and every skip is
+    described as protected, as before.
 
     Both labels are English keys and are translated here, not by the caller —
     every call site passed a raw literal, so a Ukrainian user was told to
@@ -235,6 +277,45 @@ def assess_cleanup_counts(
     # this branch the code fell through to STATE_SUCCESS and told the user the
     # category was "cleaned successfully · all files moved safely", directly
     # contradicting the "No items were moved · N protected skipped" line above it.
+    if (nothing_happened and total_skipped > 0 and protected_count is not None
+            and protected_count != skipped_count):
+        review = max(0, min(review_count, skipped_count - protected_count))
+        other = skipped_count - protected_count - review
+        values, sentences = [], []
+        if protected_count:
+            values.append(tr("{n:,} protected", n=protected_count))
+            sentences.append(tr(
+                "{n:,} item(s) are protected and were skipped to keep your "
+                "system safe — protected items are never moved to the "
+                "Recycle Bin.", n=protected_count))
+        if review:
+            values.append(tr("{n:,} to review manually", n=review))
+            sentences.append(tr(
+                "{n:,} item(s) were left for you to review manually — Podbye "
+                "cannot vouch for everything inside them, so it did not remove "
+                "them. You can check them and remove them yourself.", n=review))
+        if other:
+            values.append(tr("{n:,} left in place", n=other))
+            sentences.append(tr(
+                "{n:,} other item(s) were left in place.", n=other))
+        return CleanupAssessment(
+            state=STATE_SKIPPED,
+            succeeded_count=succeeded_count,
+            in_use_count=in_use_count,
+            failed_count=failed_count,
+            skipped_count=total_skipped,
+            short_label=tr("nothing to clean"),
+            item_label=tr("{n:,} item(s) left in place", n=skipped_count),
+            breakdown_label=tr("left in place"),
+            summary_key_label=tr("Skipped"),
+            summary_value=" · ".join(values),
+            explanation_text=(
+                tr("Nothing was removed from {label}.", label=label) + "\n\n"
+                + " ".join(sentences) + "\n\n"
+                + tr("The list below gives the reason for each item.")
+            ),
+        )
+
     if nothing_happened and total_skipped > 0:
         return CleanupAssessment(
             state=STATE_SKIPPED,
@@ -287,17 +368,8 @@ def assess_cleanup_counts(
                              else tr("needs attention")),
             summary_key_label=tr("Failed") if not in_use_count else tr("Status"),
             summary_value=value,
-            explanation_text=(
-                tr("Windows returned an unexpected cleanup error for part of "
-                   "this category.") + "\n\n"
-                + tr("This is different from a normal locked-file case, so Podbye "
-                     "left those items alone instead of forcing the cleanup.")
-                + "\n\n" + tr("You can:") + "\n"
-                + "• " + tr("restart Windows") + "\n"
-                + "• " + tr("run {retry} again", retry=retry_label) + "\n"
-                + "• " + tr("if this keeps happening, review the affected folder "
-                            "manually")
-            ),
+            explanation_text=_failure_explanation(
+                failed_count, min(verification_failed_count, failed_count), retry_label),
         )
 
     if in_use_count > 0:
@@ -341,6 +413,36 @@ def assess_cleanup_counts(
             actions=actions,
         )
 
+    # Something was cleaned and something the user selected is still on disk
+    # because the Recycle Bin would not take it. That is not "cleaned
+    # successfully", whatever else went well.
+    if not_recyclable_count > 0:
+        headline = _NOT_RECYCLABLE_HEADLINE.get(
+            not_recyclable_reason,
+            "Nothing was deleted — the Recycle Bin would not take it.")
+        detail = _NOT_RECYCLABLE_DETAIL.get(
+            not_recyclable_reason,
+            "The item was left on disk rather than removed permanently.")
+        return CleanupAssessment(
+            state=STATE_PARTIAL,
+            succeeded_count=succeeded_count,
+            in_use_count=in_use_count,
+            failed_count=failed_count,
+            skipped_count=total_skipped,
+            short_label=tr("partly cleaned"),
+            item_label=tr("✓  {moved:,} moved · {kept:,} kept on disk",
+                          moved=succeeded_count, kept=not_recyclable_count),
+            breakdown_label=tr("partly cleaned"),
+            summary_key_label=tr("Kept on disk"),
+            summary_value=tr("{n:,} not recyclable", n=not_recyclable_count),
+            explanation_text=(
+                tr("{moved:,} item(s) were cleaned. {kept:,} item(s) were kept on disk "
+                   "because the Recycle Bin would not take them.",
+                   moved=succeeded_count, kept=not_recyclable_count)
+                + "\n\n" + tr(headline) + "\n\n" + tr(detail)
+            ),
+        )
+
     return CleanupAssessment(
         state=STATE_SUCCESS,
         succeeded_count=succeeded_count,
@@ -353,7 +455,9 @@ def assess_cleanup_counts(
         summary_key_label=tr("Status"),
         summary_value=tr("Cleaned successfully"),
         explanation_text=(
-            tr("{label} was cleaned successfully.", label=label) + "\n\n"
+            (tr("The selected items were cleaned successfully.")
+             if category_label == "Selected items" else
+             tr("{label} was cleaned successfully.", label=label)) + "\n\n"
             + (tr("All removable files in this category were moved safely. "
                   "Anything that was cleaned remains recoverable in the "
                   "Recycle Bin.")

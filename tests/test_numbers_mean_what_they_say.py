@@ -136,13 +136,16 @@ def test_a_recycled_cleanup_does_not_claim_the_space_is_back(qapp):
     assert "CLEANED" not in texts
 
 
-def test_a_permanent_delete_may_say_freed(qapp):
-    """Then it is true, and softening it would understate what happened."""
+def test_a_permanent_delete_says_what_happened_without_claiming_measured_space(qapp):
+    """The bytes were deleted, not moved; but the drive was not re-measured,
+    so the panel reports the deletion rather than space it never checked."""
     texts = _panel_text(qapp, _cleanup_record("permanent"))
     joined = "\n".join(texts)
 
-    assert "freed" in joined
-    assert "CLEANED" in texts
+    assert "permanently deleted" in joined
+    assert "PERMANENTLY DELETED" in texts
+    assert "moved to the Recycle Bin" not in joined
+    assert "freed" not in joined and "recoverable" not in joined
 
 
 def test_the_amount_itself_did_not_change(qapp):

@@ -77,10 +77,13 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt pyinstaller==6.21.0
 
       - name: Build
         run: pyinstaller --noconfirm podbye.spec
+
+      - name: Stage corresponding LGPL source
+        run: python tools/fetch_dependency_sources.py dependency-sources
 
       # Guard the LGPL obligation mechanically rather than trusting the spec
       # to stay correct. Qt must arrive as replaceable files next to the exe,
@@ -92,9 +95,25 @@ jobs:
           if ($qt.Count -lt 1) {
             throw "Qt DLLs are not present as separate files — the build must stay one-folder (LGPL v3 s4(d))."
           }
+          if ($qt.Name | Where-Object { $_ -notin @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Svg.dll') }) {
+            throw 'Unexpected Qt modules: check their licensing before distributing.'
+          }
+          if (Test-Path 'dist\Podbye\_internal\PySide6\opengl32sw.dll') {
+            throw 'Unused software OpenGL renderer must not be distributed.'
+          }
           foreach ($f in @(
               "dist\Podbye\_internal\LICENSE",
               "dist\Podbye\_internal\THIRD-PARTY-NOTICES.md",
+              "dist\Podbye\_internal\DEPENDENCY-SOURCES.md",
+              "dist\Podbye\_internal\licenses\Python-PSF.txt",
+              "dist\Podbye\_internal\licenses\Python-third-party.txt",
+              "dist\Podbye\_internal\licenses\OpenSSL-Apache-2.0.txt",
+              "dist\Podbye\_internal\licenses\ICU-Unicode.txt",
+              "dist\Podbye\_internal\licenses\libffi-MIT.txt",
+              "dist\Podbye\_internal\licenses\qtbase-third-party.txt",
+              "dist\Podbye\_internal\licenses\qtsvg-third-party.txt",
+              "dist\Podbye\_internal\licenses\PyInstaller-COPYING.txt",
+              "dist\Podbye\_internal\licenses\pywin32-LICENSE.txt",
               "dist\Podbye\_internal\licenses\LGPL-3.0.txt",
               "dist\Podbye\_internal\licenses\GPL-3.0.txt",
               "dist\Podbye\_internal\licenses\SIL-Open-Font-License-1.1.txt",
@@ -102,15 +121,21 @@ jobs:
             if (-not (Test-Path $f)) { throw "missing from the build: $f" }
           }
           Write-Host "OK — $($qt.Count) replaceable Qt DLLs and all licence texts present."
+          foreach ($f in @("qt-everywhere-src-6.11.1.tar.xz", "pyside-setup-everywhere-src-6.11.1.tar.xz")) {
+            if (-not (Test-Path "dependency-sources\$f")) { throw "missing source archive: $f" }
+          }
 
       - name: Smoke-test the built exe
         shell: pwsh
         run: |
           $p = Start-Process dist\Podbye\Podbye.exe -PassThru
           Start-Sleep -Seconds 20
+          $p.Refresh()
           if ($p.HasExited) { throw "Podbye exited on startup with code $($p.ExitCode)" }
-          Stop-Process -Id $p.Id -Force
-          Write-Host "OK — started and stayed running."
+          if ($p.MainWindowTitle -ne 'PODBYE') { throw "Podbye did not open its main window: $($p.MainWindowTitle)" }
+          if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(10000)) { throw 'Podbye did not close cleanly.' }
+          if ($p.ExitCode -ne 0) { throw "Podbye exited after close with code $($p.ExitCode)." }
+          Write-Host "OK — opened its main window and closed cleanly."
 
       - name: Package
         shell: pwsh
@@ -168,6 +193,7 @@ jobs:
         shell: pwsh
         run: |
           $files = @(Get-ChildItem "Podbye-*.zip") + @(Get-ChildItem installer\Output\*.exe)
+          $files += @(Get-ChildItem dependency-sources\*.tar.xz)
           $files | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($_.Name)"
@@ -181,6 +207,7 @@ jobs:
             Podbye-*.zip
             installer/Output/*.exe
             SHA256SUMS.txt
+            dependency-sources/*.tar.xz
 
       - name: Publish release
         if: github.ref_type == 'tag'
@@ -195,6 +222,7 @@ jobs:
             Podbye-*.zip
             installer/Output/*.exe
             SHA256SUMS.txt
+            dependency-sources/*.tar.xz
           body: |
             Podbye ${{ github.ref_name }} — Windows x64
 
@@ -206,6 +234,10 @@ jobs:
             Choose **More info -> Run anyway**. Verify against `SHA256SUMS.txt`
             if you prefer — these files were built by GitHub Actions from the
             source in this repository, and the log is on the Actions tab.
+
+            **Bundled library source:** the Qt and PySide6/Shiboken 6.11.1
+            source archives are attached beside these binaries. Replacement
+            instructions and upstream source links are in `_internal/DEPENDENCY-SOURCES.md`.
 
             Podbye has no cloud service and sends no telemetry. AI is optional and
             only ever talks to a runtime on this computer or on your private LAN.

@@ -56,7 +56,9 @@ def test_a_session_from_this_classifier_is_current(qapp):
 
 def test_a_resumed_scan_reclassifies_instead_of_reusing_old_verdicts(qapp):
     data = _snapshot()
-    data["classifier_version"] = CLASSIFIER_VERSION - 1
+    # Version 3 is migrated on restore (test_saved_scan_migration); 2 is the
+    # newest one that cannot be.
+    data["classifier_version"] = 2
     state = ScanState()
     state.restore_from_session(data)
     state._entities = [object()]
@@ -133,9 +135,11 @@ def dialogs(monkeypatch):
 class _Screen:
     def __init__(self, state):
         self._scan_state = state
+        state.session_context = self._session_context = ("test", 1)
 
 
-ITEM = [{"path": "D:/Temp", "risk": "Safe", "entity_type": "temp_folder"}]
+ITEM = [{"path": "D:/Temp", "risk": "Safe", "entity_type": "temp_folder",
+         "_session_context": ("test", 1)}]
 
 
 def _run(state):

@@ -5,6 +5,14 @@ Build:  .venv\\Scripts\\python.exe -m PyInstaller --noconfirm podbye.spec
 Output: dist\\Podbye\\Podbye.exe
 """
 import os
+import sys
+
+# Resolve native dependencies from Windows and the selected Python, not from
+# unrelated tools on PATH (e.g. Poppler's incompatible versioned ICU DLL).
+os.environ["PATH"] = os.pathsep.join([
+    os.path.join(os.environ["SystemRoot"], "System32"),
+    os.path.dirname(sys.executable), sys.base_prefix,
+])
 
 block_cipher = None
 
@@ -14,10 +22,13 @@ block_cipher = None
 datas = [
     ("app/services/classification_rules.json", "app/services"),
     ("app/assets/logo.svg", "app/assets"),
+    ("app/assets/podbye.ico", "app/assets"),
     # Licensing must travel with the binary: the LGPL and the OFL both
     # require their text to accompany every distribution.
     ("LICENSE", "."),
     ("THIRD-PARTY-NOTICES.md", "."),
+    ("DEPENDENCY-SOURCES.md", "."),
+    ("README.md", "."),
 ]
 
 
@@ -45,10 +56,8 @@ a = Analysis(
     pathex=["."],
     binaries=[],
     datas=datas,
-    # pywin32 is OPTIONAL: startup_detector tries win32com for exact .lnk
-    # resolution and falls back to binary MS-SHLLINK parsing without it.
-    # Listing it as a hidden import made every build log an ERROR for a
-    # dependency the app is designed to work without.
+    # The Windows COM recycling API imports pywin32 explicitly; PyInstaller
+    # analyzes these imports and its hooks collect the matching native DLLs.
     hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],
@@ -60,6 +69,19 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+# Podbye displays SVG/PNG assets and uses the Windows widgets platform. Other
+# automatically collected plugins introduce unused QtPdf/VirtualKeyboard/QML
+# libraries with additional distribution obligations.
+_plugins = {"qwindows.dll", "qsvg.dll", "qsvgicon.dll", "qmodernwindowsstyle.dll"}
+_qt_dlls = {"qt6core.dll", "qt6gui.dll", "qt6widgets.dll", "qt6svg.dll"}
+a.binaries = [entry for entry in a.binaries
+              if ("/plugins/" not in entry[0].replace("\\", "/").lower()
+                  or os.path.basename(entry[0].replace("/", os.sep)).lower() in _plugins)
+              and (not os.path.basename(entry[0]).lower().startswith("qt6")
+                   or os.path.basename(entry[0]).lower() in _qt_dlls)
+              # Widgets use raster painting; Podbye has no OpenGL/Quick view.
+              # Do not distribute the unused Mesa/LLVM software renderer.
+              and os.path.basename(entry[0]).lower() not in {"icuuc.dll", "icuin.dll", "opengl32sw.dll"}]
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(

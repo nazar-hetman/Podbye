@@ -10,6 +10,7 @@ Provides:
 from __future__ import annotations
 
 import re
+import os
 
 from PySide6.QtCore import (
     QAbstractTableModel, QModelIndex, QSortFilterProxyModel,
@@ -61,7 +62,7 @@ def _headers():
 # every in-progress row showed a .notdef box where its status should be.
 _AI_SYMBOL = {
     "ready": "✓", "done": "✓",
-    "pending": "◔", "analyzing": "◔",
+    "pending": "◔", "analyzing": "◔", "stopping": "◔",
     "failed": "✗", "error": "✗",
     "none": "—", "disabled": "⊘",
 }
@@ -92,6 +93,7 @@ class FindingsTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._entities: list = []
         self._checked: set = set()
+        self._file_selections: dict[int, list[str]] = {}
         self._row_by_path: dict[str, list[int]] = {}
 
     # ── Data management ───────────────────────────────────────────
@@ -110,13 +112,14 @@ class FindingsTableModel(QAbstractTableModel):
         for row, e in enumerate(self._entities):
             path = e.get("path", "")
             if path:
-                index.setdefault(path, []).append(row)
+                index.setdefault(path.replace("\\", "/").lower(), []).append(row)
         self._row_by_path = index
 
     def set_entities(self, entities: list):
         self.beginResetModel()
         self._entities = list(entities)
         self._checked.clear()
+        self._file_selections.clear()
         self._reindex()
         self.endResetModel()
 
@@ -137,7 +140,7 @@ class FindingsTableModel(QAbstractTableModel):
                 return row
         return -1
 
-    def remove_cleaned(self, succeeded_paths) -> int:
+    def remove_cleaned(self, succeeded_paths, bytes_by_path=None) -> int:
         """Drop or shrink rows whose files were just recycled.
 
         An entity is removed when its own path was cleaned, or when every file
@@ -172,6 +175,18 @@ class FindingsTableModel(QAbstractTableModel):
                     e["removable_file_paths"] = remaining
                     if "file_count" in e:
                         e["file_count"] = len(remaining)
+                    try:
+                        e["size_bytes"] = sum(os.path.getsize(p) for p in remaining)
+                    except OSError:
+                        receipts = {p.replace("\\", "/").lower(): size
+                                    for p, size in (bytes_by_path or {}).items()}
+                        removed_paths = [p.replace("\\", "/").lower() for p in rfp
+                                         if p.replace("\\", "/").lower() in full]
+                        if all(p in receipts for p in removed_paths):
+                            e["size_bytes"] = max(0, e.get("size_bytes", 0)
+                                                  - sum(receipts[p] for p in removed_paths))
+                    from app.models.finding import _format_size
+                    e["size"] = _format_size(e.get("size_bytes", 0))
                     changed = True
             survivors.append(e)
         if not changed:
@@ -180,6 +195,7 @@ class FindingsTableModel(QAbstractTableModel):
         self.beginResetModel()
         self._entities = survivors
         self._checked.clear()
+        self._file_selections.clear()
         self._reindex()
         self.endResetModel()
         return removed
@@ -199,7 +215,7 @@ class FindingsTableModel(QAbstractTableModel):
         path = entity.get("path", "")
         if not path:
             return -1
-        rows = self._row_by_path.get(path) or []
+        rows = self.rows_for_path(path)
         etype = entity.get("entity_type")
         first = -1
         for row in rows:
@@ -213,6 +229,9 @@ class FindingsTableModel(QAbstractTableModel):
             if first < 0:
                 first = row
         return first
+
+    def rows_for_path(self, path: str) -> list[int]:
+        return self._row_by_path.get(path.replace("\\", "/").lower(), [])
 
     # ── QAbstractTableModel overrides ──────────────────────────────
 
@@ -289,6 +308,7 @@ class FindingsTableModel(QAbstractTableModel):
             return False
         if role == Qt.CheckStateRole and index.column() == COL_CHECK:
             row = index.row()
+            self._file_selections.pop(row, None)  # explicit whole-entity action
             if value == Qt.Checked:
                 self._checked.add(row)
             else:
@@ -312,6 +332,9 @@ class FindingsTableModel(QAbstractTableModel):
         for row in rows:
             if not (0 <= row < len(self._entities)):
                 continue
+            if row in self._file_selections:
+                self._file_selections.pop(row)
+                changed = True
             if checked and row not in self._checked:
                 self._checked.add(row)
                 changed = True
@@ -325,10 +348,34 @@ class FindingsTableModel(QAbstractTableModel):
 
     def checked_entities(self) -> list:
         return [
-            self._entities[i]
+            self.cleanup_entity(i)
             for i in sorted(self._checked)
             if i < len(self._entities)
         ]
+
+    def cleanup_entity(self, row: int) -> dict:
+        entity = self._entities[row]
+        if row in self._file_selections:
+            return {**entity, "cleanup_selected_paths": list(self._file_selections[row])}
+        return entity
+
+    def file_selection(self, row: int):
+        paths = self._file_selections.get(row)
+        return None if paths is None else list(paths)
+
+    def set_file_selection(self, row: int, paths: list[str]):
+        entity = self.get_entity(row)
+        if not entity:
+            return
+        from app.models.deletion_scope import file_paths_of
+        selection = file_paths_of({**entity, "cleanup_selected_paths": paths})
+        self._file_selections[row] = selection
+        if selection:
+            self._checked.add(row)
+        else:
+            self._checked.discard(row)
+        index = self.index(row, COL_CHECK)
+        self.dataChanged.emit(index, index, [Qt.CheckStateRole])
 
     def checked_size(self) -> int:
         """What the current selection will actually remove.
@@ -341,15 +388,16 @@ class FindingsTableModel(QAbstractTableModel):
         from app.models.deletion_scope import deletion_scope_bytes
 
         return sum(
-            deletion_scope_bytes(self._entities[i])
+            deletion_scope_bytes(self.cleanup_entity(i))
             for i in self._checked
             if i < len(self._entities)
         )
 
     def clear_checked(self):
-        if not self._checked:
+        if not self._checked and not self._file_selections:
             return
         self._checked.clear()
+        self._file_selections.clear()
         if self._entities:
             top = self.index(0, COL_CHECK)
             bottom = self.index(len(self._entities) - 1, COL_CHECK)

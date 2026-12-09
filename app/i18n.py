@@ -165,3 +165,49 @@ def tr_count(key: str, count: int | float, **kwargs) -> str:
         except Exception:
             return text
     return text
+
+
+# Qt draws the standard dialog buttons (Yes, No, Cancel, Close) itself and asks
+# its own translators for their text, so a QMessageBox in a translated UI kept
+# English buttons. Qt's source text -> the key this app's locales use.
+QT_BUTTON_KEYS: dict[str, str] = {
+    "&Yes": "Yes",
+    "&No": "No",
+    "Cancel": "Cancel",
+    "Close": "Close",
+}
+
+
+def qt_button_text(source: str) -> str | None:
+    """The active language's text for one of Qt's standard buttons, or None
+    to let Qt keep its own (English, or no translation available)."""
+    key = QT_BUTTON_KEYS.get(source)
+    if not key or LANGUAGES.get(_lang, "en") == "en":
+        return None
+    text = tr(key)
+    if text == key:
+        return None
+    # Keep the Alt-key accelerator Qt's own label had.
+    return f"&{text}" if source.startswith("&") else text
+
+
+def install_qt_button_translator(app) -> None:
+    """Translate Qt's standard dialog buttons through tr().
+
+    The lookup happens each time Qt builds a button, so a live language switch
+    applies to every dialog opened after it, without reinstalling anything.
+    """
+    from PySide6.QtCore import QTranslator
+
+    class _ButtonTranslator(QTranslator):
+        def translate(self, context, source, disambiguation=None, n=-1):
+            # None, not "": Qt treats an empty string as the translation.
+            if context != "QPlatformTheme":
+                return None
+            return qt_button_text(source)
+
+        def isEmpty(self):
+            return False
+
+    translator = _ButtonTranslator(app)
+    app.installTranslator(translator)

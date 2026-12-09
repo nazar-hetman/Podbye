@@ -86,6 +86,8 @@ def _used_by_summary(paths: list[str], limit: int = 3) -> str:
 
 def _hash_file(path: str, halt_fn) -> str | None:
     """Return hex digest for file at path, or None on error / halt."""
+    if halt_fn():
+        return None
     try:
         try:
             import blake3  # type: ignore
@@ -115,17 +117,14 @@ class DuplicateDetector(QThread):
         ``duplicate_group``; ``dup_reclaimable`` carries bytes of all-but-newest.
     progress(int, int)
         (hashed_so_far, total_to_hash) — suitable for a progress bar.
-    finished(int, int)
-        (groups_found, total_reclaimable_bytes) — emitted after all hashing.
+    finished()
+        Native QThread signal, also emitted on cancellation or failure.
     log_line(str)
         Operator-feed log messages.
     """
 
     group_found = Signal(object)      # SmartEntity
     progress    = Signal(int, int)    # hashed, total
-    # reclaimable_bytes is a byte total that easily exceeds 2**31 (a plain
-    # Signal(int) is a 32-bit C++ int and overflows → OverflowError on emit).
-    finished    = Signal(int, "qint64")  # groups_count, reclaimable_bytes
     log_line    = Signal(str)
 
     DEFAULT_THRESHOLD_MB = 10
@@ -140,29 +139,35 @@ class DuplicateDetector(QThread):
             Only files larger than this (in MB) are hashed.
         """
         super().__init__(parent)
-        self._findings = findings
+        self._findings = tuple(findings)
         self._threshold = threshold_mb * 1024 * 1024
         self._halt_flag = False
 
     def halt(self):
         self._halt_flag = True
 
+    @property
+    def cancel_requested(self):
+        return self._halt_flag
+
     def run(self):
         t0 = time.time()
         # Collect candidate files
-        candidates = [
-            f for f in self._findings
-            if not getattr(f, "is_dir", True)
-            and getattr(f, "size_bytes", 0) >= self._threshold
-        ]
+        candidates = []
+        for finding in self._findings:
+            if self.cancel_requested:
+                return
+            if (not getattr(finding, "is_dir", True)
+                    and getattr(finding, "size_bytes", 0) >= self._threshold):
+                candidates.append(finding)
         total = len(candidates)
+        self.progress.emit(0, total)
         if total == 0:
             self.log_line.emit("[dedup] no files above threshold — skipping")
-            self.finished.emit(0, 0)
             return
 
         self.log_line.emit(
-            f"[dedup] hashing {total} files ≥ {self.DEFAULT_THRESHOLD_MB} MB…"
+            f"[dedup] hashing {total} files ≥ {self._threshold // 1024**2} MB…"
         )
 
         hash_groups: dict[str, list] = {}
@@ -242,8 +247,10 @@ class DuplicateDetector(QThread):
             total_reclaimable += dup_bytes
 
         elapsed = time.time() - t0
+        if self.cancel_requested:
+            self.log_line.emit(f"[dedup] cancelled · {elapsed:.1f}s")
+            return
         self.log_line.emit(
             f"[dedup] done · {groups_count} duplicate groups · "
             f"{_format_size(total_reclaimable)} reclaimable · {elapsed:.1f}s"
         )
-        self.finished.emit(groups_count, total_reclaimable)

@@ -139,10 +139,11 @@ class Sidebar(QFrame):
         brand_layout.setContentsMargins(14, 6, 14, 16)
         brand_layout.setSpacing(10)
 
-        # Brand mark — the Podbye cube, recoloured to the active theme accent.
+        # Brand mark — the Cycle, in the active theme's text colour. Wider
+        # than tall, so the label is too; 26px high keeps the row's height.
         self._logo_lbl = QLabel()
         self._logo_lbl.setStyleSheet("background: transparent; border: none;")
-        self._logo_lbl.setFixedSize(26, 26)
+        self._logo_lbl.setFixedSize(36, 26)
         self._logo_lbl.setAlignment(Qt.AlignCenter)
         self._render_logo()
         theme_signaller().theme_changed.connect(self._render_logo)
@@ -227,6 +228,7 @@ class Sidebar(QFrame):
             "letter-spacing: 1px; background: transparent; border: none;"
         )
         op_lbl.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        op_lbl.setWordWrap(True)
         op_row.addWidget(op_lbl)
         op_row.addStretch()
         status_layout.addLayout(op_row)
@@ -235,13 +237,13 @@ class Sidebar(QFrame):
         layout.addWidget(status)
 
     def _render_logo(self, theme_key: str = None):
-        """Paint the brand cube in the active theme accent (re-runs on theme change)."""
-        accent = get_palette(theme_key)["accent"]
+        """Keep the transparent Cycle mark legible against the active sidebar."""
+        foreground = get_palette(theme_key)["text"]
         dpr = 1.0
         screen = QApplication.primaryScreen()
         if screen is not None:
             dpr = screen.devicePixelRatio()
-        self._logo_lbl.setPixmap(logo_pixmap(accent, 26, dpr))
+        self._logo_lbl.setPixmap(logo_pixmap(foreground, 36, dpr))
 
     def _on_click(self, name: str):
         self._set_active(name)

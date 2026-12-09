@@ -5,6 +5,7 @@ handlers are driven directly so the assertions are about state transitions
 rather than about timing.
 """
 import pytest
+from PySide6.QtWidgets import QMessageBox
 
 from app.screens.settings import SettingsScreen
 from app.services import ollama_client as oc
@@ -25,9 +26,13 @@ class _Store(dict):
 
 
 @pytest.fixture
-def ai(qapp):
+def ai(qapp, monkeypatch):
     store = _Store({"ai_model": "old:1b"})
     s = SettingsScreen()
+    s._on_connection_result(oc.STATUS_NO_MODELS, oc.BACKEND_OLLAMA, [], "", s._pull_endpoint())
+    s._download_dialogs = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: s._download_dialogs.append(box) or 0)
+    monkeypatch.setattr(oc, "model_details", lambda *a, **k: {})
     s._store = store
     s.resize(1200, 900)
     s.show()
@@ -100,7 +105,7 @@ def test_progress_without_a_size_stays_indeterminate(ai):
     s, _ = ai
     s._on_pull_progress("pulling manifest", 0, 0)
     assert s._pull_bar.maximum() == 0, "indeterminate, not 0%"
-    assert s._pull_status_lbl.text() == "pulling manifest"
+    assert s._pull_status_lbl.text() == "Preparing download…"
 
 
 def test_progress_with_a_size_shows_real_bytes(ai):
@@ -126,7 +131,7 @@ def test_the_bar_holds_its_fill_through_the_trailing_lines(ai):
     s._on_pull_progress("verifying sha256 digest", 0, 0)
     assert s._pull_bar.maximum() == 100, "it went back to indeterminate"
     assert s._pull_bar.value() == 100
-    assert s._pull_status_lbl.text() == "verifying sha256 digest"
+    assert s._pull_status_lbl.text() == "Verifying download…"
 
 
 # ── outcomes ──────────────────────────────────────────────────────
@@ -139,7 +144,7 @@ def test_success_refreshes_the_library_and_selects_the_model(ai, monkeypatch):
     assert refreshed == [1], "the list is re-read from the server"
     assert s._pending_select_model == "gemma3:4b"
     assert not s._pull_bar.isVisible()
-    assert "installed" in s._pull_status_lbl.text().lower()
+    assert s._pull_status_lbl.text() == "Model downloaded successfully"
 
 
 def test_the_downloaded_model_is_selected_once_the_library_arrives(ai):
@@ -168,23 +173,27 @@ def test_selecting_a_model_that_is_not_there_changes_nothing(ai):
 def test_each_failure_says_what_happened(ai, code, expected):
     s, _ = ai
     s._on_pull_done(code, "")
-    assert expected in s._pull_status_lbl.text().lower()
+    message = s._download_dialogs[-1].text() if s._download_dialogs else s._pull_status_lbl.text()
+    assert expected in message.lower()
     assert not s._pull_bar.isVisible()
     assert s._btn_download.isEnabled(), "the user can try again"
 
 
-def test_a_failed_pull_reports_the_server_s_reason(ai):
+def test_a_failed_pull_reports_a_friendly_message_and_logs_the_reason(ai, caplog):
     s, _ = ai
     s._on_pull_done(oc.PULL_FAILED, "pull model manifest: file does not exist")
-    assert "does not exist" in s._pull_status_lbl.text()
+    assert "not found" in s._download_dialogs[-1].text().lower()
+    assert s._download_dialogs[-1].detailedText() == ""
+    assert "does not exist" in caplog.text
+    assert not s._pull_status_lbl.isVisible()
 
 
 def test_running_out_of_space_names_both_figures(ai):
     s, _ = ai
     s._on_pull_done(oc.PULL_NO_SPACE, f"{4 * 1024 ** 3}/{1024 ** 3}")
-    text = s._pull_status_lbl.text()
+    text = s._download_dialogs[-1].text()
     assert "4.0 GB" in text and "1.0 GB" in text
-    assert "nothing was downloaded" in text.lower()
+    assert "partial data may remain" in text.lower()
 
 
 def test_a_failure_never_refreshes_the_library(ai, monkeypatch):

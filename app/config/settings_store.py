@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -65,12 +68,9 @@ _DEFAULTS = {
 
     # Scan behavior
     "confirm_risky_cleanup": True,
-    # Follow into other drives/volumes (mounted disks, junctions to another
-    # volume). Off by default so a scan stays on the chosen drive.
+    # Permit other volumes where reachable without a link or junction.
+    # Links/junctions remain skipped regardless of this preference.
     "scan_cross_volumes": False,
-
-    # Cleanup safety
-    "perm_delete_enabled": False,
 
     # Paths the user marked Keep — never selected, never deleted. Listed here
     # because load() only restores keys it knows about, so a setting missing
@@ -91,6 +91,28 @@ def _fresh_defaults() -> dict:
             for k, v in _DEFAULTS.items()}
 
 
+def _validated_setting(key: str, value):
+    default = _DEFAULTS[key]
+    if key == "kept_paths" and isinstance(value, list):
+        return [path for path in value if isinstance(path, str) and path.strip()]
+    valid = type(value) is type(default)
+    if key == "ai_timeout" and valid:
+        valid = 60 <= value <= 300
+    elif key == "ai_max_concurrent" and valid:
+        valid = 1 <= value <= 8
+    choices = {
+        "ai_endpoint_mode": ("local", "server"),
+        "close_behavior": ("ask", "background", "quit"),
+        "theme": ("forest", "amber", "mono", "paper"),
+    }
+    if valid and key in choices:
+        valid = value in choices[key]
+    if valid:
+        return value
+    logging.getLogger(__name__).warning("Invalid setting %s; using its default", key)
+    return list(default) if isinstance(default, list) else default
+
+
 class SettingsStore:
     """Singleton-style settings manager. Load/save from config.json."""
 
@@ -98,6 +120,7 @@ class SettingsStore:
         self._data: dict = _fresh_defaults()
         self._path = _config_path()
         self._last_save_error = ""
+        self._save_lock = threading.RLock()
         self.load()
 
     def load(self):
@@ -109,11 +132,9 @@ class SettingsStore:
                 if isinstance(saved, dict):
                     for key in _DEFAULTS:
                         if key in saved:
-                            self._data[key] = saved[key]
+                            self._data[key] = _validated_setting(key, saved[key])
             except (json.JSONDecodeError, OSError):
                 pass
-        # Permanent delete is not wired in the UI yet; keep cleanup Recycle Bin-only.
-        self._data["perm_delete_enabled"] = False
 
     def save(self) -> bool:
         """Persist current settings to disk and report whether it succeeded.
@@ -123,15 +144,29 @@ class SettingsStore:
         permissions, disk, or file-system error means the choice will be lost
         on the next launch.
         """
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, indent=2)
-        except OSError as exc:
-            self._last_save_error = str(exc)
-            return False
-        self._last_save_error = ""
-        return True
+        with self._save_lock:
+            temporary = None
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                        dir=self._path.parent, prefix="config-", suffix=".tmp",
+                        delete=False) as f:
+                    temporary = f.name
+                    json.dump(self._data, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temporary, self._path)
+            except (OSError, TypeError, ValueError) as exc:
+                self._last_save_error = str(exc)
+                return False
+            finally:
+                if temporary and os.path.exists(temporary):
+                    try:
+                        os.unlink(temporary)
+                    except OSError:
+                        pass
+            self._last_save_error = ""
+            return True
 
     def get(self, key: str, default: Any = None) -> Any:
         return self._data.get(key, default if default is not None else _DEFAULTS.get(key))

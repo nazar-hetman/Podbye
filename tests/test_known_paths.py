@@ -26,8 +26,9 @@ def _fresh_rules(monkeypatch):
 
 
 def _local(*parts):
-    return os.path.join(os.environ.get("LOCALAPPDATA", "C:/x"), *parts) \
-        .replace("\\", "/")
+    # The rules read %LOCALAPPDATA% once, at import; each test then gets its
+    # own redirected profile, so build from the root the rules actually use.
+    return os.path.join(kp._LOCAL or "C:/x", *parts).replace("\\", "/")
 
 
 # ── the rules fire ───────────────────────────────────────────────

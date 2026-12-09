@@ -80,8 +80,7 @@ def busy_reason() -> str:
 def start(drive: str | None = None) -> bool:
     """Begin emptying. False when one is already running.
 
-    The caller is expected to have asked the user first: this is the one
-    genuinely irreversible thing Podbye can do.
+    The caller must first confirm that the entire bin will be permanently emptied.
     """
     global _worker
     if is_emptying():
