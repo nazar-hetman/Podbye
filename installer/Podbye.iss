@@ -90,6 +90,13 @@ WizardStyle=modern
 LicenseFile=..\LICENSE
 InfoBeforeFile=Readme-before-install.txt
 UninstallDisplayIcon={app}\{#AppExeName}
+; An upgrade replaces Podbye.exe in place, and Windows keeps showing the icon
+; it cached for that path: the taskbar went on drawing the previous version's
+; icon for Podbye.App after the new one was installed. Podbye registers no
+; file types; this setting is what makes Setup and the uninstaller send
+; SHCNE_ASSOCCHANGED when they finish, the notice that makes the shell drop
+; those cached icons.
+ChangesAssociations=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
 MinVersion=10.0.17763
@@ -181,7 +188,6 @@ Type: files; Name: "{app}\_internal\PySide6\opengl32sw.dll"
 Type: files; Name: "{app}\_internal\PySide6\plugins\generic\qtuiotouchplugin.dll"
 Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qgif.dll"
 Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qicns.dll"
-Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qico.dll"
 Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qjpeg.dll"
 Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qpdf.dll"
 Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qtga.dll"

@@ -152,6 +152,37 @@ def test_upgrade_cleanup_names_only_files_inside_the_program_folder():
         assert ".." not in name and "userappdata" not in name.lower(), entry
 
 
+def _spec_set(name: str) -> set[str]:
+    spec = _read("podbye.spec")
+    body = re.search(rf"^{name}\s*=\s*\{{(.*?)\}}", spec, re.M | re.S).group(1)
+    return set(re.findall(r'"([^"]+)"', body))
+
+
+def test_the_build_ships_the_reader_for_the_window_icon():
+    """logo_icon() loads an .ico, and Qt reads .ico only through the qico
+    image plugin. Filtered out of the build, the icon loaded empty and the
+    title bar, dialogs, tray and taskbar showed the generic Windows icon."""
+    assert '"podbye.ico"' in _read("app/widgets/logo.py")
+    assert "qico.dll" in _spec_set("_plugins")
+
+
+def test_upgrade_cleanup_never_names_a_file_the_build_ships():
+    """[InstallDelete] runs before [Files], so naming a shipped file is not
+    data loss - but it would list a file as obsolete that the build needs,
+    which is how qico.dll came to be on the list."""
+    shipped = {n.lower() for n in _spec_set("_plugins") | _spec_set("_qt_dlls")}
+    for entry in _install_delete_entries(_read("installer/Podbye.iss")):
+        name = re.search(r'Name:\s*"([^"]+)"', entry).group(1)
+        assert name.rsplit("\\", 1)[-1].lower() not in shipped, entry
+
+
+def test_setup_tells_the_shell_to_drop_cached_icons():
+    """An upgrade replaces Podbye.exe in place; without the shell notice the
+    taskbar kept drawing the previous version's icon."""
+    assert re.search(r"^ChangesAssociations=yes\s*$",
+                     _read("installer/Podbye.iss"), re.M)
+
+
 def test_the_version_resources_carry_the_project_copyright():
     """Podbye.exe and the setup program both carry a version resource; the
     exe's copyright is read from LICENSE, the installer's is a copy that must

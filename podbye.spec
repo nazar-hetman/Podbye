@@ -113,7 +113,13 @@ a = Analysis(
 # Podbye displays SVG/PNG assets and uses the Windows widgets platform. Other
 # automatically collected plugins introduce unused QtPdf/VirtualKeyboard/QML
 # libraries with additional distribution obligations.
-_plugins = {"qwindows.dll", "qsvg.dll", "qsvgicon.dll", "qmodernwindowsstyle.dll"}
+#
+# qico.dll is the only reader Qt has for .ico files, and logo_icon() loads
+# app/assets/podbye.ico. Without it that icon loads empty: the title bar, the
+# dialogs and the tray fall back to the generic Windows application icon.
+# It is part of qtbase, so it adds no library and no licence.
+_plugins = {"qwindows.dll", "qsvg.dll", "qsvgicon.dll", "qmodernwindowsstyle.dll",
+            "qico.dll"}
 _qt_dlls = {"qt6core.dll", "qt6gui.dll", "qt6widgets.dll", "qt6svg.dll"}
 a.binaries = [entry for entry in a.binaries
               if ("/plugins/" not in entry[0].replace("\\", "/").lower()
