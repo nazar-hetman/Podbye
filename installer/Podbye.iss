@@ -21,6 +21,16 @@
   #error AppVersion is not defined. Compile with /DAppVersion=<version>, using the value printed by: python tools\release_version.py
 #endif
 #define AppPublisher   "Nazar Hetman"
+; The copyright line of LICENSE; a test keeps the two equal.
+#define AppCopyright   "Copyright (c) 2026 Nazar Hetman"
+; The version resource's fixed part holds numbers only, so "1.0.0-beta.7"
+; is written there as 1.0.0. The full version, label included, goes in the
+; text fields, which are the ones Windows displays.
+#if Pos("-", AppVersion) > 0
+  #define AppVersionNumbers Copy(AppVersion, 1, Pos("-", AppVersion) - 1)
+#else
+  #define AppVersionNumbers AppVersion
+#endif
 #define AppExeName     "Podbye.exe"
 ; PyInstaller's own output folder, exactly as podbye.spec and release.yml
 ; produce it. Packaging a renamed copy kept aside by hand made the release
@@ -36,6 +46,16 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
+AppCopyright={#AppCopyright}
+; Version resource of the setup program itself (Properties > Details).
+VersionInfoVersion={#AppVersionNumbers}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersionNumbers}
+VersionInfoProductTextVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoDescription={#AppName} Setup
+VersionInfoCompany={#AppPublisher}
+VersionInfoCopyright={#AppCopyright}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -92,6 +112,96 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; recursesubdirs picks up _internal\ — including the replaceable Qt DLLs and
 ; the bundled license texts.
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; Installing over an older version only adds and overwrites files; it never
+; removes one the new build no longer ships. Those leftovers are not inert:
+; Qt loads every plugin it finds, and Windows prefers a DLL beside the
+; program, so an upgraded install ran 1.0.0-beta.5's ucrtbase.dll and image
+; plugin instead of the payload that was tested.
+;
+; Each line names one file that 1.0.0-beta.5 installed and this build does
+; not ship - the difference between the two builds' file lists, nothing
+; guessed and no wildcards. Only {app}\_internal is touched; user data lives
+; in %APPDATA%\Podbye and is never named here. A file listed here that a
+; build ships again is harmless: these deletions run before [Files] copies.
+;
+; The app-local universal C runtime: the build now relies on Windows' own.
+Type: files; Name: "{app}\_internal\api-ms-win-core-console-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-datetime-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-debug-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-errorhandling-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-fibers-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-file-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-file-l1-2-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-file-l2-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-handle-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-heap-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-interlocked-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-libraryloader-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-localization-l1-2-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-memory-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-namedpipe-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-processenvironment-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-processthreads-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-processthreads-l1-1-1.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-profile-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-rtlsupport-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-string-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-synch-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-synch-l1-2-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-sysinfo-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-timezone-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-core-util-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-conio-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-convert-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-environment-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-filesystem-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-heap-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-locale-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-math-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-process-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-runtime-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-stdio-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-string-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-time-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\api-ms-win-crt-utility-l1-1-0.dll"
+Type: files; Name: "{app}\_internal\ucrtbase.dll"
+; Qt modules and plugins the build stopped collecting (see podbye.spec).
+Type: files; Name: "{app}\_internal\PySide6\Qt6Network.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6OpenGL.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6Pdf.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6Qml.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6QmlMeta.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6QmlModels.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6QmlWorkerScript.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6Quick.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6VirtualKeyboard.dll"
+Type: files; Name: "{app}\_internal\PySide6\opengl32sw.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\generic\qtuiotouchplugin.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qgif.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qicns.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qico.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qjpeg.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qpdf.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qtga.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qtiff.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qwbmp.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qwebp.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\networkinformation\qnetworklistmanager.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\platforminputcontexts\qtvirtualkeyboardplugin.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\platforms\qdirect2d.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\platforms\qminimal.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\platforms\qoffscreen.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\tls\qcertonlybackend.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\tls\qopensslbackend.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\tls\qschannelbackend.dll"
+; The plugin folders those files leave empty. dirifempty removes a folder
+; only when nothing is left in it.
+Type: dirifempty; Name: "{app}\_internal\PySide6\plugins\generic"
+Type: dirifempty; Name: "{app}\_internal\PySide6\plugins\networkinformation"
+Type: dirifempty; Name: "{app}\_internal\PySide6\plugins\platforminputcontexts"
+Type: dirifempty; Name: "{app}\_internal\PySide6\plugins\tls"
 
 [Icons]
 ; The two shortcuts that launch the program carry the same AppUserModelID the

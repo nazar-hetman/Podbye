@@ -51,6 +51,47 @@ _bundle_dir("licenses", ".txt")       # LGPL/GPL/OFL/BSD texts
 
 _icon = "app/assets/podbye.ico" if os.path.exists("app/assets/podbye.ico") else None
 
+
+def _version_resource():
+    """The Windows version resource: what Properties > Details, Task Manager
+    and SmartScreen show for Podbye.exe.
+
+    Every value comes from a file that already holds it - the version from
+    app/version.py (through tools/release_version.py, as the installer gets
+    it), the copyright from LICENSE - so the resource adds no copy to bump.
+    """
+    import importlib.util
+    import re
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo, StringFileInfo, StringStruct, StringTable,
+        VarFileInfo, VarStruct, VSVersionInfo)
+
+    spec = importlib.util.spec_from_file_location(
+        "release_version", os.path.join("tools", "release_version.py"))
+    release_version = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release_version)
+    version = release_version.read_version()
+    # The fixed part holds four numbers only; the pre-release label is in the
+    # string fields, which are what Windows displays.
+    numbers = tuple(int(n) for n in version.split("-", 1)[0].split(".")) + (0,)
+    with open("LICENSE", encoding="utf-8") as fh:
+        copyright_ = next(line.strip() for line in fh
+                          if re.match(r"Copyright \(c\) ", line))
+    strings = [
+        StringStruct("CompanyName", "Nazar Hetman"),
+        StringStruct("FileDescription", "Podbye"),
+        StringStruct("FileVersion", version),
+        StringStruct("InternalName", "Podbye"),
+        StringStruct("LegalCopyright", copyright_),
+        StringStruct("OriginalFilename", "Podbye.exe"),
+        StringStruct("ProductName", "Podbye"),
+        StringStruct("ProductVersion", version),
+    ]
+    return VSVersionInfo(
+        ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
+        kids=[StringFileInfo([StringTable("040904B0", strings)]),
+              VarFileInfo([VarStruct("Translation", [0x0409, 1200])])])
+
 a = Analysis(
     ["app/main.py"],
     pathex=["."],
@@ -102,6 +143,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=_icon,
+    version=_version_resource(),
 )
 
 # The Qt DLLs land here as replaceable files rather than inside the exe.

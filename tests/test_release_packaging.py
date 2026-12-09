@@ -126,6 +126,47 @@ def test_the_installer_deploys_the_whole_folder():
     assert "createallsubdirs" in iss
 
 
+def _install_delete_entries(iss: str) -> list[str]:
+    section = re.search(r"^\[InstallDelete\]\s*$(.*?)^\[", iss, re.M | re.S)
+    assert section, "Podbye.iss must remove what older versions left behind"
+    return [line.strip() for line in section.group(1).splitlines()
+            if line.strip() and not line.strip().startswith(";")]
+
+
+def test_upgrade_cleanup_names_only_files_inside_the_program_folder():
+    """An upgrade removes the files older versions shipped and this one does
+    not, so they cannot be loaded in place of the tested payload. The rules
+    must stay narrow: one named file each, or a folder only when it is
+    already empty, and never anything outside {app}\\_internal - user data
+    lives in %APPDATA%\\Podbye.
+    """
+    entries = _install_delete_entries(_read("installer/Podbye.iss"))
+    assert entries
+    for entry in entries:
+        m = re.fullmatch(r'Type:\s*(\w+);\s*Name:\s*"([^"]+)"', entry)
+        assert m, f"unexpected [InstallDelete] entry: {entry}"
+        kind, name = m.groups()
+        assert kind in {"files", "dirifempty"}, entry
+        assert name.startswith("{app}\\_internal\\"), entry
+        assert not set(name) & set("*?"), f"no wildcards: {entry}"
+        assert ".." not in name and "userappdata" not in name.lower(), entry
+
+
+def test_the_version_resources_carry_the_project_copyright():
+    """Podbye.exe and the setup program both carry a version resource; the
+    exe's copyright is read from LICENSE, the installer's is a copy that must
+    stay equal to it."""
+    spec = _read("podbye.spec")
+    assert "version=_version_resource()" in spec
+    iss = _read("installer/Podbye.iss")
+    copyright_ = re.search(r'#define\s+AppCopyright\s+"([^"]+)"', iss).group(1)
+    assert copyright_ in _read("LICENSE").splitlines()
+    for key in ("VersionInfoVersion", "VersionInfoTextVersion",
+                "VersionInfoProductName", "VersionInfoDescription",
+                "VersionInfoCompany", "VersionInfoCopyright"):
+        assert re.search(rf"^{key}=\S", iss, re.M), f"{key} missing"
+
+
 def test_the_installer_does_not_silently_delete_user_data():
     """Scan history lives in %APPDATA%\\Podbye. Removing it without asking would
     lose a reinstalling user's records."""
