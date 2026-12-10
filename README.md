@@ -1,119 +1,118 @@
-# Podbye
+<p align="center">
+  <img src="branding/cycle/png/podbye-cycle-256.png" width="96" alt="Podbye Cycle logo">
+</p>
+<h1 align="center">Podbye</h1>
+<p align="center"><em>Take care of your system.</em></p>
+<p align="center">Understand what takes up your disk space before deciding what to remove.</p>
+<p align="center">
+  <a href="https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.7"><strong>Download beta.7</strong></a> ·
+  <a href="https://github.com/nazar-hetman/Podbye/issues">Report an issue</a> ·
+  <a href="https://github.com/nazar-hetman/Podbye/discussions">Discussions</a>
+</p>
 
-Podbye is a Windows desktop utility for understanding storage use, reviewing
-cleanup candidates, and reviewing startup items before making changes.
+Podbye is a Windows desktop utility for exploring storage, reviewing cleanup candidates and managing startup items. It helps you decide what to keep and what to remove, rather than treating every unfamiliar file or large folder as unnecessary.
 
-It is currently in beta. Review recommendations and selected targets before
-removing anything.
+It runs locally, sends no telemetry and does not require an account or an AI model. Optional AI explanations use a runtime on your computer or a private local network.
 
-## What to expect from the Beta
+## Download
 
-Podbye is designed to be cautious: when it cannot classify something with
-enough confidence, it leaves it for review instead of treating it as safe to
-clean.
+**Current public beta: 1.0.0-beta.7 · Windows 10 (1809+) / Windows 11 · x64**
 
-Some applications, files, or components may still be classified incorrectly or
-remain unrecognized, especially in unusual or unsupported layouts. Some workflows, interface details, or translations may still need refinement as Podbye is used on more real-world systems.
+| Download | Description |
+| --- | --- |
+| [Windows installer](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.7/PodbyeSetup-1.0.0-beta.7.exe) | Standard installation with Start Menu shortcuts and an uninstaller. |
+| [Portable ZIP](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.7/Podbye-1.0.0-beta.7-windows-x64.zip) | Extract the entire folder and run `Podbye.exe`. |
+| [Release notes and checksums](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.7) | Release details, SHA-256 checksums and dependency source archives. |
 
-Please report anything incorrect, confusing, or unexpected through
-[GitHub Issues](https://github.com/nazar-hetman/Podbye/issues). A screenshot
-and a short description of what you expected are especially useful.
+Podbye is free to use for noncommercial purposes under the [PolyForm Noncommercial License 1.0.0](LICENSE).
 
-## Install
+The Windows builds are unsigned, so SmartScreen may show a warning. Download only from the project's official release page and verify the SHA-256 checksum if you are unsure. The Qt and PySide source archives attached to the release are provided for dependency licensing; they are not needed to run Podbye.
 
-Use the Windows installer from [project releases](https://github.com/nazar-hetman/Podbye/releases)
-for a standard installation, or download the portable ZIP and run `Podbye.exe`
-from the extracted folder. Current Windows builds are unsigned, so SmartScreen
-may warn on first run.
+## What you can do
 
-Windows 10 (1809 or later) or Windows 11, 64-bit, is required. Run as your ordinary user; inaccessible
-paths are skipped. Keep the entire portable folder, including `_internal`.
-To update, quit Podbye first and install the newer build, or extract its ZIP
-into a new folder. Settings and scan history are shared between builds.
-Uninstalling does not re-enable disabled startup items; re-enable them in
-Podbye or Task Manager first if desired. The uninstaller offers to remove
-settings/history; local AI explanation caches may remain in LocalAppData.
+| Feature | What it helps you do |
+| --- | --- |
+| Storage analysis | Explore disk usage and understand which files and folders take up space. |
+| Cleanup findings | Review classified candidates, their sizes and the reasons behind their classifications. |
+| Quick Cleanup | Review common cleanup targets without starting a full storage analysis. |
+| Duplicate detection | Find duplicate files and review which copies Podbye proposes to keep or remove. |
+| Keep and protection | Mark important paths to keep and review protected or uncertain items. |
+| Cleanup history | See previous operations and distinguish recycled bytes from permanently deleted bytes. |
+| Startup management | Understand startup entries and disable or re-enable supported user-level entries. |
+| Optional local AI | Ask for explanations using a local or private-LAN AI runtime. |
+
+Podbye includes four visual themes (Forest, Amber, Black and Paper) and six interface languages: English, Ukrainian, German, Spanish, French and Polish. Some technical identifiers intentionally remain in English.
+
+## Screenshots
+
+Home, Analyze and History show a real beta.7 session. Quick Cleanup and Startups use sample data. See the [Findings screenshot](docs/screenshots/uk/findings.png) and [other Ukrainian screenshots](docs/screenshots/uk).
+
+![Home dashboard with storage totals, a risk breakdown and a completed Adaptive scan](docs/screenshots/en/home.png)
+
+| Analyze · Forest | History · Forest |
+| --- | --- |
+| ![Analyze showing a completed Adaptive scan and storage grouped by category](docs/screenshots/en/analyze.png) | ![History showing cleanup receipts and previous analyses side by side](docs/screenshots/en/history.png) |
+
+| Quick Cleanup · Amber | Startups · Paper |
+| --- | --- |
+| ![Quick Cleanup with temporary files and browser cache candidates before confirmation](docs/screenshots/en/quick-cleanup.png) | ![Startups showing sample Windows startup entries, risk indicators and an entry inspector](docs/screenshots/en/startups.png) |
+
+
+## What to expect from the beta
+
+Podbye is under active development. Classification is a recommendation, not a guarantee that a file is unnecessary. Review selected paths and the proposed cleanup method before confirming any removal.
+
+If something cannot be classified with enough confidence, Podbye leaves it for review. Unusual application layouts, custom sync locations and other unfamiliar data may still be classified incorrectly or remain unrecognized.
+
+Feedback on incorrect classifications, confusing workflows and unexpected behavior is particularly useful. Please use [GitHub Issues](https://github.com/nazar-hetman/Podbye/issues/new/choose) for bug reports and feature requests. Include your Podbye version, steps to reproduce and a screenshot if helpful. Remove personal paths and sensitive information before posting. For general discussion, use [GitHub Discussions](https://github.com/nazar-hetman/Podbye/discussions).
+
+## Installation and updates
+
+Run Podbye as your ordinary Windows user; inaccessible paths are skipped. For the portable edition, keep the entire extracted folder, including `_internal`.
+
+To update, close Podbye and install the newer build, or extract its portable ZIP into a new folder. Settings and scan history are shared between builds. Upgrading from beta.5 to beta.7 has been tested with user data preserved. Direct upgrades from beta.3 have not been verified.
+
+Uninstalling does not re-enable disabled startup items. Re-enable them in Podbye or Task Manager first if desired. The uninstaller offers to remove settings and history; local AI explanation caches may remain in LocalAppData.
 
 To run from source, see [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Privacy and AI
 
-Podbye has no cloud service or backend and sends no telemetry.
+Podbye has no cloud service or backend and sends no telemetry. Storage analysis, cleanup and startup management work without AI.
 
-AI is optional; analysis, cleanup, and startup management work without it.
+Optional AI features use a supported local runtime, such as Ollama or an OpenAI-compatible local server (including LM Studio). You can also configure a runtime on another computer on your private local network. Podbye does not use public AI endpoints.
 
-Analysis and cleanup run on your computer. AI features can run directly on your
-computer, or you can configure an AI runtime on another computer you own on your
-private local network, such as Ollama. Podbye does not use public AI endpoints.
-When you choose a private-LAN AI server, the information needed for that AI
-analysis is sent to the server you configured over your local network.
-Use a server you trust: the runtime controls how it stores or forwards that
-information. Podbye refuses redirects and bypasses system/environment proxies.
+If you choose a private-LAN server, the information needed for the AI analysis is sent to that server. Use a runtime you trust: its own settings determine how it handles or forwards that information. Podbye refuses redirects and bypasses system/environment proxies.
 
-Downloading a model from Settings asks your Ollama runtime to fetch it; Ollama
-downloads it from the internet. Podbye itself makes no internet request.
+Downloading an AI model from Settings asks your Ollama runtime to fetch it from the internet. Podbye itself does not make that internet request.
 
 ## Cleanup safety
 
-Cleanup uses the Windows Recycle Bin by default. Emptying the Recycle Bin is an
-optional, separately confirmed permanent action and cannot be undone.
+Cleanup uses the Windows Recycle Bin by default. Selecting the Recycle Bin is not consent to permanent deletion.
 
-Choosing the Recycle Bin is not consent to permanent deletion. Windows removes
-an item outright when it exceeds the drive's Recycle Bin quota, or when the bin
-is switched off for that drive, and reports it as a success either way. Before
-moving an item, Podbye checks the Recycle Bin policy and skips targets known not
-to fit, disabled bins, and unreadable or Windows-managed quotas. If policy
-verification is unavailable, open the drive's Recycle Bin Properties, enable
-recycling and set a custom size before retrying. Podbye uses Windows'
-explicit recycle-on-delete API, refuses permanent-delete callbacks, and
-requires a per-item Recycle Bin receipt before reporting success.
+Windows can permanently delete items that exceed its Recycle Bin quota or reside on a drive where recycling is disabled. Podbye checks the drive's policy, skips targets known not to fit and refuses recycling when the policy is disabled or cannot be verified. It uses Windows' explicit recycle-on-delete API, refuses permanent-delete callbacks and requires a per-item Recycle Bin receipt before reporting success.
 
-When the bin refuses otherwise eligible local items, the cleanup result may
-offer **Review permanent deletion**. It lists the exact items left on disk.
-You must confirm again, and deletion cannot be undone. Changed, protected,
-kept, linked, or recognized cloud-synced targets are refused. Recoverable
-space is an estimate based on file sizes, and actual disk space may differ.
+If policy verification is unavailable, open the drive's Recycle Bin Properties, enable recycling and set a custom size before retrying.
 
-Protected paths, and folders you mark Keep, are never cleaned. Podbye shows
-the target and method before it acts.
+When recycling is unavailable for otherwise eligible local targets, the result may offer **Review permanent deletion**. This lists the exact items left on disk and requires a separate, explicit confirmation. Permanent deletion cannot be undone. Cancelling a deletion in progress stops further work; items already permanently deleted cannot be restored. Emptying the Recycle Bin is also a separate, confirmed, irreversible action.
 
-Links and junctions are skipped during scans and refused as cleanup targets,
-including paths accessed through a link or junction. Folders containing links
-or junctions are also refused when selected as a whole. Cloud detection covers
-standard provider folder names and OneDrive account/environment locations.
-Other custom sync locations may not be detected: removing files there can also
-remove their cloud copies. Review the selected paths before confirming cleanup.
+Cleanup checks protected paths, Keep decisions, the confirmed selection and changes to the targets. Links and junctions are skipped during scans and refused as cleanup targets, including paths accessed through them. Folders containing links or junctions are refused when selected as a whole.
 
-Scans above 50,000 filesystem items save a compact snapshot. Completed Adaptive
-scans retain their grouped results; All files snapshots may retain totals only.
-Interrupted large scans restart from their selected roots when resumed, rather
-than continuing with missing per-file data. Summary-only snapshots require a
-rescan before individual files can be reviewed or cleaned.
+Podbye requires explicit acknowledgment before recycling items it recognizes as cloud-synced, and refuses their permanent deletion. Cloud detection covers standard provider folder names and OneDrive account/environment locations. Other custom sync locations may go undetected. Removing a synced file can also remove its cloud copy.
 
-Podbye calls something Safe only with evidence beyond its name: a known
-application cache location, a folder that is part of a software project, or
-what the folder actually contains. Anything less is left for you to review.
-Results saved by an older version of Podbye must be scanned again before they
-can be cleaned up.
+History distinguishes successful recycling from permanent deletion. Recycled files can still occupy disk space. Podbye reports the sizes of processed items, not a measurement of actual free space gained.
+
+### Saved scans
+
+Scans above 50,000 filesystem items save a compact snapshot. Completed Adaptive scans retain their grouped results; All files snapshots may retain totals only. Interrupted large scans restart from their selected roots when resumed, rather than continuing with missing per-file data. Summary-only snapshots require a rescan before individual files can be reviewed or cleaned.
+
+Beta.7 reclassifies supported saved results from classifier version 3 using the current version 4 rules when they are opened, without a full filesystem rescan. Classifier versions 1 and 2 require a new scan. Other cleanup checks, including checks for changed targets, still apply to restored results.
 
 ## Startup items
 
-Podbye explains each startup entry and can disable or re-enable user-level Run
-entries and Startup-folder shortcuts through Windows StartupApproved state.
-It preserves the command/shortcut and verifies each write. System-wide entries
-and scheduled tasks remain read-only; manage those in Task Manager or Task
-Scheduler. A change affects future logins and does not stop a running app.
+Podbye explains startup entries and can disable or re-enable user-level Run entries and Startup-folder shortcuts through Windows StartupApproved state. It preserves the command or shortcut and verifies each write.
 
-## Languages
-
-The interface is available in English, Ukrainian, Spanish, German, French, and
-Polish. The operator feed and canonical storage categories intentionally remain
-English where they represent technical or product identifiers.
-
-## Support Podbye
-
-If Podbye is useful to you and you'd like to support its continued development, you can do so on
-[Ko-fi](https://ko-fi.com/nazarhetman). It is entirely optional.
+System-wide entries and scheduled tasks remain read-only; manage those in Task Manager or Task Scheduler. Changes affect future logins and do not stop a running application.
 
 ## Documentation
 
@@ -122,9 +121,16 @@ If Podbye is useful to you and you'd like to support its continued development, 
 - [Contributing](CONTRIBUTING.md)
 - [Semantic pipeline](SEMANTIC_PIPELINE.md)
 - [UI design rules](DESIGN_RULES.md)
+- [Security policy](SECURITY.md)
+
+## Support Podbye
+
+If Podbye is useful to you, you can optionally support its continued development on [Ko-fi](https://ko-fi.com/nazarhetman). Testing, feedback and issue reports are also welcome.
 
 ## License
 
-Podbye is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE).
-See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for bundled dependency
-notices.
+Podbye is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use is not granted under this license; see the full terms for details.
+
+Bundled dependencies have their own licenses. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [DEPENDENCY-SOURCES.md](DEPENDENCY-SOURCES.md).
+
+Copyright (c) 2026 Nazar Hetman.
