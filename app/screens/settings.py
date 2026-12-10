@@ -977,7 +977,6 @@ class SettingsScreen(QWidget):
         super().resizeEvent(event)
         self._apply_description_layout()
         self._apply_model_facts_layout()
-        self._sync_connection_hint()
 
     def _apply_model_facts_layout(self):
         if not getattr(self, "_rows_built", False):
@@ -996,21 +995,20 @@ class SettingsScreen(QWidget):
             self._model_column.insertWidget(1, facts)
 
     def _sync_connection_hint(self):
-        label = getattr(self, "_conn_hint_lbl", None)
-        if label is not None:
-            label.setMinimumHeight(0)
-            label.setMinimumHeight(max(0, label.heightForWidth(min(360, max(1, label.width())))))
-            parent = label.parentWidget()
-            layout = parent.layout()
-            top = layout.itemAt(0).layout()
-            top_height = max((max(widget.minimumSizeHint().height(), widget.minimumHeight(), widget.sizeHint().height(),
-                                  widget.height() if isinstance(widget, QPushButton) else 0)
-                              for index in range(top.count())
-                              if (widget := top.itemAt(index).widget()) is not None and not widget.isHidden()), default=0)
-            height = top_height + (layout.spacing() + label.minimumHeight() if not label.isHidden() else 0)
-            parent.setMinimumHeight(height)
-            if parent.parentWidget() is not None:
-                parent.parentWidget().setMinimumHeight(height)
+        # Reserve the wrapped hint and visible controls inside the top-aligned
+        # Settings holder. Before the page is shown, a newly visible button's
+        # geometry can still contain Qt's default size. The layout's size hint
+        # measures the controls independently of that geometry.
+        hint_label = self._conn_hint_lbl
+        hint_label.setMinimumHeight(0)
+        hint_label.setMinimumHeight(hint_label.heightForWidth(hint_label.minimumWidth()))
+        connection = hint_label.parentWidget()
+        # Visibility changes on the hidden page can leave the action row's
+        # cached hint in place until it is shown.
+        self._conn_actions_layout.invalidate()
+        height = connection.layout().sizeHint().height()
+        connection.setMinimumHeight(height)
+        connection.parentWidget().setMinimumHeight(height)
 
     def _description_labels(self) -> list:
         """Every row description on the screen, found once and kept.
@@ -1276,6 +1274,7 @@ class SettingsScreen(QWidget):
         conn_top = QHBoxLayout()
         conn_top.setContentsMargins(0, 0, 0, 0)
         conn_top.setSpacing(8)
+        self._conn_actions_layout = conn_top
         self._conn_status_lbl = QLabel("")
         # Minimum, never fixed. The status line runs to whatever the state has
         # to say. A fixed column would align the button by truncating the
@@ -2474,7 +2473,6 @@ class SettingsScreen(QWidget):
         self._update_model_meta()
         self._sync_model_management()
         self._sync_connection_hint()
-        QTimer.singleShot(0, self, self._sync_connection_hint)
 
     # ── Model download ───────────────────────────────────────────
 
