@@ -148,10 +148,21 @@ def test_permanent_delete_refuses_rather_than_skipping(tmp_path):
     assert target.exists()
 
 
-def test_an_unkept_path_is_still_deletable(tmp_path):
-    """The guard must not become a blanket refusal."""
+def test_an_unkept_path_is_still_deletable(tmp_path, monkeypatch):
+    """The guard must not become a blanket refusal.
+
+    The shell call is stubbed: unstubbed, every run of the suite moved this
+    Scratch folder into the real Recycle Bin of whoever ran it.
+    """
+    from app.services import cleanup_engine
+    sent = []
+    monkeypatch.setattr(cleanup_engine, "_recycle_one",
+                        lambda path: sent.append(path) or None)
     keep_list.keep(str(tmp_path / "Example Project"))
     other = tmp_path / "Scratch"
     other.mkdir()
     result = move_to_recycle_bin([str(other)])
     assert result.skipped_kept == []
+    assert sent == [str(other)], "the unkept path was not handed to the bin"
+    assert result.succeeded == [str(other)]
+    assert other.exists(), "the test reached the real Recycle Bin"
