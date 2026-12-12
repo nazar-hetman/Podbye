@@ -416,7 +416,7 @@ def test_modern_recycle_requires_successful_receipt(monkeypatch, tmp_path):
         def DeleteItem(self, item, sink): self.sink = sink
         def PerformOperations(self):
             self.sink.PreDeleteItem(0x80, None)
-            self.sink.PostDeleteItem(0x80, None, 0, object() if self.receipt else None)
+            self.sink.PostDeleteItem(0x80, None, getattr(self, "hr", 0), object() if self.receipt else None)
             return 0
         def GetAnyOperationsAborted(self): return self.aborted
     operation = Operation()
@@ -429,3 +429,11 @@ def test_modern_recycle_requires_successful_receipt(monkeypatch, tmp_path):
     assert "did not confirm" in api.recycle_one(str(tmp_path / "fixture"))
     operation.aborted = True
     assert "aborted" in api.recycle_one(str(tmp_path / "fixture"))
+    from app.services.cleanup_engine import _is_expected_in_use_error
+    operation.aborted = False
+    operation.hr = -2147024864
+    assert _is_expected_in_use_error(api.recycle_one(str(tmp_path / "fixture")))
+    def locked():
+        raise Exception(-2147024864, "Файл занят")
+    monkeypatch.setattr(operation, "PerformOperations", locked)
+    assert _is_expected_in_use_error(api.recycle_one(str(tmp_path / "fixture")))

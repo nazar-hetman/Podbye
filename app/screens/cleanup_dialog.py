@@ -1056,8 +1056,11 @@ class CleanupConfirmDialog(QDialog):
                 self._scope_lbl.show()
             return
         self._sub_lbl.clear()
+        source = self._scan_state.cleanup_scope_source()
+        if any(item.get("rule_id") == "project_cache" for item in self._items):
+            source = getattr(self._scan_state, "project_inspection", None)
         self._scope_worker = ScopeCaptureWorker(
-            paths, self._excludes, scan_scope=self._scan_state.cleanup_scope_source(),
+            paths, self._excludes, scan_scope=source,
             selection_scopes=self._items)
         self._scope_worker.progress.connect(self._on_scope_progress)
         self._scope_worker.captured.connect(self._on_scope_captured)
@@ -1125,6 +1128,14 @@ class CleanupConfirmDialog(QDialog):
                 self._confirm_only.append(excluded)
                 self._btn_cancel.setDefault(True)
                 self._btn_confirm.setAutoDefault(False)
+            elif getattr(capture, "project_plan", None):
+                plan = capture.project_plan
+                from app.screens.project_cache_dialog import label
+                kinds = ", ".join(dict.fromkeys(label(g.kind) for g in plan.groups))
+                self._scope_lbl.setTextFormat(Qt.PlainText)
+                self._scope_lbl.setText(str(plan.source.root) + "\n" + kinds + "\n" +
+                                        tr("The project stays protected. The next build or test may take longer."))
+                self._scope_lbl.show()
             else:
                 self._scope_lbl.hide()
             self._sub_lbl.setText(tr_count(

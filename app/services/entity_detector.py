@@ -4646,7 +4646,8 @@ def _retype_workspaces(ctx: "_DetectionContext", entities: list, log_fn):
 #      Version 3 results are migrated on restore for display only.
 #   5  Cleanup requires scan-time identity and the original classifier.
 #      No presentation migration can reconstruct those observations.
-CLASSIFIER_VERSION = 5
+#   6  Cache inspection requires protected project roots and a fresh S0.
+CLASSIFIER_VERSION = 6
 
 
 # Folder names explain content. They are not permission to remove it.
@@ -4707,6 +4708,12 @@ def _apply_cleanup_policy(ctx, entities, cloud_verified):
             root = ctx.path_index.get(norm)
             if root and (root.policy_code in unavailable or root.policy_code == "temp_root"):
                 reason = root.policy_code
+        if e.entity_type == "dev_project" and not e.removable_file_paths:
+            e.cache_inspectable = any(not f.is_dir and f.name.lower() in
+                                      {"pyproject.toml", "requirements.txt", "pubspec.yaml"}
+                                      for f in ctx.gather_direct(norm))
+            if e.cache_inspectable:
+                reason = reason or "project_content"
         content = "project_content" if cleanup_policy.is_project_content(e.path) else ""
         # Keep dependency validation bounded to the one tree it describes.
         dependency = leaf in ("node_modules", "packages", ".venv") and not e.removable_file_paths

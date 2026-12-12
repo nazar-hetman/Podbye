@@ -15,7 +15,7 @@ import time
 from types import MappingProxyType
 from app.models.deletion_scope import FileApproval, Selection
 from app.models.risk import normalize_risk
-from app.services import cleanup_policy, file_stamp
+from app.services import cleanup_policy, file_stamp, project_cache
 from app.services.keep_list import cleanup_settings_issue
 from app.services.workers import cleanup_lock, cleanup_revision, advance_cleanup_revision
 from dataclasses import dataclass, field
@@ -139,6 +139,13 @@ SCOPE_REASONS = {
 
 
 POLICY_REASONS = {
+    "unproven": "Review this item before cleanup.",
+    "git_unknown": "Git could not confirm that these files are ignored and untracked.",
+    "cache_location": "This location is synced, temporary or could not be verified.",
+    "owner_unknown": "The project may be in use.",
+    "wsl_unknown": "Could not verify whether WSL is using this project.",
+    "diagnostic_only": "Inspection only. Automatic recovery has not been verified.",
+    "project_stopped": "Stopped after an earlier item could not be moved.",
     "invalid_plan": "No verified cleanup plan. Scan again.",
     "incomplete_scope": "The scan did not verify every item. Scan again.",
     "unsupported_volume": "Cleanup requires a local fixed NTFS volume.",
@@ -180,10 +187,13 @@ class ScopeCapture(dict):
         self.cancelled = False
         self.plans = MappingProxyType({})
         self.cloud_paths = set()
+        self.project_plan = None
         self.revision = 0
 
 
 def _profile(path, row):
+    if project_cache.is_project_row(row):
+        return project_cache.PROFILE
     if row.get("entity_type") == "duplicate_group":
         return "duplicates"
     if cleanup_policy.is_temp_path(path):
@@ -202,6 +212,17 @@ def _policy_issue(path, row, profile, *, projects, roots, in_tree=False, permane
               or cleanup_settings_issue("permanent_retry" if permanent else "recycle", profile))
     if reason:
         return reason
+    if profile == project_cache.PROFILE:
+        from app.services.cloud_detector import cloud_matches
+        if (permanent or in_tree or row.get("policy_code") != project_cache.VERIFIED
+                or row.get("risk") != "Optional" or not projects.get("inspection")
+                or path not in projects["inspection"].members):
+            return "invalid_plan"
+        if roots is None or cloud_matches(path, roots) or cleanup_policy.is_temp_path(path):
+            return "cache_location"
+    elif project_cache.is_project_row(row) or (
+            profile in {"", "duplicates"} and project_cache.cache_path(path)):
+        return "project_content"
     if in_tree and cleanup_policy.is_temp_path(path):
         return "temp_root"
     if issue := cleanup_policy.dependency_issue(row, profile):
@@ -419,6 +440,16 @@ def capture_cleanup_scope(paths: list, exclude_by_path: dict | None = None, *,
     projects = {}
     if interrupted():
         return aborted()
+    if (isinstance(scan_scope, project_cache.Inspection)
+            or any(project_cache.is_project_row(r) for r in selection_scopes or ())):
+        try:
+            if not isinstance(scan_scope, project_cache.Inspection) or exclude_by_path:
+                raise ValueError("invalid_plan")
+            capture.project_plan = scan_scope.prepare(paths, selection_scopes, interrupted)
+            projects["inspection"] = capture.project_plan
+        except Exception as exc:
+            capture.reasons = {_scope_key(p): project_cache._reason(exc) for p in paths}
+            return capture
     selection = Selection(selection_scopes)
     rows = {}
     for path in paths:
@@ -475,7 +506,8 @@ def capture_cleanup_scope(paths: list, exclude_by_path: dict | None = None, *,
         progress(seen)
     if interrupted():
         return aborted()
-    capture.plans = MappingProxyType(plans)
+    if not capture.project_plan or not capture.reasons:
+        capture.plans = MappingProxyType(plans)
     return capture
 
 
@@ -941,12 +973,13 @@ class CleanupWorker(QThread):
         self._allow_cloud = allow_cloud
         self._capture = approved_scope if isinstance(approved_scope, ScopeCapture) else None
         self._plans = dict(self._capture.plans) if self._capture else {}
+        self._project = getattr(self._capture, "project_plan", None)
         self._revision = self._capture.revision if self._capture else -1
         self._temp_paths = {_scope_key(p) for p in temp_paths}
         self._temp_scan_scope = {_scope_key(p): t for p, t in (temp_scan_scope or {}).items()}
         self._cancel = False
         self._approved = {}
-        self._projects = {}
+        self._projects = {"inspection": self._project}
 
     @classmethod
     def for_permanent_retry(cls, candidates, *, session_is_current=None, parent=None):
@@ -1070,13 +1103,30 @@ class CleanupWorker(QThread):
                 cleanup_lock.release()
         result.cancelled = self._cancel
         result.unattempted = [p for p in self._paths if p not in result.policy_codes_by_path]
+        stopped = "project_stopped" if self._project and not result.session_changed else "session_changed"
         for path in result.unattempted:
-            result.policy_codes_by_path[path] = "cancelled" if self._cancel else "session_changed"
+            result.policy_codes_by_path[path] = "cancelled" if self._cancel else stopped
         if not self._cancel and not result.session_changed:
             self.progress.emit(len(self._paths), len(self._paths), "")
         self.finished.emit(result)
 
     def _execute(self, result):
+        if not self._project:
+            return self._execute_plan(result)
+        try:
+            if self._mode != self.MODE_RECYCLE or self._allow_cloud or self._capture.reasons:
+                raise ValueError("invalid_plan")
+            self._project.claim(self._paths, self._selection_scopes)
+        except ValueError:
+            for path in self._paths:
+                self._refuse(result, path, "invalid_plan")
+            return
+        try:
+            self._execute_plan(result)
+        finally:
+            self._project.close()
+
+    def _execute_plan(self, result):
         permanent = self._mode == self.MODE_PERMANENT
         if (self._mode not in {self.MODE_PERMANENT, self.MODE_RECYCLE}
                 or not callable(self._session_is_current)
@@ -1087,6 +1137,11 @@ class CleanupWorker(QThread):
             return
         self._paths = self._expanded_paths(result)
         if not self._paths or not self._check_session(result):
+            return
+        if self._project and (self._paths != list(self._project.members)
+                              or any(i.profile != project_cache.PROFILE for i in self._approved.values())):
+            for path in self._paths:
+                self._refuse(result, path, "invalid_plan")
             return
         totals = {}
         for item in self._approved.values():
@@ -1119,6 +1174,8 @@ class CleanupWorker(QThread):
             if issue:
                 stopped_roots[root] = issue
                 self._refuse(result, path, issue)
+                if self._project:
+                    break
                 continue
             if refusal:
                 self.log_line.emit(
@@ -1126,6 +1183,8 @@ class CleanupWorker(QThread):
                     "No automatic permanent deletion.")
                 result.skipped_not_recyclable[path] = refusal
                 result.policy_codes_by_path[path] = "quota" if refusal == "too_large" else refusal
+                if self._project:
+                    break
                 if (refusal in {"too_large", "bin_disabled"} and not item.provider
                         and item.risk == "Safe" and item.profile == "temp_file"
                         and not item.keeper and not cleanup_settings_issue("permanent_retry", item.profile)):
@@ -1152,7 +1211,11 @@ class CleanupWorker(QThread):
                     result.failed.append(path)
                     result.policy_codes_by_path[path] = (
                         "unverified" if "unverified" in err.lower() else "failed")
+                if self._project:
+                    break
             else:
+                if self._project:
+                    self._project.receipt(path)
                 _record_success(result, path, item.size, permanent=permanent)
                 result.policy_codes_by_path[path] = "deleted" if permanent else "recycled"
         if (not self._cancel and not result.session_changed
@@ -1190,6 +1253,11 @@ class CleanupWorker(QThread):
             return "sync_confirm"
         if is_kept(path):
             return "kept"
+        if self._project:
+            try:
+                self._project.check(path, roots, lambda: self._cancel)
+            except Exception as exc:
+                return project_cache._reason(exc)
         # Finish potentially slow provider queries before comparing copies.
         if item.keeper:
             problem = _keeper_issue(path, item.keeper, item.keeper_token, lambda: self._cancel)

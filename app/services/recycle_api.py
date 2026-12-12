@@ -21,6 +21,7 @@ def _make_sink(pythoncom, shell):
             self._wrap_(self)
             self.recycled = False
             self.refused = False
+            self.hr = None
 
         def PreDeleteItem(self, flags, item):
             # TSF_DELETE_RECYCLE_IF_POSSIBLE. Raise a COM failure: merely
@@ -30,7 +31,8 @@ def _make_sink(pythoncom, shell):
                 raise COMException("Permanent fallback refused", scode=-2147467260)  # E_ABORT
 
         def PostDeleteItem(self, flags, item, result, recycled_item):
-            self.recycled = result >= 0 and recycled_item is not None
+            self.hr = result & 0xFFFFFFFF
+            self.recycled = self.hr < 0x80000000 and recycled_item is not None
 
         def _noop(self, *args):
             pass
@@ -61,13 +63,17 @@ def recycle_one(path: str) -> str | None:
         item = shell.SHCreateItemFromParsingName(os.path.abspath(path), None, shell.IID_IShellItem)
         operation.DeleteItem(item, wrapped)
         result = operation.PerformOperations()
+        if sink.hr is not None and sink.hr >= 0x80000000:
+            return f"Recycling failed (error 0x{sink.hr:08x})"
         if result or operation.GetAnyOperationsAborted() or sink.refused:
             return "Recycling refused or aborted by Windows"
         if not sink.recycled:
             return "Windows did not confirm an item in the Recycle Bin; recovery is unverified"
         return None
     except Exception as exc:
-        return str(exc)
+        if exc.args and isinstance(exc.args[0], int):
+            return f"Recycling failed (error 0x{exc.args[0] & 0xFFFFFFFF:08x}): {exc}"
+        return str(exc) or "Recycling failed"
     finally:
         if initialized:
             pythoncom.CoUninitialize()

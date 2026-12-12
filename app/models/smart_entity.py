@@ -424,6 +424,7 @@ class SmartEntity:
     policy_code: str = ""
     rule_id: str = ""
     dependency_stamp: str = ""
+    cache_inspectable: bool = False
 
     def __post_init__(self):
         if not self.risk:
@@ -523,6 +524,7 @@ class SmartEntity:
             "risk": self.risk,
             "policy_code": self.policy_code,
             "rule_id": self.rule_id,
+            "cache_inspectable": self.cache_inspectable,
             "dependency_stamp": self.dependency_stamp,
             "source_rule": f"entity detection: {self.entity_type}",
             "risk_reason": str(self.risk_reason),

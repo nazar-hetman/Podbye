@@ -33,7 +33,7 @@ _CREDENTIALS = {"identities", "crypto", "protect", "vault", "credentials",
 _SOURCE = {".ts", ".tsx", ".js", ".jsx", ".py", ".cpp", ".cs", ".go", ".rs", ".php"}
 _DATA = {".db", ".sqlite", ".sqlite3", ".dump", ".bak", ".snap"}
 PROJECT_FILES = {
-    "package.json", "pnpm-lock.yaml", "yarn.lock", "package-lock.json",
+    "pubspec.yaml", "package.json", "pnpm-lock.yaml", "yarn.lock", "package-lock.json",
     "pyproject.toml", "requirements.txt", "poetry.lock", "pdm.lock",
     "cargo.toml", "cargo.lock", "go.mod", "go.sum", "pom.xml",
     "build.gradle", "settings.gradle", "composer.json", "gemfile",
@@ -323,6 +323,8 @@ def _guard(path, risk, code, rule, cloud, entity_type):
     if entity_type == "duplicate_group":
         return "Review", code or "unproven"
     if risk == "Safe" and code == "verified_temp" and rule == "temp_file":
+        return risk, code
+    if risk == "Optional" and code == "verified_project_cache" and rule == "project_cache":
         return risk, code
     if risk == "Optional" and code == "dependency" and rule in _DEPENDENCIES.values():
         return risk, code

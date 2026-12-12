@@ -27,6 +27,7 @@ _EXPECTED_KEYS = {
     # breakdown, this one can produce a finding with an action.
     "component_roles",
     "component_roles_version",
+    "project_cache",
 }
 
 

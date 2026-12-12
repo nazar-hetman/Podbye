@@ -169,6 +169,7 @@ def _entity_from_dict(ed: dict) -> SmartEntity:
         origin=ed.get("origin", ""),
         policy_code=ed.get("policy_code", ""),
         rule_id=ed.get("rule_id", ""),
+        cache_inspectable=bool(ed.get("cache_inspectable")),
         dependency_stamp=ed.get("dependency_stamp", ""),
     )
 
@@ -308,6 +309,8 @@ class ScanState(QObject):
 
         # Smart mode entity storage
         self._entities: list[SmartEntity] = []
+        self.project_inspection = None
+        self._retained_copies = set()
         self._entity_dict_cache: list[dict] = []
         self._entity_dict_dirty: bool = True
 
@@ -460,7 +463,12 @@ class ScanState(QObject):
     def cleanup_context(self) -> tuple[str, int, int]:
         return (*self.session_context, self._cleanup_revision)
 
+    def project_keepers(self):
+        return self._retained_copies.union(
+            e.path for e in self._entities if e.entity_type == "duplicate_group")
+
     def _advance_cleanup_revision(self):
+        self.project_inspection = None
         self._cleanup_invalidated.set()
         self._cleanup_invalidated = threading.Event()
         self._cleanup_revision += 1
@@ -624,6 +632,8 @@ class ScanState(QObject):
             changed = False
             if e.entity_type == "duplicate_group" and e.removable_duplicate_paths:
                 remaining = [p for p in e.removable_duplicate_paths if not cleaned(p)]
+                if len(remaining) != len(e.removable_duplicate_paths):
+                    self._retained_copies.add(e.path)
                 if not remaining:
                     continue
                 if len(remaining) != len(e.removable_duplicate_paths):
@@ -879,6 +889,7 @@ class ScanState(QObject):
         self._dict_cache.clear()
         self._dict_cache_dirty = True
         self._entities.clear()
+        self._retained_copies.clear()
         self._entity_dict_cache.clear()
         self._entity_dict_dirty = True
         self._skipped_entries.clear()

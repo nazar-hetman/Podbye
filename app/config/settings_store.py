@@ -86,7 +86,7 @@ _DEFAULTS = {
 
 _ACTION_IDS = frozenset({"recycle", "permanent_retry", "empty_bin"})
 _PROFILE_IDS = frozenset({"temp_file", "dep_nuget", "dep_node", "dep_venv",
-                          "duplicates", "browser_cache", "crash_dumps", "gpu_cache"})
+                          "duplicates", "browser_cache", "crash_dumps", "gpu_cache", "project_cache"})
 _SAFETY_KEYS = ("kept_paths", "sync_roots", "cleanup_disabled_actions",
                 "cleanup_disabled_profiles", "cleanup_settings_version")
 

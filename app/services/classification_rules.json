@@ -1,4 +1,11 @@
 {
+  "project_cache": {
+    "version": 1,
+    "python": {"markers": ["pyproject.toml", "requirements.txt"], "directory": "__pycache__", "tag": "312", "action": "recycle"},
+    "flutter_tests": {"markers": ["pubspec.yaml", "pubspec.lock"], "directory": "build/test_cache/build", "flutter": "3.50.0", "dart": "3.14.0", "kernel": 141, "action": "recycle"},
+    "flutter_build": {"directory": ".dart_tool/flutter_build", "action": "inspect"},
+    "android_libs": {"directory": "build/app/intermediates/merged_native_libs", "action": "inspect"}
+  },
   "app_markers": {
     "steam_appid.txt": {
       "type": "game",
@@ -237,6 +244,10 @@
       "name": null
     },
     "requirements.txt": {
+      "type": "dev_project",
+      "name": null
+    },
+    "pubspec.yaml": {
       "type": "dev_project",
       "name": null
     },

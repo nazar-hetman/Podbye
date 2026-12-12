@@ -767,6 +767,28 @@ Findings and Quick Cleanup may offer a reduced list of independent, verified Saf
 
 Only a known quota refusal or disabled Recycle Bin can lead to a separate, explicitly confirmed permanent retry for eligible Safe temporary files. `delete_verified` keeps the ancestor handles open, checks the final handle against the original observation, then requests deletion on that handle. Failure never falls back to deleting by name.
 
+### Protected project caches
+
+The normal scan only records whether the protected project can offer inspection.
+Opening **Inspect project cache** starts a separate background check. The cache
+sizes belong to the existing project and do not add a second finding to the map.
+
+1. **Inspection.** `project_cache.py` identifies cache units from the bundled
+   profiles in `classification_rules.json`. One unit is a Python `__pycache__`
+   directory or the Flutter test cache. The snapshot includes preserved entries.
+   Only verified candidates contribute to the selectable size.
+2. **Confirmation.** The user chooses complete units within one project.
+   `project_git.py` checks Git configuration, the index, HEAD and the source of
+   ignore rules at inspection and again before approval. It uses the system
+   installation of Git for Windows. A saved result cannot recreate this approval.
+3. **Execution.** A single-use plan rechecks the selected units, watches the
+   active directory and compares Git metadata before each Shell request.
+   Changes, loss of verification or a failed move stop the remaining work.
+   There is no permanent retry. Already recycled files remain in the Recycle Bin.
+
+See [supported profiles](README.md#project-cache-inspection) and the
+[Windows test procedure](DEVELOPMENT.md#verifying-project-caches-on-windows).
+
 ### Performance checks
 
 Measure traversal, grouping, snapshot creation and confirmation separately. Include process startup and shutdown in elapsed time and report peak memory across the process group. Compare ordered findings and test cancellation and resume on both a single large directory and a nested tree.

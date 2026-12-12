@@ -2200,6 +2200,7 @@ class _PreallocDetailPanel(QWidget):
     click in the old _clear_detail_panel() + _build_detail_content() approach.
     """
 
+    inspect_cache = Signal(object)
     part_clicked = Signal(int)          # source row — open that part
     part_toggled = Signal(int, bool)    # source row, checked — arm it
     parts_select_all = Signal()
@@ -2706,6 +2707,10 @@ class _PreallocDetailPanel(QWidget):
         action_stack = QVBoxLayout()
         action_stack.setSpacing(6)
 
+        self._inspect_cache = QPushButton(tr("Inspect project cache"))
+        self._inspect_cache.hide()
+        self._inspect_cache.clicked.connect(lambda: self.inspect_cache.emit(self._current_entity))
+        action_stack.addWidget(self._inspect_cache)
         self._btn_recycle = QPushButton(tr("Move to Recycle Bin"))
         self._btn_recycle.setObjectName("Primary")
         self._btn_recycle.setCursor(Qt.PointingHandCursor)
@@ -3973,6 +3978,7 @@ class _PreallocDetailPanel(QWidget):
             entity.get("ai_error", ""),
             entity.get("recommendation", ""),
             entity.get("dup_reclaimable", 0),
+            entity.get("cache_inspectable", False),
             tuple(entity.get("removable_duplicate_paths") or []),
             entity.get("category", ""),
             entity.get("entity_type", ""),
@@ -4276,6 +4282,9 @@ class _PreallocDetailPanel(QWidget):
         # Asserted rather than recomputed: _destructive_action is what the
         # contents section reads, and the two must never part company.
         assert allow_recycle == (self._destructive_action(entity) == "recycle")
+        self._inspect_cache.setVisible(bool(has_path and entity.get("cache_inspectable")
+                                            and entity.get("entity_type") == "dev_project"
+                                            and not is_group and actionability != "kept"))
         self._btn_recycle.setVisible(allow_recycle)
         unavailable = cleanup_unavailable("recycle", entity.get("rule_id", ""))
         self._btn_recycle.setEnabled(allow_recycle and not unavailable)
@@ -5273,6 +5282,7 @@ class CategoryDetailView(QFrame):
         self._detail_widget = self._right_sidebar.detail_widget
         # Arming and opening both come from rows the inspector owns now, so
         # they arrive as signals from it rather than from a pane of our own.
+        self._detail_widget.inspect_cache.connect(self._inspect_project_cache)
         self._detail_widget.part_clicked.connect(self._select_source_row)
         self._detail_widget.part_toggled.connect(self._set_checked_state)
         self._detail_widget.parts_select_all.connect(self._select_all_parts)
@@ -5802,6 +5812,16 @@ class CategoryDetailView(QFrame):
         checked = self._model.checked_entities()
         if self._run_cleanup(checked):
             self._clear_selection_state()
+
+    def _inspect_project_cache(self, entity):
+        from app.screens.project_cache_dialog import ProjectCacheDialog
+        state = self._scan_state
+        if (not state or self._session_context != state.session_context
+                or not entity.get("cache_inspectable") or self._inspected_row(entity) < 0
+                or not state.cleanup_scope_available()):
+            QMessageBox.information(self, tr("Inspect project cache"), tr("Scan again before cleaning up"))
+            return
+        ProjectCacheDialog(entity["path"], state, self).exec()
 
     def _show_selected_cleanup(self, entity: dict):
         if self._run_cleanup([entity]):

@@ -51,6 +51,34 @@ app can scan a large folder, cancel, resume and exit without leaving helper
 processes running. Verify Recycle Bin receipts and restore only with disposable
 files. Check cloud-root discovery separately with a configured sync provider.
 
+### Verifying project caches on Windows
+
+Use a standard user, Windows, CPython 3.12 and a machine installation of Git for Windows.
+Use a disposable local NTFS checkout outside Temp and synced folders for manual checks.
+Other platforms and Python versions skip the automated cache profile tests.
+Run `python -m pytest tests/test_project_cache.py`. The tests substitute Shell operations and
+cloud discovery. They verify the selection, the existing confirmation dialog and the cleanup worker.
+If a sandbox forbids hard links, the corresponding test simulates the NTFS link count.
+
+Before distributing a new cache profile, also exercise the packaged app in an isolated Windows VM.
+
+1. Commit the project manifest, sources and ignore rules. Leave the generated files untracked.
+   Run CPython 3.12 imports, or run Flutter 3.50.0 tests with and without a Dart define to produce
+   two kernels. Save checksums for sources, settings, signing material and existing release outputs.
+2. Open the project in Findings. Verify empty initial selection, sizes, nested paths, Keep,
+   cloud refusal and refusal while a build is running. The project itself must remain protected.
+3. Recycle one group. Verify actual Shell receipts and restore the fixtures from the Recycle Bin.
+   Repeat with cancellation after one successful move. Re-run imports or both Flutter test commands.
+   Confirm that the caches regenerate and all preserved files retain their original checksums.
+4. Introduce a staged file, a nested repository and an extra user file in separate runs.
+   Change an ignore rule after confirmation. Verify refusal without permanent retry.
+   Check history on cancellation, a policy refusal and a quota failure. Verify that a
+   duplicate row cannot remove a reserved cache file. Run `pytest .` from the parent of
+   the disposable project and confirm that selection is blocked during discovery.
+
+Run the regular Qt and non-Qt suites. Include the junction cases on a host where the test user may
+create junctions. Never use a developer's worktree as a deletion fixture.
+
 ## Project structure
 
 - `app/` — application UI, models, services, and localization resources.

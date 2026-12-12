@@ -253,6 +253,10 @@ def has_streams(path: str) -> bool:
     """Additional NTFS data streams disqualify duplicate cleanup."""
     if path_issue(path):
         raise OSError("Cannot verify stream ownership")
+    return _extra_streams(path)
+
+
+def _extra_streams(path):
     try:
         streams = win32file.FindStreams(path)
     except _ERRORS as exc:
@@ -278,3 +282,25 @@ def temp_header(path: str) -> tuple[bytes, str]:
             handle.Close()
     except _ERRORS as exc:
         return b"", "busy" if getattr(exc, "winerror", None) == 32 else "unreadable"
+
+
+def cache_header(path: str):
+    """Read a single-link cache file without allowing a concurrent writer."""
+    parent = file_token(os.path.dirname(path))
+    if not parent:
+        raise OSError("Unverified parent")
+    try:
+        handle = _open(path, win32con.GENERIC_READ | win32con.DELETE, win32con.FILE_SHARE_READ)
+        try:
+            token, issue = _observe_handle(handle, path, parent, require_directory=False)
+            if issue or not token:
+                raise ValueError(issue or "unreadable")
+            size = _info(handle, _STANDARD)[1]
+            if _extra_streams(path):
+                raise ValueError("streams")
+            _, data = win32file.ReadFile(handle, 32)
+            return token, data, size
+        finally:
+            handle.Close()
+    except _ERRORS as exc:
+        raise ValueError("busy" if getattr(exc, "winerror", None) == 32 else "unreadable") from exc

@@ -39,6 +39,7 @@ The Windows builds are unsigned, so SmartScreen may show a warning. Download onl
 | Quick Cleanup | Review common cleanup targets without starting a full storage analysis. |
 | Duplicate detection | Find duplicate files and review which copies Podbye proposes to keep or remove. |
 | Keep and protection | Mark important paths to keep and review protected or uncertain items. |
+| [Project caches](#project-cache-inspection) (development build) | Inspect protected projects and choose verified Python bytecode or Flutter test files for recycling. |
 | Cleanup history | See previous operations and distinguish recycled bytes from permanently deleted bytes. |
 | Startup management | Understand startup entries and disable or re-enable supported user-level entries. |
 | Optional local AI | Ask for explanations using a local or private-LAN AI runtime. |
@@ -107,6 +108,27 @@ If the Recycle Bin is disabled or the selection exceeds its quota, **Review perm
 Podbye requires explicit acknowledgment before recycling recognized cloud-synced files. Removing a synced file can also remove its cloud copy. Add custom sync locations in Settings. If Windows cannot report sync roots reliably, cleanup is blocked. Providers that do not register their locations can still go undetected.
 
 History distinguishes successful recycling from permanent deletion. Recycled files can still occupy disk space. Podbye reports the sizes of processed items, not a measurement of actual free space gained.
+
+### Project cache inspection
+
+After a fresh scan, open a supported **Development Project** and choose **Inspect project cache**.
+The project stays protected. Expand a category to see the individual directories and files.
+Nothing is selected by default. **Check again** replaces the last inspection. Review the exact list
+before sending files to the Recycle Bin. Confirmation is always required. The next test run or
+import may take longer. Each action covers one project. The available size counts only the
+files you can select, and excludes diagnostic folders and preserved files.
+
+* The initial profiles cover timestamp-based CPython 3.12 bytecode with a matching source and
+  Flutter 3.50.0 / Dart 3.14.0 test kernels. Flutter build data and merged Android libraries are
+  shown for inspection only. Installed environments, dependencies and release outputs stay out.
+* This action needs an ordinary local Git checkout on NTFS and a machine installation of Git for
+  Windows. A project `.gitignore` must cover the file, which must also be absent from the index
+  and HEAD. If a check fails, review the reason shown next to the folder. After a build or test
+  finishes, choose **Check again**.
+  Linked worktrees, incomplete Git evidence, sync locations, busy or unverified build environments
+  (including running WSL) can prevent selection. Podbye never runs the project's build commands.
+* A changed group or a failed move stops the project plan. Previously moved files stay in the
+  Recycle Bin. There is no permanent retry for project caches. Reinspect before continuing.
 
 ### Large and interrupted scans
 
