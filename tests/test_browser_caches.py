@@ -56,16 +56,16 @@ def _entities():
     return detect_entities(_tree(), "C:/", log_fn=lambda _m: None)
 
 
-def test_caches_are_offered_as_safe():
+def test_caches_are_measured_without_cleanup_until_verified():
     caches = [e for e in _entities() if e.entity_type == "cache_folder"]
     assert caches, "no browser cache separated from the profile"
-    assert all(e.risk == "Safe" for e in caches)
+    assert all(e.risk == "Protected" and e.policy_code == "disabled" for e in caches)
 
 
 def test_service_worker_cachestorage_is_separated():
     """The single biggest one — 613 MB on the real profile."""
     hits = [e for e in _entities() if _norm(e.path).endswith("service worker/cachestorage")]
-    assert hits and hits[0].risk == "Safe"
+    assert hits and hits[0].actionability == "protected"
 
 
 def test_service_worker_database_is_not_treated_as_cache():

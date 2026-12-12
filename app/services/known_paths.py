@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 
 from app.models.risk import (
-    RISK_SAFE, RISK_OPTIONAL, RISK_PROTECTED, risk_sort_index,
+    RISK_REVIEW, RISK_OPTIONAL, RISK_PROTECTED, risk_sort_index,
 )
 
 _LOCAL = (os.environ.get("LOCALAPPDATA") or "").replace("\\", "/").lower()
@@ -48,22 +48,22 @@ def _rules() -> list[dict]:
 
     if _LOCAL:
         add(f"{_LOCAL}/microsoft/windows/explorer", "cache_folder",
-            "Thumbnail & icon cache", RISK_SAFE,
+            "Thumbnail & icon cache", RISK_PROTECTED,
             "Windows thumbnail and icon cache — rebuilt automatically the next "
             "time you browse folders")
         add(f"{_LOCAL}/microsoft/windows/inetcache", "cache_folder",
-            "Internet file cache", RISK_SAFE,
+            "Internet file cache", RISK_PROTECTED,
             "Temporary internet files — regenerated as you browse")
-        add(f"{_LOCAL}/crashdumps", "log_folder", "Crash dumps", RISK_SAFE,
-            "Crash dumps kept for troubleshooting — safe to clear")
-        add(f"{_LOCAL}/d3dscache", "shader_cache", "DirectX shader cache", RISK_SAFE,
+        add(f"{_LOCAL}/crashdumps", "log_folder", "Crash dumps", RISK_PROTECTED,
+            "Crash dumps kept for troubleshooting")
+        add(f"{_LOCAL}/d3dscache", "shader_cache", "DirectX shader cache", RISK_PROTECTED,
             "DirectX shader cache — rebuilt by games automatically")
-        add(f"{_LOCAL}/pip/cache", "dev_artifacts", "pip download cache", RISK_SAFE,
+        add(f"{_LOCAL}/pip/cache", "dev_artifacts", "pip download cache", RISK_REVIEW,
             "Python package download cache — re-downloaded on demand")
-        add(f"{_LOCAL}/yarn/cache", "dev_artifacts", "Yarn cache", RISK_SAFE,
+        add(f"{_LOCAL}/yarn/cache", "dev_artifacts", "Yarn cache", RISK_REVIEW,
             "Yarn package cache — restored by a reinstall")
     if _ROAM:
-        add(f"{_ROAM}/npm-cache", "dev_artifacts", "npm cache", RISK_SAFE,
+        add(f"{_ROAM}/npm-cache", "dev_artifacts", "npm cache", RISK_REVIEW,
             "npm package cache — restored by a reinstall")
     if _PDATA:
         # NOT Safe: Windows uses this to repair/modify installed programs.

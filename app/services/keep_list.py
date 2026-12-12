@@ -79,6 +79,32 @@ def _ensure_store():
     return _store
 
 
+def cleanup_settings_issue(action: str, profile: str = "") -> str:
+    """A missing or unreadable policy must never grant cleanup permission."""
+    from app.config.settings_store import _ACTION_IDS, _PROFILE_IDS
+    with _lock:
+        store = _ensure_store()
+        if (action not in _ACTION_IDS or (profile and profile not in _PROFILE_IDS)
+                or store.get("cleanup_settings_version") != 1):
+            return "disabled"
+        issues = store.cleanup_issues()
+        if issues:
+            return issues[0]
+        if (action in store.get("cleanup_disabled_actions")
+                or profile in store.get("cleanup_disabled_profiles")):
+            return "disabled"
+    return ""
+
+
+def sync_roots() -> tuple[str, ...]:
+    """Manual sync locations are separate from permanent Keep exclusions."""
+    with _lock:
+        store = _ensure_store()
+        if not hasattr(store, "cleanup_issues") or store.cleanup_issues():
+            raise OSError("Cloud-sync locations could not be verified.")
+        return tuple(store.get("sync_roots"))
+
+
 def _read() -> list[str]:
     """The stored paths, as the user gave them.
 
@@ -86,6 +112,8 @@ def _read() -> list[str]:
     Settings, and "E:/Example Project" turning into "e:/example project" reads as
     Podbye having mangled something. Comparison normalises both sides instead.
     """
+    # Preserve all readable exclusions for display, even if other entries
+    # were damaged. The executor separately requires cleanup_settings_issue.
     raw = _ensure_store().get(_SETTING, []) or []
     if not isinstance(raw, list):
         return []

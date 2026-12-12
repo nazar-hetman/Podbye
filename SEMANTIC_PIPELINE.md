@@ -1,5 +1,15 @@
 # Podbye Semantic Pipeline Architecture
 
+## Cleanup contract
+
+A finding describes storage ownership. Cleanup uses a separate, short-lived plan.
+
+1. **Scan (S0).** The scanner and Quick Cleanup use the same NTFS observation code in `app/services/file_stamp.py`. A file token incorporates the ancestor chain. Missing information allows inspection only. Full snapshots carry the observation format version and tokens.
+2. **Review (S1).** `capture_cleanup_scope` applies the current selection, Keep marks, exclusions and policy to the scan observations. It freezes individual file approvals and binds them to the current session, cleanup revision, sync roots and any retained duplicate. Folder membership changes invalidate the affected selection.
+3. **Execution (S2).** `CleanupWorker` serializes writes with other cleanup operations. It rechecks the approved members individually and sends only files to the Shell. It never expands a folder again. Unknown recycle policy or missing receipts cannot trigger permanent deletion. A confirmed permanent retry uses the original approval and a known refusal for a verified temporary file.
+
+The checks reduce the interval in which a path can change. Shell operations still use paths and cannot guarantee an atomic check and recycle. Validate real Shell receipts, restore behavior and sync-root discovery on a disposable Windows profile before release.
+
 ## Overview
 
 The Podbye scanning system transforms raw filesystem enumeration into **semantic storage intelligence**. Instead of dumping millions of files into the UI, Podbye detects and presents **meaningful entities** organized in a clear hierarchy.

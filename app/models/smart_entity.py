@@ -420,6 +420,10 @@ class SmartEntity:
     # Computed
     size: str = ""
     age: str = ""
+    # A classification is not an execution capability. Revalidate before use.
+    policy_code: str = ""
+    rule_id: str = ""
+    dependency_stamp: str = ""
 
     def __post_init__(self):
         if not self.risk:
@@ -517,6 +521,9 @@ class SmartEntity:
             "reclaimable_bytes": reclaimable,
             "age": self.age,
             "risk": self.risk,
+            "policy_code": self.policy_code,
+            "rule_id": self.rule_id,
+            "dependency_stamp": self.dependency_stamp,
             "source_rule": f"entity detection: {self.entity_type}",
             "risk_reason": str(self.risk_reason),
             # The template and its values, so the explanation can be

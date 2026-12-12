@@ -43,7 +43,7 @@ def v3(monkeypatch):
     f3, e3 = _classify(monkeypatch, version=3)
     f4, e4 = _classify(monkeypatch, version=4)
     data = _saved(f3, e3, 3)
-    current = _saved(f4, e4, CLASSIFIER_VERSION)
+    current = _saved(f4, e4, 4)
     _store(data)
     return data, current
 
@@ -58,7 +58,7 @@ def test_history_record_and_last_run_summary_match_findings(v3):
         shown = session_store.with_current_classification(record, last_run=last_run)
         assert shown["risk_totals"] == risk
         assert shown["total_reclaimable_bytes"] == reclaimable
-        # The same numbers a current scan of the same tree saves.
+        # The same numbers as the historical v4 presentation.
         assert shown["risk_totals"] == current["risk_totals"]
         assert shown["total_reclaimable_bytes"] == current["total_reclaimable_bytes"]
         # Everything else is the record as saved.

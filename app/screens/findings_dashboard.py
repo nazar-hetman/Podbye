@@ -35,12 +35,12 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from app.widgets.pills import Badge
 from app.models.finding import _format_size
 from app.themes.theme_manager import get_category_colors, get_palette
-from app.screens.cleanup_dialog import CleanupConfirmDialog
+from app.screens.cleanup_dialog import CleanupConfirmDialog, cleanup_unavailable
 from app.models.findings_table_model import (
     FindingsTableModel, FindingsFilterProxy, COL_CHECK, COL_NAME,
 )
 from app.models.risk import (
-    RISK_ORDER, normalize_risk, risk_fg as _risk_fg, risk_variant as _risk_variant,  # noqa: E501
+    RISK_ORDER, allows_bulk_cleanup, normalize_risk, risk_fg as _risk_fg, risk_variant as _risk_variant,  # noqa: E501
 )
 from app.models.smart_entity import actionability_for_type
 from app.models.entity_grouping import (group_entities, group_label,
@@ -3718,14 +3718,14 @@ class _PreallocDetailPanel(QWidget):
         else:
             self._checked_files.discard(path)
         self.file_selection_changed.emit(self._current_entity, sorted(self._checked_files))
-        self._btn_recycle.setEnabled(bool(self._checked_files))
+        self._btn_recycle.setEnabled(bool(self._checked_files) and not cleanup_unavailable())
         self._render_contents()
 
     def set_file_selection(self, paths):
         """Mirror model selection without turning an empty subset into a folder."""
         self._file_selection_active = paths is not None
         self._checked_files = set(paths or [])
-        self._btn_recycle.setEnabled(paths is None or bool(paths))
+        self._btn_recycle.setEnabled((paths is None or bool(paths)) and not cleanup_unavailable())
         self._render_contents()
 
     def _on_content_clicked(self, path: str):
@@ -4277,7 +4277,9 @@ class _PreallocDetailPanel(QWidget):
         # contents section reads, and the two must never part company.
         assert allow_recycle == (self._destructive_action(entity) == "recycle")
         self._btn_recycle.setVisible(allow_recycle)
-        self._btn_recycle.setEnabled(allow_recycle)
+        unavailable = cleanup_unavailable("recycle", entity.get("rule_id", ""))
+        self._btn_recycle.setEnabled(allow_recycle and not unavailable)
+        self._btn_recycle.setToolTip(unavailable)
         self._state_workspace_note(is_workspace)
         self._state_scope(entity, allow_recycle)
         # Only offer Deep Uninstall when an uninstaller actually exists. Plenty
@@ -5012,6 +5014,7 @@ class CategoryDetailView(QFrame):
         self.entities: list = []
         self._scan_state = None
         self._session_context = None
+        self._category_revision = 0
         self._selected_path: str = ""
         # What the inspector is showing, and how it got there. Equal to
         # the selection until someone drills into an item.
@@ -5330,7 +5333,13 @@ class CategoryDetailView(QFrame):
         """Set the category and entities to display."""
         self._session_context = getattr(self._scan_state, "session_context", None)
         if self._session_context is not None:
-            entities = [dict(entity, _session_context=self._session_context) for entity in entities]
+            self._category_revision += 1
+            entities = [
+                dict(entity, _session_context=self._session_context,
+                     _cleanup_row=(self._session_context, self._category_revision,
+                                   entity.get("entity_type"), row))
+                for row, entity in enumerate(entities)
+            ]
         self.category = category
         self.entities = entities
         self._selected_path = ""
@@ -5443,7 +5452,7 @@ class CategoryDetailView(QFrame):
             entity = self._model.get_entity(src)
             if not entity:
                 continue
-            if _entity_actionability(entity) in ("protected", "kept"):
+            if not allows_bulk_cleanup(entity) or _entity_actionability(entity) != "recycle":
                 continue
             rows.add(src)
         return rows
@@ -5542,14 +5551,7 @@ class CategoryDetailView(QFrame):
         path = self._inspected_path or self._selected_path
         if panel is None or not path:
             return
-        row = self._model.row_for_entity({"path": path})
-        if row < 0:
-            for candidate in range(self._model.rowCount()):
-                entity = self._model.get_entity(candidate)
-                if (entity and entity.get("path", "") == path
-                        and entity.get("entity_type") == panel._current_entity.get("entity_type")):
-                    row = candidate
-                    break
+        row = self._inspected_row(panel._current_entity)
         panel.set_armed(row >= 0 and self._model.is_checked(row))
         panel.set_file_selection(self._model.file_selection(row) if row >= 0 else None)
 
@@ -5788,7 +5790,9 @@ class CategoryDetailView(QFrame):
             self._sel_count_lbl.setText(tr("{n} selected", n=count))
             self._sel_size_lbl.setText(f"· {_format_size(total_size)}")
             self._btn_clear_sel.setVisible(True)
-            self._btn_clean.setEnabled(True)
+            unavailable = cleanup_unavailable()
+            self._btn_clean.setEnabled(not unavailable)
+            self._btn_clean.setToolTip(unavailable)
 
     def _clear_selection_state(self):
         self._model.clear_checked()
@@ -5807,18 +5811,25 @@ class CategoryDetailView(QFrame):
                 self._sync_row_selection()
                 self._clear_detail_sidebar()
 
+    def _inspected_row(self, entity: dict) -> int:
+        """The inspector copies rows. A path alone can identify several groups."""
+        key = entity.get("_cleanup_row")
+        matches = [
+            row for row in self._model.rows_for_path(entity.get("path", ""))
+            if self._model.get_entity(row).get("entity_type") == entity.get("entity_type")
+            and self._model.get_entity(row).get("_cleanup_row") == key
+        ]
+        return matches[0] if len(matches) == 1 else -1
+
     def _on_file_selection_changed(self, entity: dict, paths: list[str]):
         if entity.get("_session_context") != self._session_context:
             return
-        for row in range(self._model.rowCount()):
-            candidate = self._model.get_entity(row)
-            if (candidate.get("path"), candidate.get("entity_type")) == (
-                    entity.get("path"), entity.get("entity_type")):
-                self._model.set_file_selection(row, paths)
-                return
+        row = self._inspected_row(entity)
+        if row >= 0:
+            self._model.set_file_selection(row, paths)
 
     def _run_cleanup(self, items: list[dict]) -> bool:
-        if not items or not self._scan_state:
+        if not items or not self._scan_state or cleanup_unavailable():
             return False
         # Recycling into a bin that is midway through being emptied races the
         # shell for the same files and leaves the counts on two screens
@@ -5831,8 +5842,11 @@ class CategoryDetailView(QFrame):
                    "then try again."))
             return False
         context = self._session_context
+        revision = getattr(self._scan_state, "cleanup_context", None)
         if (context is None or context != self._scan_state.session_context
-                or any(item.get("_session_context") != context for item in items)):
+                or any(item.get("_session_context") != context
+                       or ("_cleanup_row" in item and self._inspected_row(item) < 0)
+                       for item in items)):
             return False
         # Results reopened from History carry the verdicts they were saved
         # with. From an older classifier they are not trusted to delete from;
@@ -5850,20 +5864,20 @@ class CategoryDetailView(QFrame):
         if gate == STALE:
             answer = QMessageBox.question(
                 self, tr("These results are more than a day old"),
-                tr("Files may have changed since this scan, and folders are "
-                   "moved whole. Scanning again is safer. Clean up from these "
+                tr("Files may have changed since this scan. Scanning again is safer. Clean up from these "
                    "results anyway?"),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer != QMessageBox.Yes:
                 return False
-        if self._scan_state.session_context != context:
+        if (self._scan_state.session_context != context
+                or revision != getattr(self._scan_state, "cleanup_context", None)):
             return False
         def _log(msg: str):
             if hasattr(self._scan_state, "log_line"):
                 self._scan_state.log_line.emit(msg)
         # With confirmation turned off ("Don't ask again"), the dialog still
         # opens for progress and result, and auto-starts only a selection of
-        # Safe and Optional items outside any cloud folder; anything else is
+        # Safe items outside any cloud folder; anything else is
         # asked about. The dialog decides that, not this call.
         store = getattr(self._scan_state, "_settings_store", None)
         confirm = store.get("confirm_risky_cleanup", True) if store else True
@@ -5873,18 +5887,14 @@ class CategoryDetailView(QFrame):
             session_id=context[0],
             session_context=context,
             log_fn=_log,
-            auto_confirm=not confirm,
+            auto_confirm=not confirm and gate != STALE,
             parent=self,
         )
         dlg.exec()
         result = dlg.cleanup_result()
         if result and result.succeeded and self._scan_state.session_context == context:
-            # Remove the cleaned rows from THIS category view immediately so the
-            # user can't re-click cleanup on items that are already gone.
-            self._model.remove_cleaned(result.succeeded, bytes_by_path=result.bytes_by_path)
-            self._rebuild_entity_rows()
-            self._update_footer()
-            self._clear_detail_sidebar()
+            # ScanState applied the receipt and notified the category view.
+            # A second per-path subtraction here would corrupt partial totals.
             permanently_deleted = set(getattr(result, "not_recycled", ()))
             recycled = [path for path in result.succeeded if path not in permanently_deleted]
             freed = _format_size(sum(result.bytes_by_path.get(path, 0) for path in recycled)
@@ -6323,18 +6333,17 @@ class CategoryDetailView(QFrame):
         if thing is None:
             return
         rows = {r for r, e in zip(thing["rows"], thing["parts"])
-                if r >= 0 and _entity_actionability(e)
-                not in ("protected", "kept")}
+                if r >= 0 and allows_bulk_cleanup(e) and _entity_actionability(e) == "recycle"}
         if rows:
             self._model.set_checked_rows(rows, True)
 
     def _arm_path(self, path: str, checked: bool):
         """Tick the entity the inspector is showing."""
-        for row in range(self._model.rowCount()):
-            entity = self._model.get_entity(row)
-            if entity and entity.get("path", "") == path:
+        entity = self._detail_widget._current_entity
+        if entity.get("path") == path:
+            row = self._inspected_row(entity)
+            if row >= 0:
                 self._apply_check(row, checked)
-                return
 
     def _toggle_keep(self, path: str):
         """Start or stop keeping *path*, and re-read every row that shows it."""
@@ -6388,6 +6397,7 @@ class CategoryDetailView(QFrame):
         if row_idx < 0:
             return
         path = entity.get("path", "")
+        entity = self._model.get_entity(row_idx)
         row = self._row_widgets.get(path)
         if row:
             checked = self._model.is_checked(row_idx)
@@ -7055,6 +7065,7 @@ class FindingsDashboard(QWidget):
         ss.scan_started.connect(self._on_scan_started)
         ss.scan_finished.connect(self._on_scan_finished)
         ss.entities_ready.connect(self._on_entities_ready)
+        ss.cleanup_applied.connect(self._on_cleanup_applied)
         ss.session_restored.connect(self._on_session_restored)
         ss.skipped_entries_updated.connect(self._on_skipped_updated)
         ss.ui_refresh.connect(self._on_ui_refresh)
@@ -7312,11 +7323,14 @@ class FindingsDashboard(QWidget):
         if path:
             self._category_view.select_by_path(path)
 
-    def _show_category(self, category: str):
+    def _populate_category(self, category: str):
         entities, total = self._get_entities_for_category(category)
         cap = self._ENTITY_CAP
         cap_notice = f"Showing {cap:,} of {total:,} — use Analyze for the full list." if total > cap else ""
         self._category_view.set_category(category, entities, cap_notice=cap_notice)
+
+    def _show_category(self, category: str):
+        self._populate_category(category)
         self._stack.setCurrentWidget(self._category_view)
         # This view is reused across categories. Reset only on navigation;
         # background refreshes of the current category keep normal scrolling.
@@ -7396,6 +7410,16 @@ class FindingsDashboard(QWidget):
             self._update_for_current_state()
         elif self._current_view not in ("category", "dashboard"):
             self._show_loading("entity_detection")
+
+    def _on_cleanup_applied(self):
+        """Reload precisely once per receipt, preserving the active filters."""
+        self._last_category_data = None
+        if self._current_view == "category" and self._current_category:
+            self._populate_category(self._current_category)
+        elif self._current_view == "tree":
+            self._show_tree()
+        elif self._current_view == "dashboard":
+            self._refresh_dashboard()
 
     def _on_ui_refresh(self):
         """Throttled refresh from ScanState — debounced to prevent freezes."""

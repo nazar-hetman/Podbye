@@ -157,13 +157,13 @@ def test_vs_code_gets_its_product_name():
     assert mine[0].name == "VS Code · code cache"
 
 
-def test_the_cache_is_offered_for_cleanup():
+def test_the_cache_requires_individual_review():
     """It is genuinely regenerable — 348 MB of it on the reporting machine."""
     entities = ed.detect_entities(_electron_tree("Windsurf", 10, 25),
                                   "C:/", log_fn=lambda _m: None)
     ent = next(e for e in entities
                if "cacheddata" in e.path.replace("\\", "/").lower())
-    assert ent.risk == "Safe"
+    assert ent.risk == "Review"
     assert ent.actionability == "recycle"
 
 

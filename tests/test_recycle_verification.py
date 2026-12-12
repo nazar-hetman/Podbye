@@ -9,17 +9,16 @@ import os
 import pytest
 
 from app.services import cleanup_engine as ce
+from tests.cleanup_plan import isolated_disk, run_cleanup, synthetic_temp, worker_for
 
 
-BIG = ce._VERIFY_RECYCLED_MIN_BYTES + 1
+BIG = 256 * 1024**2 + 1  # Just above the former global-verification threshold.
 SMALL = 1024
 
 
 @pytest.fixture(autouse=True)
 def known_policy(monkeypatch):
-    from app.services.recycle_bin import RecyclePolicy
-    monkeypatch.setattr("app.services.recycle_bin.recycle_bin_policy",
-                        lambda path: RecyclePolicy(False, 10**15))
+    isolated_disk(monkeypatch)
 
 
 @pytest.fixture
@@ -38,13 +37,19 @@ def bin_queries(monkeypatch):
 def _make(tmp_path, name, size):
     p = tmp_path / name
     p.write_bytes(b"0" * min(size, 4096))
-    # Report the intended size without writing gigabytes to a test machine.
     return str(p), size
+
+
+def _simulate_size(monkeypatch, path, size):
+    # S1 records the logical size of each file. Simulate a large observation
+    # on the specific fixture without allocating hundreds of MiB on the host.
+    getsize = os.path.getsize
+    monkeypatch.setattr(os.path, "getsize", lambda p: size if p == path else getsize(p))
 
 
 def test_a_large_item_the_bin_absorbed_is_reported_as_recycled(tmp_path, bin_queries, monkeypatch):
     path, size = _make(tmp_path, "big.bin", BIG)
-    monkeypatch.setattr(ce, "_get_size", lambda p: size)
+    _simulate_size(monkeypatch, path, size)
 
     def _recycle_one(p):
         os.remove(p)
@@ -52,71 +57,69 @@ def test_a_large_item_the_bin_absorbed_is_reported_as_recycled(tmp_path, bin_que
         return None
     monkeypatch.setattr(ce, "_recycle_one", _recycle_one)
 
-    result = ce.move_to_recycle_bin([path])
+    result = run_cleanup(worker_for([path]))
     assert result.succeeded == [path]
+    assert result.bytes_by_path == {path: size}
     assert result.not_recycled == []
 
 
 def test_a_confirmed_receipt_is_not_overruled_by_another_bins_activity(tmp_path, bin_queries, monkeypatch):
     path, size = _make(tmp_path, "huge.bin", BIG)
-    monkeypatch.setattr(ce, "_get_size", lambda p: size)
+    _simulate_size(monkeypatch, path, size)
 
     def _recycle_one(p):
         os.remove(p)
         return None  # The modern API only returns None with a recycle receipt.
     monkeypatch.setattr(ce, "_recycle_one", _recycle_one)
 
-    result = ce.move_to_recycle_bin([path])
+    result = run_cleanup(worker_for([path]))
     assert result.succeeded == [path]
+    assert result.bytes_by_path == {path: size}
     assert result.not_recycled == []
-    assert bin_queries["queries"] == 0
+    assert bin_queries["queries"] >= 1  # Preflight only. No growth is required.
 
 
-def test_small_items_are_not_queried(tmp_path, bin_queries, monkeypatch):
-    """Verification must not cost a shell round trip per cached file."""
+def test_small_items_also_recheck_the_remaining_budget(tmp_path, bin_queries, monkeypatch):
+    """Every file counts toward the quota, even if individually small."""
     paths = []
     for i in range(5):
         p, _ = _make(tmp_path, f"small{i}.dat", SMALL)
         paths.append(p)
-    monkeypatch.setattr(ce, "_get_size", lambda p: SMALL)
     monkeypatch.setattr(ce, "_recycle_one", lambda p: (os.remove(p), None)[1])
 
-    result = ce.move_to_recycle_bin(paths)
+    result = run_cleanup(worker_for(paths))
     assert len(result.succeeded) == 5
     assert result.not_recycled == []
-    assert bin_queries["queries"] == 0, (
-        "each item has its own receipt; global bin measurements are redundant"
-    )
+    assert bin_queries["queries"] >= len(paths)
 
 
 def test_an_unavailable_bin_api_is_not_read_as_permanent_deletion(tmp_path, monkeypatch):
-    """(0, 0) means 'no answer' as well as 'empty' — never accuse on silence."""
     path, size = _make(tmp_path, "big.bin", BIG)
-    monkeypatch.setattr(ce, "_get_size", lambda p: size)
-    monkeypatch.setattr(ce, "_recycle_one", lambda p: (os.remove(p), None)[1])
+    _simulate_size(monkeypatch, path, size)
+    monkeypatch.setattr(ce, "_recycle_one", lambda p: pytest.fail("missing quota measurement"))
     monkeypatch.setattr(ce, "_bin_size_for", lambda p: None)
 
-    result = ce.move_to_recycle_bin([path])
-    assert result.succeeded == [path]
-    assert result.not_recycled == [], (
-        "an unmeasurable bin must not be reported as a permanent deletion"
-    )
+    result = run_cleanup(worker_for([path]))
+    assert result.skipped_not_recyclable == {path: "policy_unknown"}
+    assert not result.succeeded and not result.permanent_candidates
+    assert result.not_recycled == [] and os.path.exists(path)
 
 
-def test_bin_size_for_returns_none_when_the_query_fails(monkeypatch):
+@pytest.mark.parametrize("status,expected", [(None, None), ((0, 0), 0), ((42, 1), 42)])
+def test_bin_size_distinguishes_empty_from_failed_query(monkeypatch, status, expected):
     from app.services import recycle_bin
 
-    monkeypatch.setattr(recycle_bin, "recycle_bin_status", lambda drive=None: (0, 0))
-    assert ce._bin_size_for(r"C:\some\path") is None
+    monkeypatch.setattr(recycle_bin, "measured_bin_status", lambda drive=None: status)
+    assert ce._bin_size_for("C:/some/path") == expected
 
 
 def test_the_worker_uses_receipts_instead_of_global_bin_growth(tmp_path, monkeypatch):
     path, size = _make(tmp_path, "huge.bin", BIG)
-    monkeypatch.setattr(ce, "_get_size", lambda p: size)
+    _simulate_size(monkeypatch, path, size)
     monkeypatch.setattr(ce, "_recycle_one", lambda p: (os.remove(p), None)[1])
     monkeypatch.setattr(ce, "_bin_size_for", lambda p: 1_000_000)
 
-    worker = ce.CleanupWorker([path], mode=ce.CleanupWorker.MODE_RECYCLE)
+    worker = worker_for([path])
     captured = []
     worker.finished.connect(captured.append)
     worker.run()                      # run() directly — no thread needed
@@ -128,18 +131,19 @@ def test_the_worker_uses_receipts_instead_of_global_bin_growth(tmp_path, monkeyp
 
 def test_permanent_delete_mode_is_untouched_by_verification(tmp_path, monkeypatch):
     """Nothing to verify when the user asked for a permanent delete."""
-    path, size = _make(tmp_path, "big.bin", BIG)
-    monkeypatch.setattr(ce, "_get_size", lambda p: size)
+    path, _ = _make(tmp_path, "big.tmp", BIG)
+    synthetic_temp(monkeypatch, [path])
 
     called = []
     monkeypatch.setattr(ce, "_bin_size_for", lambda p: called.append(p) or 0)
 
     monkeypatch.setattr(ce, "_refuses_to_recycle", lambda *_: "bin_disabled")
     captured = []
-    recycle = ce.CleanupWorker([path], approved_scope=ce.capture_cleanup_scope([path]))
+    recycle = worker_for([path], temp=True)
     recycle.finished.connect(captured.append)
     recycle.run()
-    worker = ce.CleanupWorker.for_permanent_retry(captured[0].permanent_candidates)
+    worker = ce.CleanupWorker.for_permanent_retry(captured[0].permanent_candidates,
+                                                  session_is_current=lambda: True)
     captured = []
     worker.finished.connect(captured.append)
     worker.run()

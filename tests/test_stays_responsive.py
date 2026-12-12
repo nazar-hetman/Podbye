@@ -149,7 +149,7 @@ def test_select_all_still_arms_everything_filtered(category):
     eligible = view._eligible_rows()
 
     assert len(eligible) > fd.CategoryDetailView._ROW_RENDER_CAP
-    assert len(eligible) > 3000     # everything that is not Protected/Kept
+    assert eligible == set(range(0, 5000, 3))  # every Safe row, even beyond the cap
 
 
 def test_the_risk_filter_reaches_the_whole_set(category):
@@ -203,31 +203,21 @@ def test_the_keep_out_list_reaches_the_worker(tmp_path):
     assert targets[0]["cleanup_exclude_paths"] == [cache]
 
 
-def test_the_worker_expands_on_its_own_thread(tmp_path):
-    from app.services.cleanup_engine import CleanupWorker
-
-    root = tmp_path / "Chrome"
+def test_worker_uses_only_the_prepared_members(tmp_path, monkeypatch):
+    from tests.cleanup_plan import isolated_disk, worker_for
+    isolated_disk(monkeypatch)
+    root = tmp_path / "Example"
     (root / "keep").mkdir(parents=True)
-    (root / "go.bin").write_bytes(b"\0")
-    (root / "keep" / "x.bin").write_bytes(b"\0")
-    root_s = str(root).replace("\\", "/")
-    keep = str(root / "keep").replace("\\", "/")
-
-    worker = CleanupWorker(paths=[root_s], exclude_by_path={root_s: [keep]})
-    expanded = worker._expanded_paths()
-
-    assert root_s + "/go.bin" in expanded
-    assert keep not in expanded
-    assert root_s not in expanded, "would have taken the nested finding"
+    (root / "go.bin").write_bytes(b"x")
+    (root / "keep" / "x.bin").write_bytes(b"x")
+    worker = worker_for([root], exclude_by_path={str(root): [str(root / "keep")]})
+    (root / "late.bin").write_bytes(b"x")
+    assert worker._expanded_paths() == [str(root / "go.bin")]
 
 
-def test_a_plain_folder_is_still_one_operation():
-    """No exclusions must mean no expansion and no extra syscalls."""
+def test_a_plain_folder_without_an_approval_has_no_operations():
     from app.services.cleanup_engine import CleanupWorker
-
-    worker = CleanupWorker(paths=["C:/U/Game"])
-
-    assert worker._expanded_paths() == ["C:/U/Game"]
+    assert CleanupWorker(paths=["C:/U/Game"])._expanded_paths() == []
 
 
 # ── Startups: every thread it owns is known to the shell ──────────

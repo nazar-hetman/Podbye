@@ -185,16 +185,16 @@ def test_categories_and_risk():
     entities = detect_entities(_golden_tree(), ROOT)
     by_type = {e.entity_type: e for e in entities}
     assert by_type["node_modules"].category == "Dev Artifacts"
-    assert by_type["node_modules"].risk == "Safe"
+    assert by_type["node_modules"].risk == "Review"
     assert by_type["log_folder"].category == "System Logs"
-    assert by_type["log_folder"].risk == "Safe"
+    assert by_type["log_folder"].risk == "Review"
     assert by_type["photo_collection"].category == "Images"
     cache = next(e for e in entities if e.path.endswith("/cache"))
     assert cache.risk == "Review"
     assert cache.entity_type == "unknown_folder"
 
 
-def test_a_cache_folder_inside_application_data_is_still_safe():
+def test_appdata_alone_does_not_authorize_cleanup():
     tree = [
         mkdir(f"{ROOT}/AppData"), mkdir(f"{ROOT}/AppData/Local"),
         mkdir(f"{ROOT}/AppData/Local/Widget"),
@@ -205,7 +205,7 @@ def test_a_cache_folder_inside_application_data_is_still_safe():
     cache = next(e for e in detect_entities(tree, ROOT)
                  if e.path.endswith("/cache"))
     assert cache.entity_type == "cache_folder"
-    assert cache.risk == "Safe"
+    assert cache.risk == "Review"
 
 
 def test_containment_rule_no_loose_files():

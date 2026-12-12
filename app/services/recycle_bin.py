@@ -37,14 +37,19 @@ def recycle_bin_status(drive: str | None = None) -> tuple[int, int]:
     Returns ``(0, 0)`` when the API is unavailable — a missing number must
     never be reported as "you have space to reclaim".
     """
+    return measured_bin_status(drive) or (0, 0)
+
+
+def measured_bin_status(drive: str | None = None) -> tuple[int, int] | None:
+    """Only a successful query can distinguish an empty bin from an API failure."""
     info = _SHQUERYRBINFO()
     info.cbSize = ctypes.sizeof(info)
     try:
         result = ctypes.windll.shell32.SHQueryRecycleBinW(drive, ctypes.byref(info))
     except (AttributeError, OSError):
-        return 0, 0
-    if result != 0:                      # S_OK is 0
-        return 0, 0
+        return None
+    if result != 0 or info.i64Size < 0 or info.i64NumItems < 0:                      # S_OK is 0
+        return None
     return int(info.i64Size), int(info.i64NumItems)
 
 

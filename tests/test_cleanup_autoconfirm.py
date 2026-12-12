@@ -13,6 +13,9 @@ itself while it does it.
 import os
 import pytest
 
+from tests.cleanup_plan import isolated_disk, synthetic_temp
+from tests.scan_fixture import completed_scan
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
@@ -22,15 +25,17 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-ITEMS = [{
-    "path": "C:/Temp/build-cache", "name": "build-cache", "risk": "Optional",
-    "size_bytes": 2_000_000, "category": "Cache", "is_dir": True,
-    "removable_file_paths": ["C:/Temp/build-cache/a.o"],
-}]
+@pytest.fixture(autouse=True)
+def candidate(tmp_path, monkeypatch):
+    item = tmp_path / "verified.tmp"
+    item.write_bytes(b"x" * 24)
+    isolated_disk(monkeypatch)
+    synthetic_temp(monkeypatch, [item])
+    return item
 
 
 @pytest.fixture
-def started(monkeypatch):
+def started(monkeypatch, candidate):
     """Record the auto-start instead of performing it.
 
     auto_confirm schedules _on_confirm on the event loop, which spawns a real
@@ -46,73 +51,85 @@ def started(monkeypatch):
     return calls
 
 
-def _dialog(qapp, auto):
+def _dialog(qapp, candidate, auto, risk="Safe"):
     from app.screens.cleanup_dialog import CleanupConfirmDialog
     # Not exec()'d: showing it modally would block, and every claim here is
     # about the state the dialog is built in, before it is displayed.
-    return CleanupConfirmDialog(items=ITEMS, auto_confirm=auto)
+    items = [dict(path=str(candidate), name=candidate.name, size_bytes=24, risk=risk)]
+    dialog = CleanupConfirmDialog(items, scan_state=completed_scan(candidate), auto_confirm=auto)
+    assert dialog._scope_worker.wait(5000)
+    qapp.processEvents()
+    assert dialog._verified
+    return dialog
 
 
 # ── auto-confirm: present as progress ─────────────────────────────
 
-def test_the_title_says_what_is_happening(qapp, started):
-    dlg = _dialog(qapp, auto=True)
+def test_the_title_says_what_is_happening(qapp, started, candidate):
+    dlg = _dialog(qapp, candidate, auto=True)
     assert dlg.windowTitle() != "Confirm Cleanup"
     assert "Moving" in dlg.windowTitle()
 
 
-def test_the_header_says_what_is_happening(qapp, started):
-    dlg = _dialog(qapp, auto=True)
+def test_the_header_says_what_is_happening(qapp, started, candidate):
+    dlg = _dialog(qapp, candidate, auto=True)
     assert dlg._header_lbl.text() == "Moving to Recycle Bin"
 
 
-def test_there_is_no_button_left_to_press(qapp, started):
+def test_there_is_no_button_left_to_press(qapp, started, candidate):
     """A confirm button that arms itself and fires is not a confirmation."""
-    dlg = _dialog(qapp, auto=True)
+    dlg = _dialog(qapp, candidate, auto=True)
     assert not dlg._btn_confirm.isVisible()
 
 
-def test_the_progress_area_is_up_front(qapp, started):
-    dlg = _dialog(qapp, auto=True)
+def test_the_progress_area_is_up_front(qapp, started, candidate):
+    dlg = _dialog(qapp, candidate, auto=True)
     assert dlg._progress_frame.isVisibleTo(dlg)
 
 
-def test_cancel_survives(qapp, started):
+def test_cancel_survives(qapp, started, candidate):
     """The worker checks for cancellation between items — keep the way out."""
-    dlg = _dialog(qapp, auto=True)
+    dlg = _dialog(qapp, candidate, auto=True)
     assert dlg._btn_cancel.isVisibleTo(dlg)
     assert dlg._btn_cancel.isEnabled()
 
 
-def test_the_risk_breakdown_stays(qapp, started):
+def test_the_risk_breakdown_stays(qapp, started, candidate):
     """What is being removed is exactly what a user wants to read meanwhile."""
-    dlg = _dialog(qapp, auto=True)
+    dlg = _dialog(qapp, candidate, auto=True)
     assert "1 item" in dlg._sub_lbl.text() or "item" in dlg._sub_lbl.text()
 
 
 # ── normal path: unchanged ────────────────────────────────────────
 
-def test_asking_still_asks(qapp, started):
-    dlg = _dialog(qapp, auto=False)
+def test_asking_still_asks(qapp, started, candidate):
+    dlg = _dialog(qapp, candidate, auto=False)
     assert dlg.windowTitle() == "Confirm Cleanup"
     assert dlg._header_lbl.text() == "Move to Recycle Bin"
     assert not dlg._progress_frame.isVisibleTo(dlg)
 
 
-def test_the_confirm_button_is_there_when_confirmation_is_on(qapp, started):
-    dlg = _dialog(qapp, auto=False)
+def test_the_confirm_button_is_there_when_confirmation_is_on(qapp, started, candidate):
+    dlg = _dialog(qapp, candidate, auto=False)
     assert dlg._btn_confirm.isVisibleTo(dlg)
     assert dlg._btn_confirm.isEnabled()
 
 
-def test_nothing_starts_on_its_own_when_confirmation_is_on(qapp, started):
-    _dialog(qapp, auto=False)
+def test_nothing_starts_on_its_own_when_confirmation_is_on(qapp, started, candidate):
+    _dialog(qapp, candidate, auto=False)
     qapp.processEvents()
     assert started == [], "the cleanup started without being confirmed"
 
 
-def test_turning_confirmation_off_does_start_it(qapp, started):
+def test_turning_confirmation_off_does_start_it(qapp, started, candidate):
     """The behaviour being re-dressed must still happen."""
-    _dialog(qapp, auto=True)
+    _dialog(qapp, candidate, auto=True)
     qapp.processEvents()
     assert len(started) == 1
+
+
+def test_optional_always_waits_for_explicit_confirmation(qapp, started, candidate):
+    dlg = _dialog(qapp, candidate, auto=True, risk="Optional")
+    assert not started and dlg._btn_confirm.isEnabled()
+    assert dlg._dont_ask_cb is None
+    dlg.deleteLater()

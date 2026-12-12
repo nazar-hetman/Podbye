@@ -9,18 +9,22 @@ import os
 import re
 import ntpath
 import copy
-import errno
-import hashlib
 import stat
 import threading
 import time
+from types import MappingProxyType
+from app.models.deletion_scope import FileApproval, Selection
+from app.models.risk import normalize_risk
+from app.services import cleanup_policy, file_stamp
+from app.services.keep_list import cleanup_settings_issue
+from app.services.workers import cleanup_lock, cleanup_revision, advance_cleanup_revision
 from dataclasses import dataclass, field
 from typing import Optional
 
 from PySide6.QtCore import QObject, QThread, Signal
 
 from app.services.keep_list import is_kept, kept_inside
-from app.services.path_safety import has_link_ancestor, is_link_or_junction, contains_links
+from app.services.path_safety import has_link_ancestor, contains_links
 
 
 # ── Exception ────────────────────────────────────────────────────
@@ -65,7 +69,7 @@ def _is_protected_for_delete(path: str) -> bool:
     return bool(_protection_reason(path))
 
 
-def _protection_reason(path: str) -> str:
+def _protection_reason(path: str, *, recursive=True) -> str:
     """The reason code the executor refuses *path* for, or "".
 
     Mirrors the logic in entity_detector._is_protected_path() so protection
@@ -76,7 +80,7 @@ def _protection_reason(path: str) -> str:
     norm = path.replace("\\", "/").strip().lower().rstrip("/")
     if not norm.strip() or _DRIVE_ROOT_RE.fullmatch(norm.strip()):
         return "drive_root"
-    if path.strip() and (has_link_ancestor(path.strip()) or contains_links(path.strip())):
+    if path.strip() and (has_link_ancestor(path.strip()) or (recursive and contains_links(path.strip()))):
         return "link"
     norm = os.path.normpath(norm).replace("\\", "/").lower().rstrip("/")
     resolved = os.path.realpath(norm).replace("\\", "/").lower().rstrip("/")
@@ -102,6 +106,8 @@ def _protection_reason(path: str) -> str:
     if os.path.isdir(path):
         if any(root.startswith(p + "/") for p in (norm, resolved) for root in roots):
             return "self"
+        if not recursive:
+            return ""
         unreadable = []
         for root, dirs, files in os.walk(path, followlinks=False, onerror=unreadable.append):
             if any(name.lower() in _PROTECTED_SEGMENTS for name in dirs + files):
@@ -132,112 +138,256 @@ SCOPE_REASONS = {
 }
 
 
-def _scope_walk(path: str, should_stop, entries=None, on_entry=None) -> tuple[bytes | None, str]:
-    """(token, reason): the fingerprint of *path*'s subtree, or None and why."""
-    if should_stop():
-        return None, "cancelled"
-    if has_link_ancestor(path):
-        return None, "link"
-    digest = hashlib.sha256()
-    pending = [path]
-    try:
-        while pending:
-            if should_stop():
-                return None, "cancelled"
-            current = pending.pop()
-            info = os.lstat(current)
-            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) & 0x20000000:
-                return None, "link"
-            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
-                return None, "special"
-            fields = (current[len(path):], info.st_dev, info.st_ino, info.st_mode,
-                      info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-            digest.update(repr(fields).encode("utf-8", "surrogatepass"))
-            if on_entry is not None:
-                on_entry()
-            if entries is not None:
-                if (not info.st_ino or getattr(info, "st_file_attributes", 0)
-                        & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                    return None, "link"
-                entries[current] = info
-            if stat.S_ISDIR(info.st_mode):
-                with os.scandir(current) as listing:
-                    children = []
-                    for entry in listing:
-                        if should_stop():
-                            return None, "cancelled"
-                        children.append(entry.path)
-                pending.extend(sorted(children, reverse=True))
-    except FileNotFoundError:
-        return None, "missing" if current == path else "changed"
-    except OSError:
-        return None, "unreadable"
-    return digest.digest(), ""
+POLICY_REASONS = {
+    "invalid_plan": "No verified cleanup plan. Scan again.",
+    "incomplete_scope": "The scan did not verify every item. Scan again.",
+    "unsupported_volume": "Cleanup requires a local fixed NTFS volume.",
+    "case_sensitive": "Cleanup is unavailable in case-sensitive folders.",
+    "placeholder": "This cloud file may not be available locally.",
+    "disabled": "Cleanup is disabled for this item or configuration.",
+    "elevated": "Restart Podbye without administrator rights to clean up.",
+    "busy": "Another operation is using these files. Try again later.",
+    "secret_or_vcs": "Credentials and version control data are protected.",
+    "project_content": "Review project files individually.",
+    "streams": "The file contains additional data streams.",
+    "sync_confirm": "Confirm cloud deletion before removing this item.",
+    "sync_unknown": "Cloud-sync locations could not be verified.",
+    "temp_unverified": "This file could not be verified as temporary.",
+    "kept": "You marked this item Keep.",
+    "recent": "Temp contents are recent or unreadable. Scan again.",
+    "changed": SCOPE_REASONS["changed"],
+    "unreadable": SCOPE_REASONS["unreadable"],
+    "link": SCOPE_REASONS["link"],
+}
 
 
 def cleanup_scope_token(path: str, should_stop=lambda: False, *, entries=None) -> bytes | None:
-    """Fingerprint the names, identities and metadata covered by a shell operation."""
-    return _scope_walk(path, should_stop, entries)[0]
-
-
-def _expand_target(path: str, exclusions: list) -> list:
-    from app.models.deletion_scope import expand_targets
-
-    return expand_targets(path, exclusions) if exclusions else [path]
+    """Compatibility diagnostic for one file. A token alone never grants consent."""
+    if should_stop() or not os.path.isfile(path):
+        return None
+    token = file_stamp.file_token(path)
+    if token and entries is not None:
+        entries[path] = os.lstat(path)
+    return token
 
 
 class ScopeCapture(dict):
-    """Approved scope tokens by operation path, with why any could not be taken.
-
-    A missing or None token never authorizes a shell call. Each target is
-    fingerprinted on its own, so one large or unreadable folder cannot stop
-    the rest of a selection from being verified.
-    """
+    """S1 diagnostics by root and immutable, per-file authorizations for S2."""
 
     def __init__(self):
         super().__init__()
-        self.reasons: dict[str, str] = {}
+        self.reasons = {}
         self.cancelled = False
+        self.plans = MappingProxyType({})
+        self.cloud_paths = set()
+        self.revision = 0
+
+
+def _profile(path, row):
+    if row.get("entity_type") == "duplicate_group":
+        return "duplicates"
+    if cleanup_policy.is_temp_path(path):
+        return "temp_file"
+    rule = row.get("rule_id")
+    return rule if rule in {"dep_node", "dep_venv", "dep_nuget"} else ""
+
+
+def _policy_issue(path, row, profile, *, in_tree=False, permanent=False):
+    if not _local_delete_path(path):
+        return "unsupported_volume"
+    if is_kept(path):
+        return "kept"
+    reason = (_protection_reason(path, recursive=False)
+              or cleanup_policy.blocked_reason(path)
+              or cleanup_settings_issue("permanent_retry" if permanent else "recycle", profile))
+    if reason:
+        return reason
+    if in_tree and cleanup_policy.is_temp_path(path):
+        return "temp_root"
+    if issue := cleanup_policy.dependency_issue(row, profile):
+        return issue
+    if in_tree and cleanup_policy.is_project_content(path):
+        return "project_content"
+    if normalize_risk(row.get("risk")) == "Safe" or permanent:
+        if profile != "temp_file" or in_tree:
+            return "temp_unverified"
+        return cleanup_policy.temp_issue(path)
+    return ""
+
+
+def _keeper_issue(path, keeper, expected, should_stop):
+    try:
+        if not expected or file_stamp.file_token(keeper) != expected:
+            return "keeper_mismatch"
+        if file_stamp.has_streams(path) or file_stamp.has_streams(keeper):
+            return "streams"
+        if os.path.samefile(path, keeper):
+            return "keeper_conflict"
+        problem = _duplicate_keeper_problem(path, keeper, (), should_stop)
+        if problem:
+            return "keeper_mismatch"
+    except OSError:
+        return "unreadable"
+    return ""
+
+
+def _capture_root(root, row, exclusions, observed, roots, should_stop, counted):
+    """Enumerate a tree once, matching the scan exactly except for owned exclusions.
+
+    The disk can only veto a scanned path. New entries never create approvals.
+    A file-list selection reaches this function once for each selected file.
+    """
+    from app.services.cloud_detector import cloud_matches
+    from app.services.scanner import _OS_METADATA_FILES
+    from app.models.deletion_scope import is_folder_backed, excluded_paths
+
+    if issue := _protection_reason(root, recursive=False):
+        return (), issue
+    if issue := cleanup_policy.blocked_reason(root):
+        return (), issue
+    if not _local_delete_path(root):
+        return (), "unsupported_volume"
+    if is_kept(root):
+        return (), "kept"
+    tree = os.path.isdir(root)
+    if tree and not is_folder_backed(row):
+        return (), "changed"
+    if tree and cleanup_policy.is_temp_path(root):
+        return (), "temp_root"
+    prefixes = tuple(os.path.normcase(_scope_key(p)) for p in
+                     list(exclusions) + excluded_paths(row) + kept_inside(root) if p)
+
+    def omitted(path):
+        name = os.path.normcase(path)
+        return ((os.path.basename(path).lower() in _OS_METADATA_FILES and os.path.isfile(path)) or
+                any(name == p or name.startswith(p + os.sep) for p in prefixes))
+
+    if tree:
+        prefix = root + os.sep
+        expected = {path for path in observed
+                    if (path == root or path.startswith(prefix)) and not omitted(path)}
+    else:
+        expected = {root}
+    pending = [root]
+    approved = []
+    risk = normalize_risk(row.get("risk"))
+    while pending:
+        if should_stop():
+            return (), "cancelled"
+        path = pending.pop()
+        counted()
+        if path not in expected or omitted(path):
+            return (), "changed"
+        expected.remove(path)
+        if is_kept(path):
+            return (), "kept"
+        token = observed.get(path)
+        if not token:
+            return (), file_stamp.path_issue(path) or "incomplete_scope"
+        if file_stamp.file_token(path) != token:
+            return (), (file_stamp.path_issue(path) if os.path.lexists(path) else "") or "changed"
+        if os.path.isdir(path):
+            if cleanup_policy.is_temp_path(path):
+                return (), "temp_root"
+            if issue := cleanup_policy.blocked_reason(path):
+                return (), issue
+            with os.scandir(path) as listing:
+                for entry in listing:
+                    if should_stop():
+                        return (), "cancelled"
+                    if not omitted(entry.path):
+                        pending.append(entry.path)
+            continue
+        if not os.path.isfile(path):
+            return (), "incomplete_scope"
+        profile = _profile(path, row)
+        issue = _policy_issue(path, row, profile, in_tree=tree)
+        if issue:
+            return (), issue
+        keeper = ""
+        keeper_token = b""
+        if profile == "duplicates":
+            keeper = _scope_key(row["path"])
+            keeper_token = observed.get(keeper)
+            issue = _keeper_issue(path, keeper, keeper_token, should_stop)
+            if issue:
+                return (), issue
+        matches = cloud_matches(path, roots)
+        approved.append(FileApproval(path, os.path.getsize(path), token,
+                                     matches[0][1] if matches else "",
+                                     keeper, keeper_token, profile, risk, matches))
+    if expected:
+        return (), "changed"
+    if not approved:
+        return (), "incomplete_scope"
+    return tuple(approved), ""
 
 
 def capture_cleanup_scope(paths: list, exclude_by_path: dict | None = None, *,
+                          scan_scope=None, selection_scopes=None,
                           should_stop=lambda: False, progress=None) -> ScopeCapture:
-    """Capture the concrete operations before displaying the confirmation.
-
-    The walk has no time budget. It can take a while on a very large folder,
-    so screens run it on a ScopeCaptureWorker with progress and Cancel; a
-    cancelled capture authorizes nothing.
-    """
-    tokens = ScopeCapture()
-    seen = [0]
+    """Bind the selected roots to S0. Never synthesize S0 from the live disk."""
+    capture = ScopeCapture()
+    capture.revision = cleanup_revision()
+    plans = {}
+    seen = 0
 
     def counted():
-        seen[0] += 1
-        if progress is not None and seen[0] % 500 == 0:
-            progress(seen[0])
+        nonlocal seen
+        seen += 1
+        if progress is not None and seen % 500 == 0:
+            progress(seen)
 
+    selection = Selection(selection_scopes)
+    roots = _cloud_roots()
+    issue = file_stamp.elevation_issue() or cleanup_settings_issue("recycle")
+    observed = {_scope_key(p): value for p, value in (scan_scope or {}).items() if p}
     for path in paths:
         if should_stop():
-            tokens.cancelled = True
+            capture.cancelled = True
             break
-        exclusions = list((exclude_by_path or {}).get(path) or []) + kept_inside(path)
-        for target in _expand_target(path, exclusions):
-            if should_stop():
-                tokens.cancelled = True
-                break
-            key = _scope_key(target)
-            if key in tokens:
-                continue
-            token, reason = _scope_walk(key, should_stop, on_entry=counted)
-            if reason == "cancelled":
-                tokens.cancelled = True
-                break
-            tokens[key] = token
-            if reason:
-                tokens.reasons[key] = reason
+        key = _scope_key(path)
+        if key in capture:
+            continue
+        row = selection.owner(key)
+        reason = issue
+        entries = ()
+        if not row or not path or not os.path.isabs(path):
+            reason = "invalid_plan"
+        elif not reason and roots is None:
+            reason = "sync_unknown"
+        elif not reason:
+            try:
+                entries, reason = _capture_root(
+                    key, row, (exclude_by_path or {}).get(path, ()), observed,
+                    roots, should_stop, counted)
+            except (OSError, ValueError):
+                reason = "unreadable"
+        if reason == "cancelled":
+            capture.cancelled = True
+            break
+        if reason:
+            capture.reasons[key] = reason
+            capture[key] = None
+        else:
+            plans[key] = entries
+            capture[key] = observed[key]
+            capture.cloud_paths.update(entry.path for entry in entries if entry.provider)
+    all_paths = {os.path.normcase(e.path) for entries in plans.values() for e in entries}
+    conflicts = {os.path.normcase(e.keeper) for entries in plans.values() for e in entries
+                 if e.keeper and os.path.normcase(e.keeper) in all_paths}
+    if conflicts:
+        for key, entries in list(plans.items()):
+            if any(os.path.normcase(e.path) in conflicts or
+                   os.path.normcase(e.keeper) in conflicts for e in entries):
+                del plans[key]
+                capture.reasons[key] = "keeper_conflict"
+                capture[key] = None
     if progress is not None:
-        progress(seen[0])
-    return tokens
+        progress(seen)
+    if not capture.cancelled:
+        capture.plans = MappingProxyType(plans)
+    return capture
 
 
 # How long a screen may fingerprint inline before handing the work to a
@@ -272,11 +422,14 @@ class ScopeCaptureWorker(QObject):
     progress = Signal(int)
     captured = Signal(object)
 
-    def __init__(self, paths: list, exclude_by_path: dict | None = None):
+    def __init__(self, paths: list, exclude_by_path: dict | None = None, *,
+                 scan_scope=None, selection_scopes=None):
         super().__init__()
         self._paths = list(paths)
         self._exclude_by_path = copy.deepcopy(exclude_by_path or {})
         self._cancel = False
+        self._scan_scope = scan_scope
+        self._selection_scopes = copy.deepcopy(selection_scopes)
         self._thread: threading.Thread | None = None
 
     def start(self):
@@ -297,9 +450,15 @@ class ScopeCaptureWorker(QObject):
         return not self.isRunning()
 
     def run(self):
-        capture = capture_cleanup_scope(
-            self._paths, self._exclude_by_path,
-            should_stop=lambda: self._cancel, progress=self._emit_progress)
+        try:
+            capture = capture_cleanup_scope(
+                self._paths, self._exclude_by_path,
+                scan_scope=self._scan_scope, selection_scopes=self._selection_scopes,
+                should_stop=lambda: self._cancel, progress=self._emit_progress)
+        except Exception:
+            # Return a terminal result to the dialog even if a provider fails.
+            capture = ScopeCapture()
+            capture.reasons = {_scope_key(path): "unreadable" for path in self._paths}
         if self._cancel:
             capture.cancelled = True
         try:
@@ -323,6 +482,9 @@ class PermanentCandidate:
     is_temp: bool
     # For an extra duplicate copy: the copy that stays, re-checked before deletion.
     keeper: str = ""
+    approval: FileApproval | None = None
+    refusal: str = ""
+    revision: int = -1
 
 
 # Why an extra duplicate copy was left in place. English source text,
@@ -353,7 +515,7 @@ PERMANENT_STOPPED = ("Stopped part-way because you cancelled. What was already "
 
 
 def verification_messages() -> set:
-    return (set(SCOPE_REASONS.values()) | set(DUPLICATE_REASONS.values())
+    return (set(POLICY_REASONS.values()) | set(SCOPE_REASONS.values()) | set(DUPLICATE_REASONS.values())
             | {TEMP_CHANGED, TEMP_RECENT, NO_PERMANENT_APPROVAL, CLOUD_UNVERIFIED,
                "Cleanup scope changed or could not be verified. "
                "Scan again or select a smaller scope."})
@@ -444,6 +606,7 @@ class CleanupResult:
     session_changed: bool = False
     cancelled: bool = False
     unattempted: list = field(default_factory=list)
+    policy_codes_by_path: dict = field(default_factory=dict)
 
 
 def merge_permanent_followup(result: CleanupResult, followup: CleanupResult) -> CleanupResult:
@@ -466,6 +629,7 @@ def merge_permanent_followup(result: CleanupResult, followup: CleanupResult) -> 
     merged.total_bytes_freed += followup.total_bytes_freed
     merged.errors_by_path.update(followup.errors_by_path)
     merged.error_codes_by_path.update(followup.error_codes_by_path)
+    merged.policy_codes_by_path.update(followup.policy_codes_by_path)
     merged.cancelled = result.cancelled or followup.cancelled
     return merged
 
@@ -529,28 +693,6 @@ def _cloud_roots() -> dict | None:
         return None
 
 
-# ── Size helper ──────────────────────────────────────────────────
-
-def _get_size(path: str) -> int:
-    """Best-effort byte count of a file or directory tree."""
-    try:
-        if os.path.isfile(path):
-            return os.path.getsize(path)
-        total = 0
-        for dirpath, dirs, filenames in os.walk(path):
-            dirs[:] = [d for d in dirs if not is_link_or_junction(os.path.join(dirpath, d))]
-            for fn in filenames:
-                try:
-                    if is_link_or_junction(os.path.join(dirpath, fn)):
-                        continue
-                    total += os.path.getsize(os.path.join(dirpath, fn))
-                except OSError:
-                    pass
-        return total
-    except OSError:
-        return 0
-
-
 # ── Windows Recycle Bin ────────────────────────────────────────
 
 def _recycle_one(path: str) -> Optional[str]:
@@ -564,11 +706,7 @@ def _local_delete_path(path: str) -> bool:
             or ":" in tail or any(part in (".", "..") or part != part.rstrip(" .")
                                    for part in re.split(r"[/\\]", tail))):
         return False
-    try:
-        import ctypes
-        return ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(drive + "\\")) in (2, 3, 6)
-    except (AttributeError, OSError):
-        return False
+    return file_stamp.local_ntfs(path)
 
 
 def _record_success(result, path, size, *, permanent=False):
@@ -579,89 +717,30 @@ def _record_success(result, path, size, *, permanent=False):
     result.total_bytes_freed += size
 
 
-class _Stopped(Exception):
-    pass
-
-
-def _delete_one(entries: dict, result: CleanupResult, cancelled=None) -> Optional[str]:
-    """Remove only verified members. Directories must be empty at removal.
-
-    *cancelled* is asked before each member: one folder can hold tens of
-    thousands of files, and Cancel used to wait for all of them to go.
-    """
-    removed = {}
-
-    def verify(item, expected, is_dir):
-        live = os.lstat(item)
-        if (live.st_dev, live.st_ino, live.st_mode) != (
-                expected.st_dev, expected.st_ino, expected.st_mode):
-            raise OSError("Cleanup scope changed. Scan again.")
-        if getattr(live, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise OSError("A reparse point appeared in the cleanup scope.")
-        if not is_dir and (live.st_size, live.st_mtime_ns, live.st_ctime_ns) != (
-                expected.st_size, expected.st_mtime_ns, expected.st_ctime_ns):
-            raise OSError("Cleanup scope changed. Scan again.")
-
-    def remove(item, expected):
-        if cancelled is not None and cancelled():
-            raise _Stopped()
-        if has_link_ancestor(item) or is_kept(item):
-            raise OSError("The cleanup path is now a link or marked Keep.")
-        parent = os.path.dirname(item)
-        while parent in entries:
-            verify(parent, entries[parent], True)
-            parent = os.path.dirname(parent)
-        is_dir = stat.S_ISDIR(expected.st_mode)
-        verify(item, expected, is_dir)
-        if is_dir:
-            os.rmdir(item)
-        else:
-            os.unlink(item)
-        removed[item] = 0 if is_dir else expected.st_size
-
+def _delete_one(item: FileApproval, result: CleanupResult, cancelled=None) -> Optional[str]:
+    """A separate retry removes just one verified file. Never recurse."""
     try:
-        for item, expected in entries.items():
-            if not stat.S_ISDIR(expected.st_mode):
-                remove(item, expected)
-        for item, expected in reversed(entries.items()):
-            if stat.S_ISDIR(expected.st_mode):
-                remove(item, expected)
-    except _Stopped:
-        for item, size in removed.items():
-            _record_success(result, item, size, permanent=True)
-        return PERMANENT_STOPPED
+        if cancelled is not None and cancelled():
+            return PERMANENT_STOPPED
+        if (not item.token or item.profile != "temp_file" or not os.path.isfile(item.path)
+                or is_kept(item.path) or file_stamp.file_token(item.path) != item.token):
+            return SCOPE_REASONS["changed"]
+        os.unlink(item.path)
     except OSError as exc:
-        # A folder operation is not atomic. Keep the receipt for each member
-        # removed before the failure, and let the worker report the parent.
-        for item, size in removed.items():
-            _record_success(result, item, size, permanent=True)
-        if getattr(exc, "winerror", None) == 145 or exc.errno == errno.ENOTEMPTY:
-            return "A directory still contains unremoved items. Scan again."
         return str(exc)
     return None
 
 
 # ── Public API ───────────────────────────────────────────────────
 
-# Additional aggregate diagnostics for large items. The modern API's per-item
-# receipt, recycle-only request and pre-operation guards provide safety.
-_VERIFY_RECYCLED_MIN_BYTES = 256 * 1024 * 1024   # 256 MB
-
-
 def _bin_size_for(path: str) -> Optional[int]:
     """Bytes currently in the Recycle Bin of *path*'s volume, or None."""
     drive = os.path.splitdrive(os.path.abspath(path))[0]
     if not drive:
         return None
-    try:
-        from app.services.recycle_bin import recycle_bin_status
-        size, count = recycle_bin_status(drive + "\\")
-    except Exception:
-        return None
-    # recycle_bin_status reports (0, 0) both for an empty bin and for an
-    # unavailable API. An unavailable API must not be read as "nothing
-    # arrived", so treat the all-zero answer as "no measurement".
-    return None if (size == 0 and count == 0) else size
+    from app.services.recycle_bin import measured_bin_status
+    status = measured_bin_status(drive + "\\")
+    return None if status is None else status[0]
 
 
 def _refuses_to_recycle(path: str, size: int) -> str:
@@ -676,51 +755,32 @@ def _refuses_to_recycle(path: str, size: int) -> str:
     """
     try:
         from app.services.recycle_bin import recycle_bin_policy
-        return recycle_bin_policy(path).refuses(size)
+        policy = recycle_bin_policy(path)
+        if policy.nuke_on_delete:
+            return "bin_disabled"
+        used = _bin_size_for(path)
+        if not policy.known or used is None or size < 0:
+            return "policy_unknown"
+        return policy.refuses(used + size)
     except Exception:
         return "policy_unknown"
 
 
 def move_to_recycle_bin(paths: list) -> CleanupResult:
-    """Move each path to the Windows Recycle Bin.
-
-    Protected paths are silently skipped (counted in skipped_protected).
-    Errors on individual paths do not abort the rest of the batch.
-
-    The native API requires a per-item receipt before reporting success.
-    Global bin-size changes cannot prove what happened to an individual item.
-    """
+    """Reject old path-only requests while retaining protection diagnostics."""
     result = CleanupResult()
     for path in paths:
-        if _is_protected_for_delete(path):
+        reason = _protection_reason(path)
+        if reason:
             result.skipped_protected.append(path)
-            continue
-        # Enforced here, not only in the UI. A session reopened from History
-        # carries entity dicts built before the user marked anything Keep, so
-        # the only layer that can be trusted to hold is the one doing the
-        # deleting.
-        if is_kept(path):
+        elif is_kept(path):
+            reason = "kept"
             result.skipped_kept.append(path)
-            continue
-        size = _get_size(path)
-        refusal = _refuses_to_recycle(path, size)
-        if refusal:
-            result.skipped_not_recyclable[path] = refusal
-            continue
-        err = _recycle_one(path)
-        if err:
-            result.errors_by_path[path] = err
-            code = _extract_windows_error_code(err)
-            if code is not None:
-                result.error_codes_by_path[path] = code
-            if _is_expected_in_use_error(err):
-                result.in_use.append(path)
-            else:
-                result.failed.append(path)
         else:
-            result.succeeded.append(path)
-            result.bytes_by_path[path] = size
-            result.total_bytes_freed += size
+            reason = "invalid_plan"
+            result.failed.append(path)
+            result.errors_by_path[path] = POLICY_REASONS[reason]
+        result.policy_codes_by_path[path] = reason
     return result
 
 
@@ -773,261 +833,200 @@ class CleanupWorker(QThread):
         super().__init__(parent)
         self._paths = list(paths)
         self._mode = mode
-        # The old settings flag cannot authorize an irreversible operation.
         self._permanent_plan = dict(permanent_plan or {})
-        # Expand again against live Keep marks. The approved scope still
-        # limits which resulting paths can reach the shell.
-        self._exclude_by_path = copy.deepcopy(exclude_by_path or {})
-        # True only when the user ticked "I understand this will delete files
-        # from my cloud account". Without it, a path in a cloud-sync folder is
-        # refused here whatever the screen that queued it believed.
-        self._allow_cloud = bool(allow_cloud)
-        # An independent snapshot of what was confirmed. Caller paths cannot
-        # broaden an explicit file selection, even to its containing folder.
+        self._retry_authorized = False
         self._selection_scopes = copy.deepcopy(selection_scopes)
+        self._selection = Selection(self._selection_scopes)
         self._session_is_current = session_is_current
-        self._approved_scope = None if approved_scope is None else dict(approved_scope)
-        self._temp_paths = set(temp_paths)
-        self._temp_scan_scope = dict(temp_scan_scope or {})
-        self._temp_targets = set()
+        self._allow_cloud = allow_cloud
+        self._capture = approved_scope if isinstance(approved_scope, ScopeCapture) else None
+        self._plans = dict(self._capture.plans) if self._capture else {}
+        self._revision = self._capture.revision if self._capture else -1
+        self._temp_paths = {_scope_key(p) for p in temp_paths}
+        self._temp_scan_scope = {_scope_key(p): t for p, t in (temp_scan_scope or {}).items()}
         self._cancel = False
-        # Extra duplicate copy -> the copy that stays, from the confirmed
-        # selection (or the permanent plan, which carries it forward).
-        self._duplicate_keepers = {}
-        for scope in self._selection_scopes or ():
-            if scope.get("entity_type") == "duplicate_group" and scope.get("path"):
-                for copy_path in scope.get("removable_duplicate_paths") or ():
-                    if copy_path:
-                        self._duplicate_keepers[copy_path] = scope["path"]
-        for path, target in self._permanent_plan.items():
-            if target.keeper:
-                self._duplicate_keepers[path] = target.keeper
+        self._approved = {}
 
     @classmethod
     def for_permanent_retry(cls, candidates, *, session_is_current=None, parent=None):
+        """Carry the original immutable approval; never re-authorize from disk."""
         plan = dict(candidates)
-        return cls(
-            list(plan), mode=cls.MODE_PERMANENT, permanent_plan=plan,
-            approved_scope={_scope_key(path): target.scope for path, target in plan.items()},
-            temp_paths={path for path, target in plan.items() if target.is_temp},
-            session_is_current=session_is_current, parent=parent,
-        )
+        capture = ScopeCapture()
+        rows, members = [], {}
+        revision = None
+        for path, target in plan.items():
+            if not isinstance(target, PermanentCandidate):
+                continue
+            item = target.approval
+            if (not isinstance(item, FileApproval) or item.path != path or item.token != target.scope
+                    or not target.is_temp or item.profile != "temp_file" or item.risk != "Safe"
+                    or target.refusal not in {"too_large", "bin_disabled"}
+                    or item.keeper or item.provider or target.estimated_bytes != item.size
+                    or (revision is not None and revision != target.revision)):
+                continue
+            revision = target.revision
+            capture[path] = item.token
+            members[path] = (item,)
+            rows.append({"path": path, "risk": "Safe", "is_dir": False})
+        capture.plans = MappingProxyType(members)
+        capture.revision = revision
+        worker = cls(list(plan), mode=cls.MODE_PERMANENT, permanent_plan=plan,
+                     approved_scope=capture, selection_scopes=rows,
+                     session_is_current=session_is_current, parent=parent)
+        worker._retry_authorized = bool(members) and len(members) == len(plan)
+        return worker
 
     def _selection_allows(self, path: str) -> bool:
-        if self._selection_scopes is None:
-            return True  # legacy folder callers still carry their explicit paths
-        from app.models.deletion_scope import covers, is_folder_backed
-        from app.models.risk import is_protected
-        for scope in self._selection_scopes:
-            if is_protected(scope.get("risk")) or not covers(scope, path):
-                continue
-            if not is_folder_backed(scope) and not os.path.isfile(path):
-                continue  # a selected file replaced by a directory is not consent
-            return True
-        return False
+        return self._selection.owner(path) is not None
+
+    def _refuse(self, result, path, reason):
+        result.policy_codes_by_path[path] = {
+            "contains_system_name": "system", "contains_protected": "system",
+            "not_checked": "incomplete_scope", "missing": "changed",
+        }.get(reason, reason)
+        if reason == "kept":
+            result.skipped_kept.append(path)
+        elif reason == "sync_confirm":
+            result.skipped_cloud.append(path)
+        elif reason in PROTECTED_REASONS or reason in MANUAL_REVIEW_REASONS or reason == "secret_or_vcs":
+            result.skipped_protected.append(path)
+        elif reason == "busy":
+            result.in_use.append(path)
+        else:
+            result.failed.append(path)
+        message = (POLICY_REASONS.get(reason) or PROTECTED_REASONS.get(reason)
+                   or MANUAL_REVIEW_REASONS.get(reason) or SCOPE_REASONS.get(reason))
+        if reason == "keeper_mismatch":
+            message = DUPLICATE_REASONS["mismatch"]
+        if reason == "keeper_conflict":
+            message = DUPLICATE_REASONS["removed"]
+        result.errors_by_path[path] = message or SCOPE_REASONS["not_checked"]
+        self.log_line.emit(f"[cleanup] skipped ({reason}): {path}")
 
     def _expanded_paths(self, result: CleanupResult | None = None) -> list:
-        """Replace each folder that holds another finding, or something the
-        user is keeping, with the parts it owns. Runs on the worker thread.
-
-        Keep is read here, live, rather than trusted from the caller: a kept
-        folder inside a target is carved around no matter which screen queued
-        the target or how old the scan behind it is.
-        """
-        if result is None:
-            result = CleanupResult()
-        out = []
-        for path in self._paths:
+        """Flatten frozen S1 members only. No directory access or live expansion."""
+        result = result if result is not None else CleanupResult()
+        approved = {}
+        for original in dict.fromkeys(self._paths):
             if self._cancel:
                 break
-            if self._mode == self.MODE_PERMANENT:
-                # A confirmed retry lists concrete roots. A new Keep mark
-                # must refuse a root, never generate different delete targets.
-                if path in self._temp_paths:
-                    self._temp_targets.add(path)
-                out.append(path)
+            root = _scope_key(original)
+            if not self._capture or self._capture.cancelled or not self._selection_scopes:
+                self._refuse(result, original, "invalid_plan")
                 continue
-            if path in self._temp_scan_scope:
-                expected = self._temp_scan_scope[path]
-                if expected is None or cleanup_scope_token(path, lambda: self._cancel) != expected:
-                    if not self._cancel:
-                        self._scope_failure(result, path, TEMP_CHANGED)
+            items = self._plans.get(root)
+            if not items:
+                self._refuse(result, original, self._capture.reasons.get(root, "invalid_plan"))
+                continue
+            for item in items:
+                if not self._selection_allows(item.path):
+                    self._refuse(result, item.path, "invalid_plan")
                     continue
-            nested = list(self._exclude_by_path.get(path) or [])
-            kept = kept_inside(path)
-            owned = _expand_target(path, nested + kept)
-            if path in self._temp_paths:
-                self._temp_targets.update(owned)
-            out.extend(owned)
-            if not nested and not kept:
-                continue
-            parts = [f"{len(owned)} part(s)"]
-            if nested:
-                parts.append(f"keeping {len(nested)} nested finding(s)")
-            if kept:
-                parts.append(f"leaving {len(kept)} kept folder(s) in place")
-            self.log_line.emit(
-                f"[cleanup] {os.path.basename(path) or path}: "
-                + ", ".join(parts))
-        return out
-
-    def _scope_failure(self, result, path, reason):
-        result.failed.append(path)
-        result.errors_by_path[path] = reason
-        self.log_line.emit(f"[cleanup] skipped: {path}: {reason}")
+                if (item.path in self._temp_paths
+                        and self._temp_scan_scope.get(item.path) != item.token):
+                    self._refuse(result, item.path, "changed")
+                    continue
+                approved.setdefault(os.path.normcase(item.path), item)
+        self._approved = {item.path: item for item in approved.values()}
+        return list(self._approved)
 
     def cancel(self):
         self._cancel = True
 
-    def _check_session(self, result: CleanupResult) -> bool:
-        if self._session_is_current is None or self._session_is_current():
-            return True
+    def _check_session(self, result):
+        try:
+            if (callable(self._session_is_current) and self._session_is_current()
+                    and self._revision == cleanup_revision()):
+                return True
+        except Exception:
+            pass
         result.session_changed = True
         self.log_line.emit("[cleanup] stopped: the active scan changed")
         return False
 
     def run(self):
         result = CleanupResult()
+        if not cleanup_lock.acquire(blocking=False):
+            for path in self._paths:
+                self._refuse(result, path, "busy")
+        else:
+            try:
+                self._execute(result)
+            except Exception as exc:
+                self.log_line.emit(f"[cleanup] stopped: {type(exc).__name__}")
+                for path in self._paths:
+                    if path not in result.policy_codes_by_path:
+                        self._refuse(result, path, "unreadable")
+            finally:
+                if result.succeeded or "unverified" in result.policy_codes_by_path.values():
+                    advance_cleanup_revision()
+                cleanup_lock.release()
+        result.cancelled = self._cancel
+        result.unattempted = [p for p in self._paths if p not in result.policy_codes_by_path]
+        for path in result.unattempted:
+            result.policy_codes_by_path[path] = "cancelled" if self._cancel else "session_changed"
+        if not self._cancel and not result.session_changed:
+            self.progress.emit(len(self._paths), len(self._paths), "")
+        self.finished.emit(result)
+
+    def _execute(self, result):
         permanent = self._mode == self.MODE_PERMANENT
-        if not self._check_session(result):
-            if permanent:
-                result.unattempted = list(self._permanent_plan)
-            self.finished.emit(result)
+        if (self._mode not in {self.MODE_PERMANENT, self.MODE_RECYCLE}
+                or not callable(self._session_is_current)
+                or (permanent and not self._retry_authorized)
+                or (not permanent and self._permanent_plan)):
+            for path in self._paths:
+                self._refuse(result, path, "invalid_plan")
             return
         self._paths = self._expanded_paths(result)
-        cloud_roots = _cloud_roots()
-        total = len(self._paths)
-        mode_label = "Recycle Bin" if self._mode == self.MODE_RECYCLE else "permanent delete"
-        self.log_line.emit(f"[cleanup] moving {total} item(s) → {mode_label}...")
-
+        if not self._paths or not self._check_session(result):
+            return
+        totals = {}
+        for item in self._approved.values():
+            drive = ntpath.splitdrive(item.path)[0].upper()
+            totals[drive] = totals.get(drive, 0) + item.size
+        refused_volumes = {}
+        pending_retry = {}
         for i, path in enumerate(self._paths):
-            if self._cancel:
-                self.log_line.emit("[cleanup] cancelled by user")
+            if self._cancel or not self._check_session(result):
                 break
-            if not self._check_session(result):
+            self.progress.emit(i, len(self._paths), path)
+            item = self._approved[path]
+            if permanent and path not in self._permanent_plan:
+                self._refuse(result, path, "invalid_plan")
+                continue
+            drive = ntpath.splitdrive(path)[0].upper()
+            refusal = refused_volumes.get(drive, "")
+            if not permanent and not refusal:
+                refusal = _refuses_to_recycle(path, totals[drive])
+                if refusal:
+                    refused_volumes[drive] = refusal
+            totals[drive] -= item.size
+            if self._cancel or not self._check_session(result):
                 break
-
-            self.progress.emit(i, total, path)
-
-            if permanent and (path not in self._permanent_plan or not _local_delete_path(path)):
-                self._scope_failure(result, path, NO_PERMANENT_APPROVAL)
+            issue = self._recheck(item, permanent)
+            if self._cancel or not self._check_session(result):
+                break
+            if issue:
+                self._refuse(result, path, issue)
                 continue
-
-            if not self._selection_allows(path):
-                result.skipped_protected.append(path)
-                result.errors_by_path[path] = "Outside the confirmed cleanup selection"
-                self.log_line.emit(f"[cleanup] skipped (outside selection): {path}")
-                continue
-
-            protection = _protection_reason(path)
-            if protection:
-                result.skipped_protected.append(path)
-                result.errors_by_path[path] = (PROTECTED_REASONS.get(protection)
-                                               or MANUAL_REVIEW_REASONS[protection])
-                self.log_line.emit(f"[cleanup] skipped (protected, {protection}): "
-                                   f"{os.path.basename(path)}")
-                continue
-
-            # The user's Keep mark, enforced where the deleting happens. The
-            # screens filter kept items out of their plans too; this is the
-            # layer that holds when one of them does not.
-            if is_kept(path):
-                result.skipped_kept.append(path)
-                self.log_line.emit(f"[cleanup] skipped (kept): {os.path.basename(path)}")
-                continue
-
-            provider = None
-            if cloud_roots:
-                from app.services.cloud_detector import is_cloud_path
-                # Check the expanded operation, including a parent containing
-                # a sync root. Excluded/kept subtrees have already been carved out.
-                provider = is_cloud_path(path, cloud_roots)
-                if provider and (permanent or not self._allow_cloud):
-                    result.skipped_cloud.append(path)
-                    self.log_line.emit(
-                        f"[cleanup] skipped (cloud-synced, {provider}): "
-                        f"{os.path.basename(path)} — removing it would delete "
-                        f"it from the cloud account, which was not confirmed")
-                    continue
-
-            size = 0 if permanent else _get_size(path)
-
-            refusal = "" if permanent else _refuses_to_recycle(path, size)
             if refusal:
-                result.skipped_not_recyclable[path] = refusal
-
-            if path in self._temp_targets:
-                from app.services.quick_cleanup_detector import _newest_mtime, TEMP_MIN_AGE_SECONDS
-                if _newest_mtime(path) > time.time() - TEMP_MIN_AGE_SECONDS:
-                    self._scope_failure(result, path, TEMP_RECENT)
-                    continue
-
-            entries = {} if permanent else None
-            if self._approved_scope is not None or permanent:
-                key = _scope_key(path)
-                expected = (self._permanent_plan[path].scope if permanent
-                            else self._approved_scope.get(key))
-                live, live_reason = _scope_walk(key, lambda: self._cancel, entries)
-                if expected is None or live != expected:
-                    result.skipped_not_recyclable.pop(path, None)
-                    if not self._cancel:
-                        if expected is None:
-                            why = getattr(self._approved_scope, "reasons", {}).get(key, "not_checked")
-                        else:
-                            why = live_reason or "changed"
-                        self._scope_failure(result, path, SCOPE_REASONS.get(why, SCOPE_REASONS["changed"]))
-                    continue
-
-            # Keep marks can change while a plan is being checked. A newly
-            # kept descendant must stop the whole shell operation.
-            if is_kept(path) or (os.path.isdir(path) and kept_inside(path)):
-                result.skipped_not_recyclable.pop(path, None)
-                result.skipped_kept.append(path)
-                continue
-            if permanent:
-                from app.services.cloud_detector import is_cloud_path
-                fresh_roots = _cloud_roots()
-                if fresh_roots is None:
-                    self._scope_failure(result, path, CLOUD_UNVERIFIED)
-                    continue
-                if is_cloud_path(path, fresh_roots):
-                    result.skipped_cloud.append(path)
-                    continue
-            if self._cancel:
-                self.log_line.emit("[cleanup] cancelled by user")
-                break
-            if not self._check_session(result):
-                break
-            if self._cancel:
-                break
-            keeper = self._duplicate_keepers.get(path)
-            if keeper:
-                problem = _duplicate_keeper_problem(path, keeper, set(result.succeeded),
-                                                    lambda: self._cancel)
-                if problem:
-                    result.skipped_not_recyclable.pop(path, None)
-                    self._scope_failure(result, path, DUPLICATE_REASONS[problem])
-                    continue
-            if refusal:
-                if (refusal in {"too_large", "bin_disabled", "policy_unknown"}
-                        and self._approved_scope is not None and live is not None
-                        and cloud_roots is not None and not provider and _local_delete_path(path)):
-                    result.permanent_candidates[path] = PermanentCandidate(
-                        live, size, path in self._temp_targets, keeper or "")
                 self.log_line.emit(
                     f"[cleanup] kept on disk: {path}; Recycle Bin policy refused it. "
-                    "Permanent deletion requires separate approval.")
+                    "No automatic permanent deletion.")
+                result.skipped_not_recyclable[path] = refusal
+                result.policy_codes_by_path[path] = "quota" if refusal == "too_large" else refusal
+                if (refusal in {"too_large", "bin_disabled"} and not item.provider
+                        and item.risk == "Safe" and item.profile == "temp_file"
+                        and not item.keeper and not cleanup_settings_issue("permanent_retry", item.profile)):
+                    pending_retry[path] = (item, refusal)
                 continue
-            err = (_delete_one(entries, result, lambda: self._cancel) if permanent
-                   else _recycle_one(path))
+            if permanent:
+                err = _delete_one(item, result, lambda: self._cancel)
+            else:
+                err = _recycle_one(path)
             if err == PERMANENT_STOPPED:
-                # Not a failure: the path stays unattempted, so the run reads
-                # as cancelled, and its reason says what part-way means.
-                result.errors_by_path[path] = err
-                self.log_line.emit("[cleanup] cancelled by user part-way through "
-                                   f"{os.path.basename(path)}")
                 break
-
             if err:
                 result.errors_by_path[path] = err
                 code = _extract_windows_error_code(err)
@@ -1035,40 +1034,52 @@ class CleanupWorker(QThread):
                     result.error_codes_by_path[path] = code
                 if _is_expected_in_use_error(err):
                     result.in_use.append(path)
-                    self.log_line.emit(
-                        f"[cleanup] in use: {os.path.basename(path)} — still used by Windows or another app"
-                    )
+                    result.policy_codes_by_path[path] = "busy"
                 else:
                     result.failed.append(path)
-                    self.log_line.emit(
-                        f"[cleanup] failed: {os.path.basename(path)} — {err}"
-                    )
+                    result.policy_codes_by_path[path] = (
+                        "unverified" if "unverified" in err.lower() else "failed")
             else:
-                if permanent:
-                    size = sum(info.st_size for info in entries.values()
-                               if stat.S_ISREG(info.st_mode))
-                _record_success(result, path, size, permanent=permanent)
+                _record_success(result, path, item.size, permanent=permanent)
+                result.policy_codes_by_path[path] = "deleted" if permanent else "recycled"
+        if (not self._cancel and not result.session_changed
+                and "unverified" not in result.policy_codes_by_path.values()):
+            revision = cleanup_revision() + int(bool(result.succeeded))
+            for path, (item, reason) in pending_retry.items():
+                result.permanent_candidates[path] = PermanentCandidate(
+                    item.token, item.size, True, "", item, reason, revision)
 
-        result.cancelled = self._cancel
-        if permanent:
-            accounted_for = set(result.succeeded + result.failed + result.in_use
-                                + result.skipped_protected + result.skipped_kept + result.skipped_cloud)
-            result.unattempted = [p for p in self._permanent_plan if p not in accounted_for]
-            result.cancelled = self._cancel and bool(result.unattempted)
-        if not result.cancelled and not result.session_changed:
-            self.progress.emit(total, total, "")
+    def _recheck(self, item, permanent):
+        """S2: check live policy, including grant revocation, before each call."""
+        from app.services.cloud_detector import cloud_matches
 
-        parts = [f"{len(result.succeeded)} succeeded"]
-        if result.in_use:
-            parts.append(f"{len(result.in_use)} in use")
-        if result.failed:
-            parts.append(f"{len(result.failed)} failed")
-        if result.skipped_protected:
-            parts.append(f"{len(result.skipped_protected)} protected skipped")
-        if result.skipped_kept:
-            parts.append(f"{len(result.skipped_kept)} kept skipped")
-        if result.skipped_cloud:
-            parts.append(f"{len(result.skipped_cloud)} cloud skipped")
-        self.log_line.emit(f"[cleanup] done: {', '.join(parts)}")
-
-        self.finished.emit(result)
+        path = item.path
+        row = self._selection.owner(path)
+        if not row or normalize_risk(row.get("risk")) != item.risk:
+            return "invalid_plan"
+        if permanent and (not item.token or item.risk != "Safe"
+                          or item.profile != "temp_file" or item.provider or item.keeper):
+            return "invalid_plan"
+        if issue := file_stamp.elevation_issue():
+            return issue
+        if file_stamp.file_token(path) != item.token:
+            return (file_stamp.path_issue(path) if os.path.exists(path) else "") or "changed"
+        if not os.path.isfile(path):
+            return "changed"
+        if issue := _policy_issue(path, row, item.profile, permanent=permanent):
+            return issue
+        if item.keeper:
+            problem = _keeper_issue(path, item.keeper, item.keeper_token, lambda: self._cancel)
+            if problem:
+                return problem
+        roots = _cloud_roots()
+        if roots is None:
+            return "sync_unknown"
+        matches = cloud_matches(path, roots)
+        if matches != item.sync_roots or (matches and (permanent or not self._allow_cloud)):
+            return "sync_confirm"
+        if is_kept(path):
+            return "kept"
+        if file_stamp.file_token(path) != item.token:
+            return "changed"
+        return ""

@@ -10,7 +10,9 @@ Paths:
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -19,6 +21,8 @@ import threading
 import uuid
 from pathlib import Path
 from typing import Any
+
+from app.state.result_freshness import SCOPE_VERSION, saved_results_need_rescan
 
 MAX_ANALYZE_HISTORY = 10
 _CLEANUP_WRITE_LOCK = threading.Lock()
@@ -29,6 +33,9 @@ _CLEANUP_WRITE_LOCK = threading.Lock()
 # blocks for minutes. Anything under the threshold parses in well under a
 # second, so the plain loader stays in charge of the common case.
 _SKIP_FINDINGS_ABOVE_BYTES = 32 * 1024 * 1024
+# A complete 50,000-row v5 session can exceed the old byte threshold once
+# it includes per-file stamps. Only legacy arrays should be discarded.
+MAX_SAVED_FINDINGS = 50_000
 
 # Session files are always written by _write_json_atomic with indent=2, so a
 # top-level array closes on a line of exactly two spaces + "]". JSON escapes
@@ -206,12 +213,9 @@ def compact_oversized_sessions(now: float | None = None) -> tuple[int, int]:
     a 3.44 GB folder that way, and they only drop off after MAX_ANALYZE_HISTORY
     further scans push them out of the index.
 
-    Nothing is lost by rewriting them: _load_session_file already reads
-    anything past _SKIP_FINDINGS_ABOVE_BYTES with _read_skipping_findings, so
-    those findings are discarded on every read anyway. Compacting just stops
-    paying disk for bytes the loader is contractually unable to return. The
-    same threshold governs both, which keeps the invariant simple — if the
-    loader would throw the findings away, they are not kept on disk.
+    Legacy arrays beyond _SKIP_FINDINGS_ABOVE_BYTES are already omitted by
+    _load_session_file. Both paths retain bounded, current-format scans:
+    their per-file observations can be required even when the JSON is large.
 
     Files below the threshold are left alone: the win there is a fraction of a
     megabyte and would cost a full parse-and-rewrite of every session on every
@@ -232,7 +236,7 @@ def compact_oversized_sessions(now: float | None = None) -> tuple[int, int]:
                     or (name.startswith("session_") and name.endswith(".json"))):
                 continue
             stat = entry.stat()
-            if stat.st_size <= _SKIP_FINDINGS_ABOVE_BYTES:
+            if stat.st_size <= _SKIP_FINDINGS_ABOVE_BYTES or _has_scope_format(entry):
                 continue
             # Another instance may be mid-scan writing this very session.
             if now - stat.st_mtime < _STALE_AFTER_SECONDS:
@@ -398,7 +402,7 @@ def _load_session_file(path: Path) -> dict | None:
     if not path.exists():
         return None
     try:
-        if path.stat().st_size > _SKIP_FINDINGS_ABOVE_BYTES:
+        if path.stat().st_size > _SKIP_FINDINGS_ABOVE_BYTES and not _has_scope_format(path):
             data = _read_skipping_findings(path)
             if data is not None:
                 data["findings_omitted"] = True
@@ -533,7 +537,10 @@ def _build_history_record(data: dict) -> dict:
         "total_reclaimable_bytes": int(reclaimable_bytes or 0),
         "risk_totals": risk_totals,
         "category_totals": data.get("category_totals", {}),
-        "classifier_version": int(data.get("classifier_version", 1) or 1),
+        "classifier_version": data.get("classifier_version"),
+        "source_classifier_version": data.get("source_classifier_version"),
+        "scope_version": data.get("scope_version"),
+        "has_scan_scope": has_scan_scope(data),
     }
 
 
@@ -676,7 +683,8 @@ def new_cleanup_record_id() -> str:
 
 
 def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
-                        record_id: str | None = None, follow_up_of: str = "") -> bool:
+                        record_id: str | None = None, follow_up_of: str = "",
+                        run_id: str = "") -> bool:
     """Write a cleanup operation to its own cleanup_{timestamp}_{uuid}.json.
 
     Args:
@@ -684,6 +692,7 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         items: list of dicts with path/name/size/risk/category fields.
         result: CleanupResult from cleanup_engine.
         mode: "recycle_bin" or "permanent".
+        run_id: optional unique run identifier for the shared Quick session.
         record_id: the id to write under, so a follow-up can name this record.
         follow_up_of: the record_id of the cleanup this one continues: a
             permanent deletion of items that run's Recycle Bin refused. It is
@@ -700,11 +709,11 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
     failed_count = len(result.failed)
     outcomes = {name: getattr(result, name, {}) if name in (
                     "skipped_not_recyclable", "bytes_by_path", "errors_by_path",
-                    "error_codes_by_path") else list(getattr(result, name, []))
+                    "error_codes_by_path", "policy_codes_by_path") else list(getattr(result, name, []))
                 for name in ("succeeded", "in_use", "failed", "skipped_protected",
                              "skipped_kept", "skipped_cloud", "skipped_not_recyclable",
                              "not_recycled", "unattempted", "bytes_by_path", "errors_by_path",
-                             "error_codes_by_path")}
+                             "error_codes_by_path", "policy_codes_by_path")}
     skip_counts = {f"{name}_count": len(outcomes[name]) for name in (
         "skipped_protected", "skipped_kept", "skipped_cloud", "skipped_not_recyclable")}
     skipped_count = sum(skip_counts.values())
@@ -726,6 +735,7 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         "created_at_ns": time.time_ns(),
         "timestamp": ts,
         "session_id": session_id,
+        "run_id": run_id,
         "mode": mode,
         "follow_up_of": follow_up_of,
         "cancelled": bool(getattr(result, "cancelled", False)),
@@ -846,6 +856,63 @@ def load_session_by_id(session_id: str) -> dict | None:
     return _load_session_file(_session_file_path(session_id))
 
 
+def _scope_digest(data: dict) -> str:
+    """Checksum the original observations, including omissions and ownership.
+
+    This catches damaged snapshots. It is never a substitute for checking
+    the current filesystem or obtaining fresh approval.
+    """
+    digest = hashlib.sha256()
+    for key in ("session_id", "target", "scan_roots", "scan_mode", "start_time",
+                "findings", "entities", "skipped_paths"):
+        digest.update(json.dumps(data.get(key), separators=(",", ":"), sort_keys=True,
+                                 default=str).encode("ascii"))
+    return digest.hexdigest()
+
+
+def has_scan_scope(data: dict) -> bool:
+    """A saved aggregate or resumed walk cannot supply an original S0."""
+    rows = data.get("findings")
+    skipped = data.get("skipped_paths")
+    started = data.get("start_time")
+    if (saved_results_need_rescan(data.get("classifier_version"))
+            or saved_results_need_rescan(data.get("source_classifier_version"))
+            or type(data.get("scope_version")) is not int
+            or data["scope_version"] != SCOPE_VERSION
+            or data.get("status") != "completed"
+            or not isinstance(data.get("session_id"), str) or not data["session_id"]
+            or data.get("scan_error") or data.get("scan_frontier")
+            or data.get("findings_omitted") or data.get("summary_only") or data.get("rescan_required")
+            or type(started) not in (int, float) or not 0 < started <= time.time()
+            or not math.isfinite(started)
+            or not isinstance(rows, list) or not 0 < len(rows) <= MAX_SAVED_FINDINGS
+            or type(data.get("scanned_count")) is not int or data["scanned_count"] != len(rows)
+            or not isinstance(skipped, list)
+            or not all(isinstance(p, str) and os.path.isabs(p) for p in skipped)
+            or not data.get("scope_digest")):
+        return False
+    seen = set()
+    verified = False
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        path, token = row.get("path"), row.get("scan_token")
+        if not isinstance(path, str) or not os.path.isabs(path):
+            return False
+        if isinstance(token, str) and re.fullmatch("[0-9a-f]{64}", token):
+            verified = True
+        elif not (token is None and row.get("risk") == "Protected" and row.get("policy_code")):
+            # An explicit unverified observation (e.g. an unwalked .git)
+            # may only invalidate its own subtree. Losing a stamp from any
+            # actionable finding instead makes the entire snapshot unusable.
+            return False
+        key = os.path.normcase(os.path.normpath(path))
+        if key in seen:
+            return False
+        seen.add(key)
+    return verified and _scope_digest(data) == data["scope_digest"]
+
+
 def build_snapshot(
     session_id: str,
     target: str,
@@ -862,6 +929,9 @@ def build_snapshot(
     findings_omitted: bool = False,
     classifier_version: int | None = None,
     scan_roots: list[str] | None = None,
+    source_classifier_version: int | None = None,
+    scope_version: int | None = None,
+    skipped_paths: list[str] | None = None,
 ) -> dict:
     """Build a serializable session snapshot dict.
 
@@ -875,10 +945,11 @@ def build_snapshot(
     want display-ready dicts go through the model's to_dict().
     """
     entities_dicts = entities_dicts or []
+    findings_omitted = findings_omitted or scanned_count > MAX_SAVED_FINDINGS
     # Summed before stripping: the per-item value is derived, but History reads
     # the session total and cannot recompute it without the models.
     total_reclaimable = _sum_reclaimable(entities_dicts or findings_dicts)
-    return {
+    data = {
         "session_id": session_id,
         "target": target,
         "scan_roots": list(scan_roots or []),
@@ -891,7 +962,7 @@ def build_snapshot(
         "total_reclaimable_bytes": total_reclaimable,
         "category_totals": category_totals,
         "risk_totals": risk_totals,
-        "findings": _strip_derived_fields(findings_dicts, _DERIVED_FINDING_KEYS),
+        "findings": [] if findings_omitted else _strip_derived_fields(findings_dicts, _DERIVED_FINDING_KEYS),
         # True when the raw per-file list was too large to persist. Findings
         # renders entities, so this only tells a resume it cannot dedup by path.
         "findings_omitted": findings_omitted,
@@ -899,25 +970,33 @@ def build_snapshot(
         "summary_only": findings_omitted and not entities_dicts,
         "entities": _strip_derived_fields(entities_dicts, _DERIVED_ENTITY_KEYS),
         "scan_frontier": scan_frontier or [],
-        # The rules that produced these verdicts. A session without it was
-        # saved before versions existed, and is treated as the oldest.
-        "classifier_version": (classifier_version if classifier_version
-                               is not None else _current_classifier_version()),
+        "skipped_paths": [] if findings_omitted else list(skipped_paths or []),
+        # A missing legacy version must remain unknown, even after saving.
+        "source_classifier_version": source_classifier_version,
+        "classifier_version": classifier_version,
+        "scope_version": None if findings_omitted else scope_version,
     }
+    if data["scope_version"] == SCOPE_VERSION and status == "completed":
+        data["scope_digest"] = _scope_digest(data)
+    return data
 
 
-# build_snapshot writes classifier_version after the entity list, so it sits in
-# the last few hundred bytes of a session file; only scan_error and saved_at
-# follow it.
+# Keep format versions at the end for cheap discovery on older indexes.
 _VERSION_TAIL_BYTES = 16 * 1024
 _VERSION_RE = re.compile(rb'"classifier_version"\s*:\s*(\d+)')
+
+
+def _has_scope_format(path: Path) -> bool:
+    """Protect current scan evidence from the byte-based legacy compactor."""
+    with open(path, "rb") as f:
+        f.seek(max(0, os.fstat(f.fileno()).st_size - _VERSION_TAIL_BYTES))
+        return re.search(rb'"source_classifier_version"\s*:\s*\d+', f.read()) is not None
 
 
 def _classifier_version_in_file(path: Path) -> int | None:
     """The classifier version a session file records, without parsing it.
 
-    A file whose tail has no version predates versions, and is the oldest (1).
-    None when the file cannot be read.
+    A missing version cannot be inferred from this build.
     """
     try:
         with open(path, "rb") as f:
@@ -927,7 +1006,7 @@ def _classifier_version_in_file(path: Path) -> int | None:
     except OSError:
         return None
     found = _VERSION_RE.findall(tail)
-    return int(found[-1]) if found else 1
+    return int(found[-1]) if found and len(found[-1]) < 10 else None
 
 
 def saved_classifier_version(record: dict, *, last_run: bool = False) -> int | None:
@@ -937,13 +1016,19 @@ def saved_classifier_version(record: dict, *, last_run: bool = False) -> int | N
     they describe. None when neither says.
     """
     version = record.get("classifier_version")
-    if isinstance(version, int):
-        return version
-    path = (_last_run_path() if last_run
-            else _session_file_path(str(record.get("session_id", "") or "")))
-    if not path.is_file():
+    if "classifier_version" not in record:
+        path = (_last_run_path() if last_run
+                else _session_file_path(str(record.get("session_id", "") or "")))
+        version = _classifier_version_in_file(path)
+    if type(version) is not int:
         return None
-    return _classifier_version_in_file(path)
+    if not saved_results_need_rescan(version):
+        if (record.get("has_scan_scope") is not True or record.get("status") != "completed"
+                or type(record.get("scope_version")) is not int
+                or record.get("scope_version") != SCOPE_VERSION
+                or saved_results_need_rescan(record.get("source_classifier_version"))):
+            return None
+    return version
 
 
 _MIGRATED_TOTALS: dict[tuple, dict | None] = {}
@@ -979,8 +1064,3 @@ def with_current_classification(record: dict, *, last_run: bool = False) -> dict
         _MIGRATED_TOTALS[key] = totals
     totals = _MIGRATED_TOTALS[key]
     return {**record, **totals} if totals else record
-
-
-def _current_classifier_version() -> int:
-    from app.services.entity_detector import CLASSIFIER_VERSION
-    return CLASSIFIER_VERSION

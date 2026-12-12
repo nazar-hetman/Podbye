@@ -1,8 +1,8 @@
 r"""Quick Cleanup detector — locates known safe reclaimable locations.
 
 Scans two categories in a background thread:
-  1. User Temp     — items in %TEMP% / %LOCALAPPDATA%\Temp untouched for a week
-  2. Browser Cache — Chrome, Edge, Brave, Firefox, Opera, Vivaldi cache dirs
+  1. User Temp     — individual verified .tmp files in Windows' known Temp
+  2. Browser Cache — report only until a verified profile is available
 
 Windows Temp, the Windows Update download cache and the Explorer thumbnail
 cache used to be offered too. All three live under a folder named Windows,
@@ -12,15 +12,12 @@ administrator rights (and, for Windows Update, a stopped service) that Podbye
 does not take. Offering only what the engine will actually clean is the fix;
 loosening the engine's protection is not.
 
-Each scanner returns a QuickCleanupCategory or None if nothing reclaimable
-was found. Categories with zero bytes are suppressed.
+An excluded-only category may carry counters but no executable paths.
 """
 from __future__ import annotations
 
 import os
-import sys
 import threading
-import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -28,7 +25,7 @@ from PySide6.QtCore import QThread, Signal
 
 from app.models.finding import _format_size
 from app.services.path_safety import is_link_or_junction, has_link_ancestor
-from app.services.cleanup_engine import cleanup_scope_token
+from app.services import cleanup_policy, file_stamp
 
 
 # ── Data model ────────────────────────────────────────────────────
@@ -43,6 +40,10 @@ class QuickCleanupCategory:
     file_count: int
     risk: str = "Safe"
     scan_scope: dict = field(default_factory=dict)
+    policy_code: str = ""
+    rule_id: str = ""
+    excluded_counts: dict[str, int] = field(default_factory=dict)
+    excluded_bytes: int = 0
 
     @property
     def size_display(self) -> str:
@@ -92,136 +93,76 @@ def _measure_dir(path: str) -> tuple:
     return total, count
 
 
-def _measure_path(path: str) -> tuple:
-    """Measure a single file or directory. Returns (bytes, count)."""
-    if has_link_ancestor(path):
-        return 0, 0
-    try:
-        if os.path.isfile(path):
-            return os.path.getsize(path), 1
-        if os.path.isdir(path):
-            return _measure_dir(path)
-    except OSError:
-        pass
-    return 0, 0
-
-
-# A Temp item is offered only when nothing in it changed for this long. An
-# installer mid-run, an app's working files and an attachment opened a minute
-# ago all live in Temp; a week without a single write is the conservative end
-# of what Windows' own tools use.
-TEMP_MIN_AGE_SECONDS = 7 * 24 * 60 * 60
-
-
-def _newest_mtime(path: str) -> float:
-    """The most recent modification time of *path* or anything inside it.
-
-    Unreadable means unknown, and unknown is treated as "just now" - so a
-    folder that cannot be fully read is never offered on a guess.
-    """
-    if has_link_ancestor(path):
-        return time.time()
-    try:
-        newest = os.stat(path, follow_symlinks=False).st_mtime
-    except OSError:
-        return time.time()
-    if not os.path.isdir(path) or os.path.islink(path):
-        return newest
-    try:
-        for root, dirs, files in os.walk(path, onerror=_raise_walk_error):
-            _stop_if_cancelled()
-            if any(is_link_or_junction(os.path.join(root, name)) for name in dirs + files):
-                return time.time()
-            for name in dirs + files:
-                try:
-                    newest = max(newest, os.stat(os.path.join(root, name),
-                                                 follow_symlinks=False).st_mtime)
-                except OSError:
-                    return time.time()
-    except OSError:
-        return time.time()
-    return newest
-
-
-def _canonical_dir(path: str) -> str:
-    """One spelling per folder: long name, resolved links, case-folded.
-
-    %TEMP% is commonly the 8.3 short form (C:\\Users\\ANNSMI~1\\...) of the
-    folder %LOCALAPPDATA%\\Temp spells in full; comparing strings counted it
-    twice and offered every item in it twice.
-    """
-    p = os.path.abspath(path)
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            buf = ctypes.create_unicode_buffer(32768)
-            if ctypes.windll.kernel32.GetLongPathNameW(p, buf, len(buf)):
-                p = buf.value
-        except Exception:
-            pass
-    return os.path.normcase(os.path.realpath(p))
-
-
-def _enum_top_level(folder: str) -> list:
-    """Return absolute paths of all top-level entries inside folder."""
-    result = []
-    try:
-        with os.scandir(folder) as it:
-            for entry in it:
-                result.append(entry.path)
-    except FileNotFoundError:
-        pass
-    return result
-
-
-# ── Category scanners ─────────────────────────────────────────────
-
 def _scan_user_temp() -> Optional[QuickCleanupCategory]:
-    r"""Top-level items in %TEMP% and %LOCALAPPDATA%\Temp untouched for a week."""
-    candidates = []
-    for var in ("TEMP", "TMP"):
-        p = os.environ.get(var, "")
-        if p:
-            candidates.append(os.path.normpath(p))
-    local = os.environ.get("LOCALAPPDATA", "")
-    if local:
-        candidates.append(os.path.normpath(os.path.join(local, "Temp")))
-    # One entry per real folder, keeping the first spelling seen for display.
-    dirs: dict = {}
-    for d in candidates:
-        if os.path.isdir(d):
-            dirs.setdefault(_canonical_dir(d), d)
-
-    cutoff = time.time() - TEMP_MIN_AGE_SECONDS
-    paths: list = []
-    scope = {}
-    total, count = 0, 0
-    for d in dirs.values():
-        for entry in _enum_top_level(d):
-            if _newest_mtime(entry) > cutoff:
-                continue
-            token = cleanup_scope_token(entry)
-            if token is None:
-                continue
-            sz, fc = _measure_path(entry)
-            paths.append(entry)
-            scope[entry] = token
-            total += sz
-            count += fc
-
-    if not paths:
+    """Walk the verified root once. Neither a TEMP alias nor a folder is a target."""
+    policy = cleanup_policy.TempPolicy()
+    root = policy.root
+    if not root:
         return None
 
-    subtitle = "; ".join(sorted(dirs.values())[:2])
-    return QuickCleanupCategory(
-        key="user_temp",
-        label="Temp Files",
-        subtitle=subtitle,
-        paths=paths,
-        size_bytes=total,
-        file_count=count,
-        scan_scope=scope,
+    category = QuickCleanupCategory(
+        key="user_temp", label="Temp Files", subtitle=root, paths=[], size_bytes=0,
+        file_count=0, policy_code="verified_temp", rule_id="temp_file",
     )
+
+    def exclude(reason: str, size=0):
+        counts = category.excluded_counts
+        counts[reason] = counts.get(reason, 0) + 1
+        category.excluded_bytes += size
+
+    for parent, dirs, files in os.walk(root, onerror=lambda exc: exclude("unreadable")):
+        _stop_if_cancelled()
+        if issue := file_stamp.path_issue(parent):
+            dirs.clear()
+            exclude(issue)
+            continue
+        allowed = []
+        for name in dirs:
+            _stop_if_cancelled()
+            path = os.path.join(parent, name)
+            reason = cleanup_policy.blocked_reason(path) or file_stamp.path_issue(path)
+            if reason:
+                exclude(reason)
+            else:
+                allowed.append(name)
+        dirs[:] = allowed
+        for name in files:
+            _stop_if_cancelled()
+            path = os.path.join(parent, name)
+            try:
+                size = os.stat(path, follow_symlinks=False).st_size
+            except OSError:
+                exclude("unreadable")
+                continue
+            if not name.lower().endswith(".tmp"):
+                exclude(cleanup_policy.blocked_reason(path)
+                        or cleanup_policy.content_issue(path) or "temp_unverified", size)
+                continue
+            for _ in range(2):
+                before = file_stamp.file_token(path)
+                reason = policy.issue(path)
+                if reason:
+                    exclude(reason, size)
+                    break
+                try:
+                    size = os.stat(path, follow_symlinks=False).st_size
+                except OSError:
+                    exclude("unreadable")
+                    break
+                if before and before == file_stamp.file_token(path):
+                    category.paths.append(path)
+                    category.scan_scope[path] = before
+                    category.size_bytes += size
+                    category.file_count += 1
+                    break
+            else:
+                exclude("unstable", size)
+    if not category.paths:
+        if not category.excluded_counts:
+            return None
+        category.risk = "Protected"
+        category.policy_code = next(iter(category.excluded_counts))
+    return category
 
 
 # Each tuple: (base_env_path, cache_subdir_name)
@@ -258,15 +199,15 @@ def _scan_browser_cache() -> Optional[QuickCleanupCategory]:
 
     for base_pattern, sub in _BROWSER_CACHE_SPECS:
         base = os.path.expandvars(base_pattern)
-        if not os.path.isdir(base):
+        if not os.path.isdir(base) or file_stamp.path_issue(base):
             continue
         try:
             with os.scandir(base) as it:
                 for entry in it:
-                    if not entry.is_dir(follow_symlinks=False):
+                    if not entry.is_dir(follow_symlinks=False) or file_stamp.path_issue(entry.path):
                         continue
                     candidate = os.path.join(entry.path, sub)
-                    if os.path.isdir(candidate):
+                    if os.path.isdir(candidate) and not file_stamp.path_issue(candidate):
                         cache_dirs.append(candidate)
                         lo = candidate.lower()
                         for key, name in _BROWSER_LABEL_MAP.items():
@@ -296,9 +237,14 @@ def _scan_browser_cache() -> Optional[QuickCleanupCategory]:
         key="browser_cache",
         label="Browser Cache",
         subtitle=subtitle,
-        paths=paths,
+        paths=[],
         size_bytes=total,
         file_count=count,
+        risk="Protected",
+        policy_code="disabled",
+        rule_id="browser_cache",
+        excluded_counts={"disabled": count},
+        excluded_bytes=total,
     )
 
 

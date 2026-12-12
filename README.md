@@ -94,11 +94,13 @@ Windows can permanently delete items that exceed its Recycle Bin quota or reside
 
 If policy verification is unavailable, open the drive's Recycle Bin Properties, enable recycling and set a custom size before retrying.
 
-When recycling is unavailable for otherwise eligible local targets, the result may offer **Review permanent deletion**. This lists the exact items left on disk and requires a separate, explicit confirmation. Permanent deletion cannot be undone. Cancelling a deletion in progress stops further work; items already permanently deleted cannot be restored. Emptying the Recycle Bin is also a separate, confirmed, irreversible action.
+Only verified, aged temporary files in the local Windows Temp directory qualify for automatic selection. Quick Cleanup shows individual files and leaves browser caches for inspection. Review dependencies, project files and other findings before selecting them. Keep marks and protected paths still take precedence.
 
-Cleanup checks protected paths, Keep decisions, the confirmed selection and changes to the targets. Links and junctions are skipped during scans and refused as cleanup targets, including paths accessed through them. Folders containing links or junctions are refused when selected as a whole.
+Podbye checks the selected files against the scan before confirmation and again before processing each file. It leaves folders in place. A change to an ancestor, a link or a missing identity can block cleanup. Use a standard, non-elevated Windows session and a local NTFS drive. Close applications that might change the selected files while cleanup runs. Windows can still change a path between the last check and the Shell operation.
 
-Podbye requires explicit acknowledgment before recycling items it recognizes as cloud-synced, and refuses their permanent deletion. Cloud detection covers standard provider folder names and OneDrive account/environment locations. Other custom sync locations may go undetected. Removing a synced file can also remove its cloud copy.
+If the Recycle Bin is disabled or the selection exceeds its quota, **Review permanent deletion** may be offered for eligible local temporary files only. The separate confirmation lists the exact files. Permanent deletion cannot be undone. Cancelling stops further work. Emptying the Recycle Bin is a separate, confirmed, irreversible action.
+
+Podbye requires explicit acknowledgment before recycling recognized cloud-synced files. Removing a synced file can also remove its cloud copy. Add custom sync locations in Settings. If Windows cannot report sync roots reliably, cleanup is blocked. Providers that do not register their locations can still go undetected.
 
 History distinguishes successful recycling from permanent deletion. Recycled files can still occupy disk space. Podbye reports the sizes of processed items, not a measurement of actual free space gained.
 
@@ -106,7 +108,7 @@ History distinguishes successful recycling from permanent deletion. Recycled fil
 
 Scans above 50,000 filesystem items save a compact snapshot. Completed Adaptive scans retain their grouped results; All files snapshots may retain totals only. Interrupted large scans restart from their selected roots when resumed, rather than continuing with missing per-file data. Summary-only snapshots require a rescan before individual files can be reviewed or cleaned.
 
-Beta.7 reclassifies supported saved results from classifier version 3 using the current version 4 rules when they are opened, without a full filesystem rescan. Classifier versions 1 and 2 require a new scan. Other cleanup checks, including checks for changed targets, still apply to restored results.
+Cleanup requires a complete scan with current classification and file identities. Older scans, incomplete results and compact summaries without identities require a rescan. Complete current results older than 24 hours require another confirmation. Saved results never restore permission to delete files.
 
 ## Startup items
 

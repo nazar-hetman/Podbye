@@ -8,7 +8,7 @@ my cloud account") lived only in the confirm button's enabled state, and the
 auto-confirm route never pressed the button.
 
 The rule now: skipping the confirmation applies only to a selection made
-entirely of Safe and Optional items outside any cloud-sync folder. Anything
+entirely of Safe items outside any cloud-sync folder. Anything
 that needs review, or that would delete from a cloud account, is always asked
 about - and the cloud permission handed to the worker comes from the checkbox
 itself, so a route that skips the button cannot carry it.
@@ -56,33 +56,49 @@ def _delete_built_dialogs():
         _BUILT.pop().deleteLater()
 
 
-def _dialog(items, auto):
+def _dialog(items, auto, tmp_path, monkeypatch):
     """Build the dialog and let a scheduled auto-start run, if one was set."""
     from PySide6.QtWidgets import QApplication
     from app.screens.cleanup_dialog import CleanupConfirmDialog
-    dlg = CleanupConfirmDialog(items=items, auto_confirm=auto)
+    from tests.cleanup_plan import isolated_disk, synthetic_temp
+    from tests.scan_fixture import completed_scan
+    from app.services import cleanup_engine
+    isolated_disk(monkeypatch)
+    paths = [tmp_path / f"{i}.tmp" for i in range(len(items))]
+    for path in paths:
+        path.write_bytes(b"test" * 8)
+    synthetic_temp(monkeypatch, paths)
+    findings = [dict(item, path=str(path), is_dir=False, size_bytes=32)
+                for path, item in zip(paths, items)]
+    if CLOUD in items:
+        monkeypatch.setattr(cleanup_engine, "_cloud_roots", lambda: {str(tmp_path): "OneDrive"})
+    dlg = CleanupConfirmDialog(items=findings, auto_confirm=auto, scan_state=completed_scan(*paths))
+    assert dlg._scope_worker.wait(5000)
     _BUILT.append(dlg)
     QApplication.processEvents()
+    assert dlg._verified
     return dlg
 
 
 # ── when confirmation is off ──────────────────────────────────────
 
-def test_safe_and_optional_items_still_start_on_their_own(qapp, started):
-    _dialog([SAFE, OPTIONAL], auto=True)
+def test_only_a_verified_safe_selection_starts_on_its_own(qapp, started, tmp_path, monkeypatch):
+    dlg = _dialog([SAFE, OPTIONAL], True, tmp_path, monkeypatch)
+    assert not started and dlg._dont_ask_cb is None
+    _dialog([SAFE], True, tmp_path, monkeypatch)
     assert len(started) == 1
 
 
 @pytest.mark.parametrize("items", [[REVIEW], [SAFE, REVIEW]], ids=["review", "mixed"])
-def test_a_review_item_is_always_asked_about(qapp, started, items):
-    dlg = _dialog(items, auto=True)
+def test_a_review_item_is_always_asked_about(qapp, started, items, tmp_path, monkeypatch):
+    dlg = _dialog(items, True, tmp_path, monkeypatch)
     assert started == [], "a Review item was removed without a question"
     assert not dlg._btn_confirm.isHidden(), "there is nothing left to answer with"
 
 
 @pytest.mark.parametrize("items", [[CLOUD], [SAFE, CLOUD]], ids=["cloud", "mixed"])
-def test_a_cloud_item_is_always_asked_about(qapp, started, items):
-    _dialog(items, auto=True)
+def test_a_cloud_item_is_always_asked_about(qapp, started, items, tmp_path, monkeypatch):
+    _dialog(items, True, tmp_path, monkeypatch)
     assert started == [], "a cloud-synced item was removed without a question"
 
 
@@ -113,14 +129,14 @@ def worker_kwargs(monkeypatch):
     return seen
 
 
-def test_confirming_without_the_cloud_box_grants_no_cloud_permission(qapp, worker_kwargs):
-    dlg = _dialog([CLOUD], auto=False)
+def test_confirming_without_the_cloud_box_grants_no_cloud_permission(qapp, worker_kwargs, tmp_path, monkeypatch):
+    dlg = _dialog([CLOUD], False, tmp_path, monkeypatch)
     dlg._on_confirm()          # the route that does not go through the button
-    assert worker_kwargs.get("allow_cloud") is False
+    assert worker_kwargs == {}
 
 
-def test_ticking_the_cloud_box_is_what_grants_it(qapp, worker_kwargs):
-    dlg = _dialog([CLOUD], auto=False)
+def test_ticking_the_cloud_box_is_what_grants_it(qapp, worker_kwargs, tmp_path, monkeypatch):
+    dlg = _dialog([CLOUD], False, tmp_path, monkeypatch)
     dlg._cloud_cb.setChecked(True)
     dlg._on_confirm()
     assert worker_kwargs.get("allow_cloud") is True
@@ -128,14 +144,14 @@ def test_ticking_the_cloud_box_is_what_grants_it(qapp, worker_kwargs):
 
 # ── what the tick box offers ──────────────────────────────────────
 
-def test_the_tick_box_is_offered_where_it_applies(qapp, started):
-    dlg = _dialog([SAFE, OPTIONAL], auto=False)
+def test_the_tick_box_is_offered_where_it_applies(qapp, started, tmp_path, monkeypatch):
+    dlg = _dialog([SAFE], False, tmp_path, monkeypatch)
     assert dlg._dont_ask_cb is not None
     assert "Safe" in dlg._dont_ask_cb.text()
     assert "review" not in dlg._dont_ask_cb.text().lower()
 
 
 @pytest.mark.parametrize("items", [[REVIEW], [CLOUD]], ids=["review", "cloud"])
-def test_the_tick_box_is_not_offered_where_it_would_not_apply(qapp, started, items):
-    dlg = _dialog(items, auto=False)
+def test_the_tick_box_is_not_offered_where_it_would_not_apply(qapp, started, items, tmp_path, monkeypatch):
+    dlg = _dialog(items, False, tmp_path, monkeypatch)
     assert dlg._dont_ask_cb is None

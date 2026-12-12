@@ -58,14 +58,18 @@ def test_quick_cleanup_results_and_actions_survive_window_restore(qapp, app_font
     target = str(tmp_path / "locked.tmp")
     subtitle = "C:/Temp/" + "long-profile-directory-" * 11
     category = QuickCleanupCategory("user_temp", "Temp Files", subtitle, [target], 4200, 1)
-    monkeypatch.setattr(screen, "_write_history", lambda _result: True)
+    # A permanent follow-up is offered only after History has committed an ID.
+    from tests.cleanup_plan import isolated_disk
+    isolated_disk(monkeypatch)
+    monkeypatch.setattr("app.state.session_store.save_cleanup_record", lambda **kw: True)
     monkeypatch.setattr(screen, "refresh_recycle_bin", lambda: None)
     try:
         screen._on_category_found(category)
         screen._on_scan_done()
         screen._cleaning_plan = [(screen._rows[0], category)]
         screen._cleanup_start_time = time.monotonic()
-        result = CleanupResult(in_use=[target], permanent_candidates={target: None})
+        result = CleanupResult(skipped_not_recyclable={target: "too_large"},
+                               permanent_candidates={target: object()})
         screen._on_cleanup_done(result)
 
         _resize_sequence(qapp, screen, (

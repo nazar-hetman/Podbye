@@ -6,6 +6,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 
 
 # Largest unit first. Decimals are per-unit: the big units carry a decimal
@@ -175,6 +176,9 @@ def _tokens(segment: str) -> list:
     return [t for t in re.split(r"[^a-z0-9]+", segment) if t]
 
 
+# All siblings share their parent segments. Cache only this pure label
+# judgement, never a filesystem observation or a cleanup decision.
+@lru_cache(maxsize=512)
 def _is_specific_cache_segment(seg: str) -> bool:
     """A folder name that is a cache by itself: GPUCache, Code Cache, cache2,
     Cache_Data, __pycache__, INetCache. Not a bare "cache"."""
@@ -787,6 +791,12 @@ class Finding:
     ai_language: str = ""
     ai_updated_at: float = 0.0
 
+    # S0 metadata observation, never a saved permission to remove this path.
+    # A blank value distinguishes an unverified entry from a verified one.
+    scan_token: str = ""
+    policy_code: str = ""
+    rule_id: str = ""
+
     def __post_init__(self):
         if not self.category:
             result = categorize(
@@ -833,6 +843,9 @@ class Finding:
             "size":            self.size,
             "size_bytes":      self.size_bytes,
             "cloud_only":      self.cloud_only,
+            "scan_token":      self.scan_token,
+            "policy_code":     self.policy_code,
+            "rule_id":         self.rule_id,
             "reclaimable_bytes": reclaimable,
             "age":             self.age,
             # Raw mtime, not just the formatted `age`/`first_seen` strings.

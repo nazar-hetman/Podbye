@@ -200,6 +200,7 @@ class AnalyzeScreen(QWidget):
         self._worker = None
         self._dup_worker = None
         self._dup_context = None
+        self._save_after_duplicates = False
         self._dup_progress = None
         self._grouping_context = None
         self._start_time = 0.0
@@ -1713,11 +1714,12 @@ class AnalyzeScreen(QWidget):
         ai = self._scan_state.ai_explainer
         self._wire_ai_signals()
 
-        if ai and ai.is_running:
+        waiting_for_ai = bool(ai and ai.is_running)
+        if waiting_for_ai:
             self._pipeline_state = "ai_classifying"
             self._activate_ai_ui("smart")
             self._feed.add_line("[ai] AI classification in progress…")
-        elif ai and not ai.is_running:
+        elif ai:
             self._ai_complete = True
             self._pipeline_state = "complete"
             self._update_findings_title()
@@ -1727,9 +1729,17 @@ class AnalyzeScreen(QWidget):
             self._elapsed_timer.stop()
             self._feed.add_line(f"[smart] analysis complete · {entity_count} entities")
             self._reset_scan_button()
-            self._scan_state.save_session_final("completed", background_large=True)
 
         self._start_duplicate_detection()
+        if not waiting_for_ai:
+            self._save_grouped_scan()
+
+    def _save_grouped_scan(self):
+        """Save one completed snapshot, after the duplicate list is stable."""
+        if self._dup_worker is not None:
+            self._save_after_duplicates = True
+        else:
+            self._scan_state.save_session_final("completed", background_large=True)
 
     def _start_duplicate_detection(self):
         """Launch DuplicateDetector in background after entity detection completes."""
@@ -1751,6 +1761,7 @@ class AnalyzeScreen(QWidget):
         self._dup_worker.group_found.connect(self._on_dup_group_found)
         self._dup_worker.progress.connect(self._on_dup_progress)
         self._dup_worker.finished.connect(self._on_dup_finished)
+        self._scan_state.mark_duplicate_detection(True)
         self._dup_worker.start()
         if not self._scan_active:
             self._btn_scan.setEnabled(False)
@@ -1781,6 +1792,12 @@ class AnalyzeScreen(QWidget):
         from app.services.workers import retire_worker
         retire_worker(worker)
         self._dup_worker = None
+        if self._scan_state and self._scan_state.session_context == self._dup_context:
+            self._scan_state.mark_duplicate_detection(False, cancelled=worker.cancel_requested)
+            if self._save_after_duplicates:
+                status = "stopped" if worker.cancel_requested else "completed"
+                self._scan_state.save_session_final(status, background_large=True)
+        self._save_after_duplicates = False
         self._dup_context = self._dup_progress = None
         worker.deleteLater()
         if not self._scan_active and not getattr(self.window(), "_shutting_down", False):
@@ -1827,7 +1844,7 @@ class AnalyzeScreen(QWidget):
             self._feed.add_line("[smart] pipeline complete")
             self._reset_scan_button()  # All phases complete - reset button
             if self._scan_state:
-                self._scan_state.save_session_final("completed", background_large=True)
+                self._save_grouped_scan()
         else:
             # Grouping still in progress - don't show COMPLETE yet
             self._feed.add_line("[ai] AI classification finished · waiting for entity grouping...")

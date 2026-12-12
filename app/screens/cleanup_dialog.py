@@ -2,8 +2,8 @@
 
 Flow:
   1. User reviews summary, risk breakdown, and path list.
-  2. If Review/Protected-level items are in the selection, the user must type a
-     confirmation phrase before the action button activates.
+  2. Compare the selection to the original scan. Only verified Safe files
+     may skip the prompt. Cloud paths always require acknowledgment.
   3. On confirm → CleanupWorker runs in background; dialog shows progress.
   4. On finish → result summary shown; "Close" button dismisses dialog.
 """
@@ -13,23 +13,23 @@ import os
 from copy import deepcopy
 import re
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt, QTimer, QStringListModel
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QScrollArea, QWidget, QCheckBox, QProgressBar,
-    QSpacerItem, QSizePolicy,
+    QSpacerItem, QSizePolicy, QListView,
 )
 
 from app.widgets.controls import ElidedLabel, TacticalCheckBox
 from app.models.finding import _format_size
 from app.models.deletion_scope import deletion_scope_bytes
 from app.models.risk import (
-    is_protected, normalize_risk, risk_fg as _risk_fg, risk_sort_index,
+    allows_bulk_cleanup, is_protected, normalize_risk, risk_fg as _risk_fg, risk_sort_index,
 )
-from app.i18n import tr, tr_count
+from app.i18n import cleanup_reason, tr, tr_count
 from app.themes.theme_manager import get_palette
 from app.services.cleanup_engine import (
-    CleanupWorker, ScopeCaptureWorker, capture_cleanup_scope_inline,
+    CleanupWorker, ScopeCaptureWorker,
     count_verification_failures)
 from app.services.keep_list import is_kept
 from app.services.cleanup_result_classifier import assess_cleanup_counts
@@ -39,6 +39,32 @@ from app.services.cleanup_result_classifier import assess_cleanup_counts
 # scrolls inside a fixed box, so this is about the cost of building rows, not
 # about how much the user is allowed to see.
 _PREVIEW_ROWS = 200
+
+
+class _ApprovedFilesModel(QAbstractListModel):
+    """Format just the visible files, even for very large selections."""
+
+    def __init__(self, entries, parent):
+        super().__init__(parent)
+        self._files = tuple(entries)
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._files)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid() or role not in (Qt.DisplayRole, Qt.ToolTipRole):
+            return None
+        file = self._files[index.row()]
+        return f"{tr(file.risk)}   {file.path}   ·   {_format_size(file.size)}"
+
+
+def cleanup_unavailable(action="recycle", profile="") -> str:
+    """Explain the same process and configuration gates used by the executor."""
+    from app.services import file_stamp
+    from app.services.keep_list import cleanup_settings_issue
+
+    reason = file_stamp.elevation_issue() or cleanup_settings_issue(action, profile)
+    return cleanup_reason(reason) if reason else ""
 
 
 def _elide_middle(text: str, limit: int) -> str:
@@ -62,12 +88,7 @@ def _is_drive_root_path(path: str) -> bool:
 
 
 def _is_review_tier(target: dict) -> bool:
-    """True for items that need an explicit opt-in before deletion.
-
-    Review-risk items and 'uncertain' content (Unknown / mixed / personal
-    folders, flagged review_only) require the acknowledgment checkbox; plain
-    Safe / Optional items do not.
-    """
+    """Review-tier UI grouping. Optional still requires a confirmation."""
     if normalize_risk(target.get("risk")) == "Review":
         return True
     return target.get("actionability") == "review_only"
@@ -111,7 +132,7 @@ def _duplicate_target_sizes(item: dict) -> dict[str, int]:
     return sizes
 
 
-def _cleanup_targets_for_item(item: dict) -> list[dict]:
+def _cleanup_targets_for_item(item: dict, *, defer_size=False) -> list[dict]:
     """Return concrete filesystem targets for one selected finding.
 
     Duplicate groups are special: their display path is only the keeper /
@@ -127,8 +148,7 @@ def _cleanup_targets_for_item(item: dict) -> list[dict]:
     if is_kept(item.get("path", "")):
         return []
     # Note: review_only items (personal/mixed/unknown) ARE returned here — the
-    # dialog gates them behind an explicit "delete review items" acknowledgment
-    # rather than refusing them outright. Only Protected is never deletable.
+    # dialog always requires an explicit confirmation for them.
 
     # Grouped / loose buckets carry the actual files they stand for. Expand to
     # per-file targets so cleanup never recycles the bucket's display path
@@ -160,7 +180,7 @@ def _cleanup_targets_for_item(item: dict) -> list[dict]:
             # sent to the Recycle Bin" — the entity's size, nine times over, on
             # the last screen before anything is deleted. The duplicate branch
             # below already looked its sizes up per path; this one did not.
-            target["size_bytes"] = _file_size(path)
+            target["size_bytes"] = 0 if defer_size else _file_size(path)
             target["reclaimable_bytes"] = target["size_bytes"]
             targets.append(target)
         return targets
@@ -233,6 +253,9 @@ class CleanupConfirmDialog(QDialog):
                  session_context=None):
         super().__init__(parent)
         self._auto_confirm = auto_confirm
+        self._closed = False
+        self._verified = False
+        self._guard = scan_state.cleanup_guard() if hasattr(scan_state, "cleanup_guard") else None
         self.setWindowTitle(tr("Confirm Cleanup"))
         self.setModal(True)
         self.setMinimumWidth(560)
@@ -259,7 +282,7 @@ class CleanupConfirmDialog(QDialog):
         all_targets = []
         self._manual_review = []
         for f in items:
-            targets = _cleanup_targets_for_item(f)
+            targets = _cleanup_targets_for_item(f, defer_size=scan_state is not None)
             if targets:
                 all_targets.extend(targets)
             elif f.get("entity_type") == "duplicate_group" and not is_protected(f.get("risk")):
@@ -268,9 +291,8 @@ class CleanupConfirmDialog(QDialog):
         self._safe_targets = [t for t in all_targets if not _is_review_tier(t)]
         self._review_targets = [t for t in all_targets if _is_review_tier(t)]
 
-        # Review items are armed by default — the user explicitly selected them,
-        # so there is no opt-in tick. A confirmation dialog is still shown (this
-        # dialog), unless the user has turned that off via "Don't ask again".
+        # Review and Optional rows were selected individually. Neither can
+        # inherit consent from a previous "Don't ask again" choice.
         self._review_ack = True
 
         # Cloud-synced items (subset of all targets — deletion propagates to cloud)
@@ -283,31 +305,26 @@ class CleanupConfirmDialog(QDialog):
         # and confirming is not possible until every target has been checked.
         self._approved_scope = None
         self._scope_worker = None
-        self._confirm_pending = False
         self._build_ui()
         self._start_scope_capture([f["path"] for f in all_targets])
 
     # ── Armed target set ──────────────────────────────────────────
 
-    def _may_skip_confirmation(self) -> bool:
-        """True when turning confirmation off is allowed to apply here.
+    def _eligible_for_auto(self) -> bool:
+        return (bool(self._safe_targets) and not self._review_targets and not self._cloud
+                and not self._manual_review and not self._protected and not self._kept
+                and all(allows_bulk_cleanup(item) and not _unknown_folder_size(item)
+                        for item in self._safe_targets))
 
-        Only a selection made entirely of Safe and Optional items, outside any
-        cloud-sync folder, with no duplicate group left for manual review.
-        "Don't ask again" once meant every later cleanup started unasked -
-        Review items, personal folders and OneDrive files included - and the
-        cloud acknowledgment was never read on that route. Those always ask.
-        """
-        return (bool(self._safe_targets)
-                and not self._review_targets
-                and not self._cloud
-                and not self._manual_review
-                and not any(_unknown_folder_size(t) for t in self._safe_targets))
+    def _may_skip_confirmation(self) -> bool:
+        return (self._verified and self._eligible_for_auto() and self._is_session_current()
+                and all(file.risk == "Safe" and file.profile == "temp_file"
+                        and not file.provider and not file.keeper
+                        for plan in self._approved_scope.plans.values() for file in plan))
 
     def _is_session_current(self) -> bool:
-        if self._scan_state is None:
-            return True
-        return (self._session_context is not None
+        return (not self._closed and self._guard is not None and self._guard()
+                and self._session_context is not None
                 and self._session_id == self._session_context[0]
                 and all(item.get("_session_context", self._session_context) == self._session_context
                         for item in self._items)
@@ -496,6 +513,7 @@ class CleanupConfirmDialog(QDialog):
             )
             list_header.setObjectName("Dim")
             list_header.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
+            self._list_header = list_header
             root.addWidget(list_header)
             self._confirm_only.append(list_header)
             if any(_unknown_folder_size(item) for item in preview):
@@ -552,19 +570,30 @@ class CleanupConfirmDialog(QDialog):
             # a hole in the middle of the dialog.
             scroll.setMaximumHeight(140)
             scroll.setFixedHeight(min(140, container.sizeHint().height() + 4))
+            self._preview_scroll = scroll
             root.addWidget(scroll)
             self._confirm_only.append(scroll)
+            # Virtualize the complete per-file plan. The provisional preview
+            # above is replaced as soon as the background verifier finishes.
+            self._plan_list = QListView()
+            self._plan_list.setUniformItemSizes(True)
+            self._plan_list.setTextElideMode(Qt.ElideNone)
+            self._plan_list.setEditTriggers(QListView.NoEditTriggers)
+            self._plan_list.setMaximumHeight(140)
+            self._plan_list.hide()
+            root.addWidget(self._plan_list)
+            self._confirm_only.append(self._plan_list)
             _confirm_gap(8)
 
         # ── "Don't ask again" (only where it can apply) ───────────────
-        # Offered for a selection of Safe and Optional items outside any
+        # Offered for a selection of Safe items outside any
         # cloud folder, because that is all it can ever skip: a selection with
         # a Review or cloud-synced item is always confirmed. Stored as the
         # existing confirm_risky_cleanup setting, reversible in Settings.
         self._dont_ask_cb: QCheckBox | None = None
-        if self._may_skip_confirmation():
+        if self._eligible_for_auto():
             self._dont_ask_cb = TacticalCheckBox(
-                tr("Don't ask again for Safe and Optional items")
+                tr("Don't ask again for Safe items")
             )
             self._dont_ask_cb.setStyleSheet("font-size: 12px;")
             root.addWidget(self._dont_ask_cb)
@@ -701,18 +730,6 @@ class CleanupConfirmDialog(QDialog):
         # Set initial sub-label + confirm button state
         self._update_sub_label()
         self._update_confirm_btn()
-
-        # When the user has turned confirmation off, skip straight to the move
-        # (still showing progress/result in this dialog) instead of asking.
-        if (self._auto_confirm and self._armed_targets()
-                and self._may_skip_confirmation()):
-            # Dress the dialog as progress *before* it is shown. It used to open
-            # wearing its full confirmation face — title "Confirm Cleanup", a
-            # "Don't ask again" tick, an armed "Move to Recycle Bin" button —
-            # and then start deleting a frame later, so the user watched a
-            # question they were never given the chance to answer.
-            self._present_as_progress()
-            QTimer.singleShot(0, self, self._on_confirm)
 
     def _present_as_progress(self):
         """Re-label the dialog as the operation it is about to perform.
@@ -949,11 +966,16 @@ class CleanupConfirmDialog(QDialog):
     # ── Scope verification ────────────────────────────────────────
 
     def _start_scope_capture(self, paths: list):
-        capture = capture_cleanup_scope_inline(paths, self._excludes)
-        if capture is not None:
-            self._on_scope_captured(capture)
+        unavailable = cleanup_unavailable()
+        if unavailable or not paths or not self._is_session_current():
+            if paths:
+                self._scope_lbl.setText(unavailable or tr("Scan again before cleaning up"))
+                self._scope_lbl.show()
             return
-        self._scope_worker = ScopeCaptureWorker(paths, self._excludes)
+        self._sub_lbl.clear()
+        self._scope_worker = ScopeCaptureWorker(
+            paths, self._excludes, scan_scope=self._scan_state.cleanup_scan_scope(),
+            selection_scopes=self._items)
         self._scope_worker.progress.connect(self._on_scope_progress)
         self._scope_worker.captured.connect(self._on_scope_captured)
         self._scope_lbl.setText(tr("Checking what will be removed…"))
@@ -962,27 +984,53 @@ class CleanupConfirmDialog(QDialog):
         self._scope_worker.start()
 
     def _on_scope_progress(self, entries: int):
-        if self._approved_scope is None:
+        if not self._closed and self._approved_scope is None and self._result is None:
             self._scope_lbl.setText(tr("Checking what will be removed… {n:,} entries checked",
                                        n=entries))
-            if self._confirm_pending:
-                self._progress_lbl.setText(self._scope_lbl.text())
 
     def _on_scope_captured(self, capture):
-        if capture.cancelled:
+        if (self._closed or capture.cancelled or self._result is not None
+                or self._approved_scope is not None):
             return
         self._approved_scope = capture
-        unverified = list(capture.reasons)
-        if unverified:
-            self._scope_lbl.setText(tr_count(
-                "{n} item(s) could not be verified and will be left in place. "
-                "Each is listed with its reason after the cleanup.",
-                len(unverified), n=len(unverified)))
+        entries = {file.path: file for plan in capture.plans.values() for file in plan}
+        # Newly discovered cloud membership requires a fresh selection. A
+        # previous acknowledgment for another cloud path cannot authorize it.
+        cloud_changed = any(
+            file.provider and file.provider != target.get("cloud_sync_provider")
+            for target in self._armed_targets()
+            for file in capture.plans.get(os.path.abspath(target["path"]), ()))
+        self._verified = bool(entries and not capture.reasons and not cloud_changed
+                              and self._is_session_current())
+        self._preview_scroll.hide()
+        if not self._verified:
+            self._scope_lbl.setText(tr("The selection has changed. Scan again before cleaning up."))
+            self._scope_lbl.show()
+            self._sub_lbl.setText(tr("Nothing to remove."))
+            lines = [f"{cleanup_reason(code)}  {path}" for path, code in capture.reasons.items()]
+            if cloud_changed:
+                lines.extend(f"{cleanup_reason('sync_confirm')}  {path}"
+                             for path in sorted(capture.cloud_paths))
+            model = QStringListModel(lines, self._plan_list)
+            self._list_header.hide()
+            if self._dont_ask_cb:
+                self._dont_ask_cb.hide()
         else:
-            self._scope_lbl.setVisible(False)
+            self._scope_lbl.hide()
+            count = len(entries)
+            self._sub_lbl.setText(tr_count(
+                "{n} item(s) · {size} will be sent to the Recycle Bin", count,
+                n=count, size=_format_size(sum(file.size for file in entries.values()))))
+            self._list_header.setText(tr("Everything this will move ({count}):").format(count=count))
+            model = _ApprovedFilesModel(entries.values(), self._plan_list)
+            if self._dont_ask_cb and not self._may_skip_confirmation():
+                self._dont_ask_cb.hide()
+        self._plan_list.setModel(model)
+        self._plan_list.setVisible(bool(model.rowCount()))
+        self._plan_list.setFixedHeight(min(140, 32 + self.fontMetrics().height() * model.rowCount()))
         self._update_confirm_btn()
-        if self._confirm_pending:
-            self._confirm_pending = False
+        if self._auto_confirm and self._may_skip_confirmation():
+            self._present_as_progress()
             self._on_confirm()
 
     def _stop_scope_capture(self):
@@ -993,7 +1041,7 @@ class CleanupConfirmDialog(QDialog):
     def _update_confirm_btn(self):
         """Enable confirm only when something is armed and cloud ack (if any) is set."""
         armed = self._armed_targets()
-        if not armed or getattr(self, "_approved_scope", None) is None:
+        if not armed or not self._verified or self._worker is not None:
             self._btn_confirm.setEnabled(False)
             return
         cloud_ok = (not self._cloud) or bool(self._cloud_cb and self._cloud_cb.isChecked())
@@ -1019,15 +1067,13 @@ class CleanupConfirmDialog(QDialog):
         self._armed = self._armed_targets()
         if not self._armed:
             return
-        if self._approved_scope is None:
-            # The auto-confirm route arrives before verification has finished.
-            self._confirm_pending = True
-            self._progress_frame.setVisible(True)
-            self._progress_bar.setRange(0, 0)
-            self._progress_lbl.setText(self._scope_lbl.text())
+        # Consent is given after the file list is known. Even a direct call
+        # cannot queue consent for an unchecked plan or bypass the cloud box.
+        if (not self._verified or self._worker is not None
+                or (self._cloud and not self._cloud_cb.isChecked())):
             return
         # Persist "Don't ask again" before starting — reversible in Settings.
-        if self._dont_ask_cb and self._dont_ask_cb.isChecked():
+        if self._dont_ask_cb and self._dont_ask_cb.isChecked() and self._may_skip_confirmation():
             store = getattr(self._scan_state, "_settings_store", None)
             if store is not None:
                 try:
@@ -1060,7 +1106,6 @@ class CleanupConfirmDialog(QDialog):
         # auto-confirm route - carries no permission it was never given.
         allow_cloud = bool(self._cloud_cb is not None
                            and self._cloud_cb.isChecked())
-        state, context = self._scan_state, self._session_context
         self._worker = CleanupWorker(
             paths=paths,
             mode=CleanupWorker.MODE_RECYCLE,
@@ -1068,7 +1113,7 @@ class CleanupConfirmDialog(QDialog):
             approved_scope=self._approved_scope,
             allow_cloud=allow_cloud,
             selection_scopes=self._items,
-            session_is_current=(lambda: state.session_context == context) if state is not None else None,
+            session_is_current=self._guard,
             parent=self,
         )
         self._worker.progress.connect(self._on_progress)
@@ -1101,6 +1146,23 @@ class CleanupConfirmDialog(QDialog):
             self._progress_lbl.setText(
                 tr("Done — {total} item(s) processed", total=total))
 
+    def _history_items(self, armed):
+        """Record the exact confirmed files once, including partial trees."""
+        plans = getattr(self._approved_scope, "plans", {})
+        unique = {}
+        for item in armed:
+            path = item["path"]
+            for file in plans.get(os.path.abspath(path), (None,)):
+                target = file.path if file else path
+                unique.setdefault(os.path.normcase(target), {
+                    "path": target,
+                    "name": os.path.basename(target) if file else item.get("name", ""),
+                    "size": file.size if file else item.get("size_bytes", 0),
+                    "risk": file.risk if file else item.get("risk", ""),
+                    "category": item.get("category", ""),
+                })
+        return list(unique.values())
+
     def _on_finished(self, result):
         self._result = result
         if getattr(result, "session_changed", False) and not result.succeeded:
@@ -1118,8 +1180,13 @@ class CleanupConfirmDialog(QDialog):
                 # path. ScanState retires the group from its remaining copies.
                 self._scan_state.remove_entities_by_path(
                     set(result.succeeded), bytes_by_path=getattr(result, "bytes_by_path", {}))
+                self._guard = self._scan_state.cleanup_guard()
             except Exception:
-                pass
+                self._scan_state.invalidate_cleanup_scope()
+
+        if ("unverified" in getattr(result, "policy_codes_by_path", {}).values()
+                and self._is_session_current()):
+            self._scan_state.invalidate_cleanup_scope()
 
         # Write cleanup history record
         try:
@@ -1127,16 +1194,7 @@ class CleanupConfirmDialog(QDialog):
             self._record_id = new_cleanup_record_id()
             history_saved = save_cleanup_record(
                 session_id=self._session_id,
-                items=[
-                    {
-                        "path": f["path"],
-                        "name": f.get("name", ""),
-                        "size": f.get("size_bytes", 0),
-                        "risk": f.get("risk", ""),
-                        "category": f.get("category", ""),
-                    }
-                    for f in armed
-                ],
+                items=self._history_items(armed),
                 result=result,
                 mode=CleanupWorker.MODE_RECYCLE,
                 record_id=self._record_id,
@@ -1161,7 +1219,8 @@ class CleanupConfirmDialog(QDialog):
         self._btn_confirm.clicked.disconnect()
         self._btn_confirm.clicked.connect(self.accept)
         self._btn_permanent.setVisible(bool(getattr(result, "permanent_candidates", {})
-                                            and self._is_session_current()))
+                                            and self._record_id and self._is_session_current()
+                                            and not cleanup_unavailable("permanent_retry")))
 
         # Resize once, now that the dialog is finally in its finished state:
         # the plan is hidden, the result text is set and the issue list exists.
@@ -1279,13 +1338,14 @@ class CleanupConfirmDialog(QDialog):
         from app.services import bin_emptier
 
         if (not self._result or not self._result.permanent_candidates
-                or not self._is_session_current() or bin_emptier.is_emptying()):
+                or not getattr(self, "_record_id", "") or not self._is_session_current() or cleanup_unavailable("permanent_retry")
+                or bin_emptier.is_emptying()):
             return
         if self._worker is not None:
             self._worker.wait()
         dialog = PermanentCleanupDialog(
             self._result.permanent_candidates, session_id=self._session_id,
-            session_is_current=self._is_session_current, parent=self,
+            session_is_current=self._guard, parent=self,
             follow_up_of=getattr(self, "_record_id", ""),
         )
         dialog.exec()
@@ -1309,7 +1369,7 @@ class CleanupConfirmDialog(QDialog):
                 self._scan_state.remove_entities_by_path(
                     set(retry.succeeded), bytes_by_path=retry.bytes_by_path)
             except Exception:
-                pass
+                self._scan_state.invalidate_cleanup_scope()
         self._show_outcome()
         note = permanent_result_summary(retry)
         if not history_saved:
@@ -1332,6 +1392,7 @@ class CleanupConfirmDialog(QDialog):
         super().reject()
 
     def done(self, code):
+        self._closed = True
         self._stop_scope_capture()
         super().done(code)
 

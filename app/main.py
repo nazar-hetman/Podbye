@@ -23,7 +23,7 @@ os.environ["QT_SCALE_FACTOR_ROUNDING_POLICY"] = "PassThrough"
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
-    QStackedWidget,
+    QStackedWidget, QLabel,
 )
 from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtGui import QFont
@@ -247,6 +247,13 @@ class PodbyeWindow(QMainWindow):
 
         self._topbar = Topbar()
         right.addWidget(self._topbar)
+        # Elevation and damaged safety settings are global. Explain why
+        # cleanup is unavailable even before a user tries a disabled button.
+        self._cleanup_notice = QLabel()
+        self._cleanup_notice.setWordWrap(True)
+        self._cleanup_notice.setContentsMargins(12, 4, 12, 4)
+        right.addWidget(self._cleanup_notice)
+        self._refresh_cleanup_notice()
 
         self._stack = QStackedWidget()
         self._screens = {}
@@ -255,8 +262,12 @@ class PodbyeWindow(QMainWindow):
         home.set_scan_state(self._scan_state)
         self._add_screen("Home", home)
 
-        quick_cleanup = QuickCleanupScreen()
+        quick_cleanup = QuickCleanupScreen(analysis_busy=lambda: self._scan_state.cleanup_busy)
         quick_cleanup.set_settings_store(self._settings_store)
+        quick_cleanup.cleanup_finished.connect(self._apply_quick_result)
+        self._scan_state.cleanup_applied.connect(quick_cleanup.invalidate_after_cleanup)
+        self._scan_state.scan_started.connect(quick_cleanup.invalidate_after_cleanup)
+        self._scan_state.session_restored.connect(quick_cleanup.invalidate_after_cleanup)
         self._add_screen("Quick Cleanup", quick_cleanup)
 
         analyze = AnalyzeScreen()
@@ -343,6 +354,20 @@ class PodbyeWindow(QMainWindow):
 
         self._restore_carried_state(carried)
         self._refresh_shell_chrome()
+
+    def _refresh_cleanup_notice(self):
+        from app.screens.cleanup_dialog import cleanup_unavailable
+        message = cleanup_unavailable()
+        self._cleanup_notice.setText(message)
+        self._cleanup_notice.setVisible(bool(message))
+
+    def _apply_quick_result(self, result):
+        """Apply a receipt once, on the GUI thread, to the shared scan."""
+        if result.succeeded:
+            self._scan_state.remove_entities_by_path(
+                set(result.succeeded), bytes_by_path=result.bytes_by_path)
+        if "unverified" in getattr(result, "policy_codes_by_path", {}).values():
+            self._scan_state.invalidate_cleanup_scope()
 
     def _add_screen(self, name: str, widget: QWidget):
         self._screens[name] = widget
@@ -459,6 +484,7 @@ class PodbyeWindow(QMainWindow):
         if getattr(self, "_shutting_down", False):
             return
         self._refresh_shell_chrome()
+        self._refresh_cleanup_notice()
         from app.i18n import get_language
         stored_lang = self._settings_store.get("ui_language", "English")
         if stored_lang != get_language():

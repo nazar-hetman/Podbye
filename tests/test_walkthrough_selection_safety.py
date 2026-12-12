@@ -7,6 +7,7 @@ from app.screens.findings_dashboard import _PreallocDetailPanel
 from app.screens.cleanup_dialog import _cleanup_targets_for_item
 from app.models.findings_table_model import FindingsTableModel
 from app.services import cleanup_engine as engine
+from tests.cleanup_plan import isolated_disk, run_cleanup, synthetic_temp, worker_for
 
 
 def bucket(root, files):
@@ -66,7 +67,8 @@ def test_model_counts_subset_and_explicit_whole_entity_selection(files):
     assert model.checked_size() == 64
     assert model.checked_entities()[0]["cleanup_selected_paths"] == [str(selected)]
     model.set_checked_rows([0], True)
-    assert "cleanup_selected_paths" not in model.checked_entities()[0]
+    assert model.checked_size() == 64  # bulk selection cannot widen a Review
+    model.set_file_selection(0, [str(selected), str(sibling)])
     assert model.checked_size() == 100
     model.set_file_selection(0, [])
     assert not model.checked_entities()
@@ -101,30 +103,28 @@ def test_partial_cleanup_model_retains_only_unchecked_bytes(files):
 def test_execution_refuses_parent_sibling_and_path_escape_even_if_queued(files, monkeypatch):
     selected, sibling = files
     root = selected.parent.resolve()
-    original_delete = engine._delete_one
-    deleted = []
-
-    def contained_delete(entries, result, *rest):
-        path = next(iter(entries))
-        canonical = Path(path).resolve(strict=True)
-        assert canonical.is_relative_to(root) and canonical != root
-        assert not engine.has_link_ancestor(path)
-        deleted.append(canonical)
-        return original_delete(entries, result, *rest)
-
-    monkeypatch.setattr(engine, "_delete_one", contained_delete)
+    isolated_disk(monkeypatch)
+    recycled = []
+    monkeypatch.setattr(engine, "_recycle_one", recycled.append)
     scope = {**bucket(root, files), "cleanup_selected_paths": [str(selected)]}
     plan = {str(path): engine.PermanentCandidate(engine.cleanup_scope_token(str(path)), 64, False)
             for path in (root, sibling, selected)}
     worker = engine.CleanupWorker(
         paths=[str(root), str(sibling), str(selected)], selection_scopes=[scope],
         mode=engine.CleanupWorker.MODE_PERMANENT, permanent_plan=plan)
-    results = []
-    worker.finished.connect(results.append)
-    worker.run()
-    assert deleted == [selected]
-    assert results[0].succeeded == [str(selected)]
-    assert results[0].total_bytes_freed == 64
+    result = run_cleanup(worker)
+    assert not result.succeeded and selected.exists() and sibling.exists()
+    # Even a caller adding a sibling and parent to an approved queue cannot
+    # act beyond the selected subset.
+    worker = worker_for([selected], selection_scopes=[scope])
+    worker._paths += [str(sibling), str(root)]
+    result = run_cleanup(worker)
+    assert recycled == result.succeeded == [str(selected)]
+    assert result.policy_codes_by_path[str(sibling)] == result.policy_codes_by_path[str(root)] == "invalid_plan"
+    recycled.clear()
+    result = run_cleanup(worker_for([selected], selection_scopes=[scope]))
+    assert recycled == result.succeeded == [str(selected)]
+    assert result.total_bytes_freed == 64
     assert sibling.read_bytes() == b"u" * 36
     assert root.exists()
 
@@ -145,18 +145,20 @@ def test_mixed_nested_protected_and_partial_execution_stays_in_disposable_root(t
     for path in (selected, failed, unchecked):
         path.write_bytes(b"fixture")
     assert keep(str(nested))
-    original_delete = engine._delete_one
+    isolated_disk(monkeypatch)
     attempted = []
 
-    def contained_delete(entries, result, *rest):
-        path = next(iter(entries))
+    def contained_recycle(path):
         canonical = Path(path).resolve(strict=True)
         assert canonical.is_relative_to(root) and canonical != root
         assert not engine.has_link_ancestor(path)
         attempted.append(canonical)
-        return "Access denied (5)" if canonical == failed else original_delete(entries, result, *rest)
+        if canonical == failed:
+            return "Access denied (5)"
+        canonical.unlink()
+        return None
 
-    monkeypatch.setattr(engine, "_delete_one", contained_delete)
+    monkeypatch.setattr(engine, "_recycle_one", contained_recycle)
     file_scope = {**bucket(root, [selected, failed, unchecked]),
                   "cleanup_selected_paths": [str(selected), str(failed)]}
     folder_scope = dict(path=str(folder), risk="Review", size_bytes=5,
@@ -164,22 +166,15 @@ def test_mixed_nested_protected_and_partial_execution_stays_in_disposable_root(t
     paths = [t["path"] for scope in (file_scope, folder_scope)
              for t in _cleanup_targets_for_item(scope)]
     excluded = {str(folder): [str(nested)]}
-    monkeypatch.setattr(engine, "_refuses_to_recycle", lambda *_: "bin_disabled")
-    recycle = engine.CleanupWorker(paths, selection_scopes=[file_scope, folder_scope],
-        exclude_by_path=excluded, approved_scope=engine.capture_cleanup_scope(paths, excluded))
-    refused = []
-    recycle.finished.connect(refused.append)
-    recycle.run()
-    worker = engine.CleanupWorker.for_permanent_retry(refused[0].permanent_candidates)
-    results = []
-    worker.finished.connect(results.append)
-    worker.run()
+    recycle = worker_for(paths, selection_scopes=[file_scope, folder_scope],
+                         exclude_by_path=excluded)
+    result = run_cleanup(recycle)
     assert set(attempted) == {selected, failed, own}
     assert not selected.exists() and not own.exists()
     assert failed.read_bytes() == unchecked.read_bytes() == b"fixture"
     assert survivor.read_bytes() == b"protected"
-    assert set(map(Path, results[0].succeeded)) == {selected, own}
-    assert list(map(Path, results[0].failed)) == [failed]
+    assert set(map(Path, result.succeeded)) == {selected, own}
+    assert list(map(Path, result.failed)) == [failed]
 
 
 def test_explicit_empty_subset_and_foreign_path_never_expand_to_bucket(files):
@@ -196,39 +191,38 @@ def test_explicitly_selected_ssh_file_is_refused_by_executor(tmp_path, monkeypat
     protected.write_bytes(b"credential fixture")
     scope = {**bucket(root, [protected]), "cleanup_selected_paths": [str(protected)]}
     monkeypatch.setattr(engine, "_delete_one", lambda *_: pytest.fail("protected deletion attempted"))
-    plan = {str(protected): engine.PermanentCandidate(engine.cleanup_scope_token(str(protected)), 18, False)}
-    worker = engine.CleanupWorker([str(protected)], selection_scopes=[scope],
-        mode=engine.CleanupWorker.MODE_PERMANENT, permanent_plan=plan)
-    results = []
-    worker.finished.connect(results.append)
-    worker.run()
-    assert results[0].skipped_protected == [str(protected)]
+    isolated_disk(monkeypatch)
+    monkeypatch.setattr(engine, "_recycle_one", lambda *_: pytest.fail("protected recycle attempted"))
+    result = run_cleanup(worker_for([protected], selection_scopes=[scope]))
+    assert result.skipped_protected == [str(protected)]
     assert protected.read_bytes() == b"credential fixture"
 
 
-def test_cancellation_preserves_the_next_selected_disposable_file(files, monkeypatch):
-    selected, next_file = files
+def test_cancellation_preserves_the_next_selected_disposable_file(tmp_path, monkeypatch):
+    selected, next_file = tmp_path / "one.tmp", tmp_path / "two.tmp"
+    selected.write_bytes(b"s" * 64)
+    next_file.write_bytes(b"u" * 36)
+    isolated_disk(monkeypatch)
+    synthetic_temp(monkeypatch, [selected, next_file])
+    monkeypatch.setattr(engine, "_refuses_to_recycle", lambda *_: "bin_disabled")
     root = selected.parent.resolve()
     native_delete = engine._delete_one
     calls = []
-    def contained_delete(entries, result, *rest):
-        path = next(iter(entries))
+    def contained_delete(item, result, *rest):
+        path = item.path
         canonical = Path(path).resolve(strict=True)
         assert canonical.is_relative_to(root) and canonical != root
         assert not engine.has_link_ancestor(path)
         calls.append(canonical)
-        outcome = native_delete(entries, result, *rest)
+        outcome = native_delete(item, result, *rest)
         worker.cancel()
         return outcome
     monkeypatch.setattr(engine, "_delete_one", contained_delete)
-    paths = list(map(str, files))
-    plan = {path: engine.PermanentCandidate(engine.cleanup_scope_token(path), 64, False)
-            for path in paths}
-    worker = engine.CleanupWorker.for_permanent_retry(plan)
-    results = []
-    worker.finished.connect(results.append)
-    worker.run()
+    receipt = run_cleanup(worker_for([selected, next_file], temp=True))
+    worker = engine.CleanupWorker.for_permanent_retry(receipt.permanent_candidates,
+                                                      session_is_current=lambda: True)
+    result = run_cleanup(worker)
     assert calls == [selected] and not selected.exists()
     assert next_file.read_bytes() == b"u" * 36
-    assert results[0].total_bytes_freed == 64
-    assert results[0].cancelled and results[0].unattempted == [str(next_file)]
+    assert result.total_bytes_freed == 64
+    assert result.cancelled and result.unattempted == [str(next_file)]
