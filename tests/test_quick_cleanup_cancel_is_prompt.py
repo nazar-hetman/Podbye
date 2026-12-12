@@ -67,7 +67,8 @@ def test_a_cancel_during_an_age_walk_stops_it(tmp_path, monkeypatch):
 
     def scanner(detector):
         detector.cancel()
-        qcd._newest_mtime(str(tree))
+        monkeypatch.setattr(qcd.cleanup_policy, "temp_root", lambda: str(tree))
+        qcd._scan_user_temp()
         return None
 
     seen, later = _run_with(monkeypatch, scanner)
@@ -90,8 +91,9 @@ def test_without_a_cancel_the_walk_is_unchanged(tmp_path, monkeypatch):
     assert seen["failed"] == [] and later == [1] and seen["finished"] == 1
 
 
-def test_the_helpers_called_on_their_own_never_cancel(tmp_path):
+def test_the_helpers_called_on_their_own_never_cancel(tmp_path, monkeypatch):
     """Outside a detector run there is nothing to cancel: same answers as before."""
     tree = _tree(tmp_path / "tree", dirs=3)
     assert qcd._measure_dir(str(tree)) == (30, 3)
-    assert qcd._newest_mtime(str(tree)) > 0
+    monkeypatch.setattr(qcd.cleanup_policy, "temp_root", lambda: str(tree))
+    assert qcd._scan_user_temp().excluded_counts == {"temp_unverified": 3}

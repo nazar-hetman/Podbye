@@ -39,8 +39,23 @@ class _EmptyWorker(QThread):
 
     def run(self):
         from app.services.recycle_bin import empty_recycle_bin
+        from app.services.workers import cleanup_lock, advance_cleanup_revision
+        from app.services.keep_list import cleanup_settings_issue
+        from app.services.file_stamp import elevation_issue
+        from app.services.cleanup_engine import POLICY_REASONS
         try:
-            ok, message = empty_recycle_bin(self._drive)
+            if not cleanup_lock.acquire(blocking=False):
+                ok, message = False, tr(POLICY_REASONS["busy"])
+            else:
+                try:
+                    reason = elevation_issue() or cleanup_settings_issue("empty_bin")
+                    if reason:
+                        ok, message = False, tr(POLICY_REASONS[reason])
+                    else:
+                        ok, message = empty_recycle_bin(self._drive)
+                        advance_cleanup_revision()
+                finally:
+                    cleanup_lock.release()
         except Exception as exc:                      # never take the app down
             ok, message = False, str(exc)
         self.done.emit(ok, message)

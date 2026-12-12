@@ -146,6 +146,32 @@ def tr(key: str, **kwargs) -> str:
     return text
 
 
+_CLEANUP_LABELS = {
+    "unstable": "The folder changed during the scan.",
+    "temp_root": "This is not the verified temporary folder.",
+    "time_unknown": "The file date could not be verified.",
+    "user_content": "This may be a personal file.",
+    "modified_dependency": "This package may contain local changes.",
+    "dependency": "Installed package",
+    "unproven": "Review this item before cleanup.",
+    "verified_temp": "Verified temporary file",
+    "verified_cache": "Verified cache",
+    "session_changed": "The selection has changed. Scan again before cleaning up.",
+    "outdated": "The selection has changed. Scan again before cleaning up.",
+    "keeper_conflict": "The copy to keep is also selected.",
+    "keeper_mismatch": "The copy to keep has changed.",
+    "sync_not_detected": "No sync location detected.",
+}
+
+
+def cleanup_reason(code: str) -> str:
+    """Render stable policy codes only at the UI boundary."""
+    from app.services.cleanup_engine import POLICY_REASONS, PROTECTED_REASONS, SCOPE_REASONS
+    return tr(POLICY_REASONS.get(code) or PROTECTED_REASONS.get(code)
+              or SCOPE_REASONS.get(code) or _CLEANUP_LABELS.get(code)
+              or _CLEANUP_LABELS["unproven"])
+
+
 def tr_count(key: str, count: int | float, **kwargs) -> str:
     """Translate a count-bearing template, using a locale's singular form.
 

@@ -19,7 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle
 
-from app.models.risk import normalize_risk, risk_sort_index, risk_colors as _risk_colors
+from app.models.risk import allows_bulk_cleanup, normalize_risk, risk_sort_index, risk_colors as _risk_colors
 from app.themes.theme_manager import get_palette
 from app.i18n import tr, get_language
 
@@ -201,8 +201,7 @@ class FindingsTableModel(QAbstractTableModel):
         return removed
 
     def update_entity_by_path(self, entity: dict) -> int:
-        """Replace the row(s) for *entity*'s path in place. Returns the first
-        row updated, or -1.
+        """Replace the unambiguous row for *entity* or return -1.
 
         Indexed rather than scanned: AI explanations stream back one signal per
         entity, so a linear search here made refreshing a full result set
@@ -217,18 +216,17 @@ class FindingsTableModel(QAbstractTableModel):
             return -1
         rows = self.rows_for_path(path)
         etype = entity.get("entity_type")
-        first = -1
-        for row in rows:
-            if row >= len(self._entities):
-                continue
-            if len(rows) > 1 and self._entities[row].get("entity_type") != etype:
-                continue
-            self._entities[row] = entity
-            self.dataChanged.emit(self.index(row, 0),
-                                  self.index(row, self.columnCount() - 1), [])
-            if first < 0:
-                first = row
-        return first
+        if len(rows) > 1:
+            rows = [row for row in rows if self._entities[row].get("entity_type") == etype]
+        if len(rows) != 1:
+            return -1
+        row = rows[0]
+        key = self._entities[row].get("_cleanup_row")
+        if key is not None:
+            entity = dict(entity, _cleanup_row=key)
+        self._entities[row] = entity
+        self.dataChanged.emit(self.index(row, 0), self.index(row, self.columnCount() - 1), [])
+        return row
 
     def rows_for_path(self, path: str) -> list[int]:
         return self._row_by_path.get(path.replace("\\", "/").lower(), [])
@@ -328,9 +326,14 @@ class FindingsTableModel(QAbstractTableModel):
         Used by "Select all" — avoids one signal per row so the view can sync
         in one pass instead of N.
         """
+        from app.services.keep_list import is_kept
+
         changed = False
         for row in rows:
             if not (0 <= row < len(self._entities)):
+                continue
+            entity = self._entities[row]
+            if checked and (not allows_bulk_cleanup(entity) or is_kept(entity.get("path", ""))):
                 continue
             if row in self._file_selections:
                 self._file_selections.pop(row)

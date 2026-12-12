@@ -70,6 +70,13 @@ def _never_touch_the_real_session_store(tmp_path_factory, monkeypatch):
     # entry once landed in the user's real cache through it.
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("localappdata")))
     from app.services.keep_list import reset_for_tests
+    # Isolate the machine's registered sync folders, just as we isolate its
+    # history and settings. Failure paths use explicit synthetic sources.
+    from app.services import cloud_detector
+    for source in ("_registry_roots", "_profile_roots", "registered_folders"):
+        monkeypatch.setattr(cloud_detector, source, lambda: ())
+    for name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        monkeypatch.delenv(name, raising=False)
     reset_for_tests()
     yield
     reset_for_tests()

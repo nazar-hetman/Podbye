@@ -36,6 +36,21 @@ crash a full Windows run. Use ordinary pytest for an individual targeted test.
 
 For packaged builds and installer instructions, see [BUILD.md](BUILD.md).
 
+### Testing cleanup changes
+
+Run the NTFS tests on a local Windows volume with permission to create test
+junctions. The suite uses disposable profiles and test files. A targeted
+regression run can cover scanning, selection, confirmation and permanent retry.
+
+```powershell
+python -m pytest -q tests/test_parallel_scan.py tests/test_selected_observations.py tests/test_cleanup_ui_guards.py tests/test_file_stamp.py tests/test_permanent_retry.py
+```
+
+For release testing, use a disposable Windows profile. Check that the packaged
+app can scan a large folder, cancel, resume and exit without leaving helper
+processes running. Verify Recycle Bin receipts and restore only with disposable
+files. Check cloud-root discovery separately with a configured sync provider.
+
 ## Project structure
 
 - `app/` — application UI, models, services, and localization resources.

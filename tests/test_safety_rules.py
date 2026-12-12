@@ -137,9 +137,8 @@ def test_each_never_clean_subtree_is_covered(subtree):
     assert subtree in ed._NEVER_CLEAN_WINDOWS_SUBTREES
 
 
-def test_protection_does_not_swallow_legitimately_cleanable_windows_dirs():
-    """Guard against over-reach: Windows/Temp and Windows/Logs stay cleanable —
-    over-protecting them would gut the product's core value."""
+def test_windows_temp_and_logs_match_the_executor_block():
+    """Only user Temp can be offered. Keep system data visible for analysis."""
     f = [_f("C:/Windows", is_dir=True, parent="C:/")]
     for sub, ext in (("Temp", ".tmp"), ("Logs", ".log")):
         d = f"C:/Windows/{sub}"
@@ -150,8 +149,7 @@ def test_protection_does_not_swallow_legitimately_cleanable_windows_dirs():
     tempish = [e for e in entities
                if _norm(e.path).startswith(("c:/windows/temp", "c:/windows/logs"))]
     assert tempish, "no Temp/Logs entities produced"
-    assert any(e.risk != "Protected" for e in tempish), (
-        "Windows Temp/Logs were swept into Protected — cleanup value lost")
+    assert all(e.risk == "Protected" and e.policy_code == "system" for e in tempish)
 
 
 def _entity(path, risk="Safe"):

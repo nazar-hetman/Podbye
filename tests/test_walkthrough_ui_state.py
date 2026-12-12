@@ -55,7 +55,7 @@ def test_empty_search_updates_select_all_without_clearing_hidden_selection(qapp)
     view = CategoryDetailView()
     try:
         view.set_category("Documents", [entity()])
-        view._model.set_checked_rows([0], True)
+        view._apply_check(0, True)  # explicit selection of the Review row
         view._search.setText("no-such-item")
         view._apply_search_now()
         assert view._proxy.rowCount() == 0

@@ -27,7 +27,8 @@ import re
 import pytest
 
 from app.models.finding import _format_size
-from app.models.findings_table_model import FindingsTableModel
+from app.models.findings_table_model import COL_CHECK, FindingsTableModel
+from PySide6.QtCore import Qt
 from app.models.smart_entity import SmartEntity
 
 GB = 1024 ** 3
@@ -61,6 +62,8 @@ def test_the_row_and_the_selection_agree():
     model = FindingsTableModel()
     model.set_entities([entity])
     model.set_checked_rows([0], True)
+    assert model.checked_entities() == []  # duplicates always require manual selection
+    model.setData(model.index(0, COL_CHECK), Qt.Checked, Qt.CheckStateRole)
 
     assert entity["size"] == _format_size(model.checked_size()) == "4.0 GB"
 
@@ -74,6 +77,8 @@ def test_the_selection_agrees_with_what_cleanup_targets():
     model = FindingsTableModel()
     model.set_entities([entity])
     model.set_checked_rows([0], True)
+    assert model.checked_entities() == []  # duplicates always require manual selection
+    model.setData(model.index(0, COL_CHECK), Qt.Checked, Qt.CheckStateRole)
 
     targets = _cleanup_targets_for_item(entity)
 

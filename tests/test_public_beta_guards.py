@@ -111,12 +111,15 @@ def test_keep_save_failure_is_reported_and_prior_file_survives(tmp_path, monkeyp
 def test_unknown_recycle_policy_keeps_the_file(tmp_path, monkeypatch):
     from app.services import cleanup_engine as ce
     from app.services.recycle_bin import RecyclePolicy
+    from tests.cleanup_plan import isolated_disk, run_cleanup, worker_for
+    isolated_disk(monkeypatch)
     path = tmp_path / "fixture.bin"
     path.write_bytes(b"fixture")
     monkeypatch.setattr("app.services.recycle_bin.recycle_bin_policy", lambda p: RecyclePolicy())
     called = []
     monkeypatch.setattr(ce, "_recycle_one", lambda p: called.append(p))
-    result = ce.move_to_recycle_bin([str(path)])
+    result = run_cleanup(worker_for([path]))
+    assert not result.permanent_candidates
     assert called == []
     assert result.skipped_not_recyclable == {str(path): "policy_unknown"}
 
@@ -264,7 +267,9 @@ def test_shutdown_finishes_current_cleanup_and_preserves_result(tmp_path, monkey
     for path in paths:
         with open(path, "w") as f: f.write("fixture")
     window = PodbyeWindow()
-    worker = ce.CleanupWorker(paths, parent=window)
+    from tests.cleanup_plan import isolated_disk, worker_for
+    isolated_disk(monkeypatch)
+    worker = worker_for(paths, parent=window)
     results = []
     worker.finished.connect(results.append)
     worker.start()

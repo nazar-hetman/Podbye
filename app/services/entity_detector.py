@@ -43,6 +43,7 @@ from app.models.finding import (Finding, _format_size, is_model_blob,
 from app.models.smart_entity import SmartEntity, ENTITY_TYPES, _ENTITY_RISK
 from app.models.reasons import Reason
 from app.models.risk import RISK_PROTECTED
+from app.services import cleanup_policy
 from app.services.app_presence import presence as _app_presence, PRESENT as _PRESENT
 
 
@@ -254,22 +255,15 @@ _APP_MARKERS: dict = {
 _DIR_ENTITY_MAP: dict = dict(_RULES["dir_entity_map"])
 
 # Extensions for content classification
-_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".raw",
-               ".svg", ".webp", ".heic", ".heif", ".cr2", ".nef", ".arw",
-               ".dng", ".rw2", ".orf", ".pef", ".xmp", ".psd", ".ai"}
-_VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".wmv", ".flv", ".webm",
-               ".m4v", ".ts", ".mts", ".m2ts", ".vob", ".mpg", ".mpeg"}
-_AUDIO_EXTS = {".mp3", ".wav", ".flac", ".aac", ".ogg", ".wma", ".m4a",
-               ".opus", ".alac", ".aiff"}
+_IMAGE_EXTS = cleanup_policy.IMAGE_EXTS
+_VIDEO_EXTS = cleanup_policy.VIDEO_EXTS
+_AUDIO_EXTS = cleanup_policy.AUDIO_EXTS
 # Creative project files (Media → Projects)
-_PROJECT_EXTS = {".prproj", ".aep", ".aet", ".drp", ".blend", ".psd",
-                 ".ai", ".xd", ".sketch", ".fig", ".afdesign", ".afphoto"}
+_PROJECT_EXTS = cleanup_policy.CREATIVE_PROJECT_EXTS
 _PROJECT_DIRS = {"after effects projects", "premiere pro projects", 
                  "davinci resolve projects", "blender projects"}
-_DOC_EXTS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-             ".txt", ".md", ".csv", ".rtf", ".odt", ".ods", ".epub"}
-_ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".iso", ".bz2", ".xz",
-                 ".tgz", ".tar.gz", ".tar.bz2", ".tar.xz", ".cab"}
+_DOC_EXTS = cleanup_policy.DOC_EXTS
+_ARCHIVE_EXTS = cleanup_policy.ARCHIVE_EXTS
 # A .msi/.msix/.appx/.dmg IS an installer — the extension says so on its own.
 # A .exe is just an executable, and an installed program's folder is mostly
 # .exe files, so ".exe" alone must never classify anything as an installer;
@@ -1531,15 +1525,8 @@ _CONFIG_DIR_NAMES = {
     "config", "configs", "configuration", "settings", ".config",
     ".vscode", ".idea", ".github", ".gitlab", ".circleci",
 }
-_PROJECT_MARKER_FILES = {
-    "package.json", "pnpm-lock.yaml", "yarn.lock", "package-lock.json",
-    "pyproject.toml", "requirements.txt", "poetry.lock", "pdm.lock",
-    "cargo.toml", "cargo.lock", "go.mod", "go.sum", "pom.xml",
-    "build.gradle", "settings.gradle", "composer.json", "gemfile",
-    "makefile", "cmakelists.txt", "vite.config.js", "vite.config.ts",
-    "next.config.js", "nuxt.config.ts", "tsconfig.json",
-}
-_PROJECT_MARKER_EXTS = {".sln", ".csproj", ".vcxproj", ".xcodeproj"}
+_PROJECT_MARKER_FILES = cleanup_policy.PROJECT_FILES
+_PROJECT_MARKER_EXTS = cleanup_policy.PROJECT_EXTS
 _APPLICATION_SUPPORT_SEGMENTS = {
     "application support", "app support", "appdata", "programdata",
     "localappdata", "roaming", "locallow",
@@ -4656,82 +4643,14 @@ def _retype_workspaces(ctx: "_DetectionContext", entities: list, log_fn):
 #      project and never when it holds Gradle settings or init scripts
 #   4  nothing under Windows, ProgramData, an install root or the global npm
 #      package folder is Safe or Optional (_enforce_install_location_risk).
-#      Version 3 results are migrated on restore (migrate_saved_verdicts).
-CLASSIFIER_VERSION = 4
+#      Version 3 results are migrated on restore for display only.
+#   5  Cleanup requires scan-time identity and the original classifier.
+#      No presentation migration can reconstruct those observations.
+CLASSIFIER_VERSION = 5
 
 
-# ── Safe needs evidence ───────────────────────────────────────────
-#
-# Safe is the one verdict that tells a person they need not look. Several
-# passes award a disposable type from a folder's name - pass 1's exact names,
-# pass 4's cache words, the sweep's last-chance names - and each of them was
-# found calling ordinary user folders Safe: D:/Temp holding a passport scan,
-# ClientX/out holding a finished video, "Blog" and "Product Catalog" read as
-# log folders because "log" sits inside the word. Rather than patch each award
-# site, every Safe row is checked once here, after all of them have run, so a
-# pass added later is held to the same rule.
-#
-# Two questions, in order:
-#   1. Is there evidence beyond the name? A curated location, a proven
-#      component, a self-describing tool directory, pyvenv.cfg, a project
-#      marker beside a build folder, an app-data or game-library location for
-#      a cache, or log files inside a log folder.
-#   2. Does it hold a person's own files? Documents, photos, video, audio,
-#      archives, saves. Structural evidence answers this already - a web
-#      build next to package.json is full of images and still regenerable -
-#      but a cache or temp folder found by location alone does not.
-# A row failing either is Review, as unknown_folder: no whole-folder delete.
-
-_SAFE_DISPOSABLE_TYPES = frozenset({
-    "dev_artifacts", "build_folder", "venv", "node_modules", "cache_folder",
-    "temp_folder", "shader_cache", "log_folder", "ai_cache", "game_cache",
-})
-
-# Tool directories whose name is the whole story: nothing else is called this.
-_SELF_DESCRIBING_DIRS = frozenset({
-    "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache",
-    ".ruff_cache", ".tox", ".nox", ".gradle", ".next", ".nuxt", ".svelte-kit",
-    ".parcel-cache", ".turbo", "bower_components", ".angular", ".vite",
-    ".eslintcache", "cmake-build-debug", "cmake-build-release",
-})
-
-# Where applications keep data they can rebuild. A cache or log folder here
-# is the application's; the same name on a data drive is not evidence.
-_APP_DATA_SEGMENTS = frozenset({
-    "appdata", "application data", "local settings", "localappdata",
-    "roaming", "locallow", "programdata", ".cache",
-})
-_GAME_LIBRARY_SEGMENTS = frozenset({"steamapps"})
-
-_LOG_CONTENT_EXTS = frozenset({".log", ".etl", ".dmp", ".mdmp", ".trace",
-                               ".blf", ".evtx"}) | frozenset(_LOG_EXTS)
-
-_USER_CONTENT_EXTS = frozenset(
-    _DOC_EXTS | _IMAGE_EXTS | _VIDEO_EXTS | _AUDIO_EXTS | _ARCHIVE_EXTS
-    | _PROJECT_EXTS
-    | {".sav", ".vcf", ".ics", ".epub", ".mobi", ".odt", ".ods", ".odp",
-       ".rtf", ".heic", ".heif", ".tif", ".cr2", ".nef", ".arw", ".dng",
-       ".sql", ".kdbx", ".pst", ".ost", ".img"})
-
-# Share of a folder's sampled files, by count or by bytes, above which it is
-# treated as holding a person's own files.
-_USER_CONTENT_SHARE = 0.3
-
-# Evidence that already answers question 2: the folder is structurally a
-# regenerable part of software, whatever file types it contains.
-_STRUCTURAL_EVIDENCE = frozenset({
-    "known location", "proven component", "self-describing", "pyvenv.cfg",
-    "project build",
-})
-
-# An application's own cache folder inside its data folder is its cache even
-# when it holds media (an After Effects extension keeps preview .mp4s in
-# AppData/.../Cache). Temp is different: email attachments and half-finished
-# downloads land in Temp, so a temp folder is always checked for them.
-_APP_DATA_TRUSTED_TYPES = frozenset({
-    "cache_folder", "shader_cache", "game_cache", "ai_cache", "log_folder",
-})
-
+# Folder names explain content. They are not permission to remove it.
+_USER_CONTENT_EXTS = cleanup_policy.USER_CONTENT_EXTS
 
 def _parent_is_project(ctx: "_DetectionContext", norm_path: str) -> bool:
     """True when the folder's parent carries a project marker."""
@@ -4740,9 +4659,9 @@ def _parent_is_project(ctx: "_DetectionContext", norm_path: str) -> bool:
         return False
     for child in ctx.gather_direct(parent):
         name = child.name.lower()
+        if name in _VCS_DIR_NAMES:  # includes a worktree's .git file
+            return True
         if child.is_dir:
-            if name in _VCS_DIR_NAMES:
-                return True
             continue
         if (name in _PROJECT_MARKER_FILES
                 or os.path.splitext(name)[1] in _PROJECT_MARKER_EXTS):
@@ -4750,94 +4669,127 @@ def _parent_is_project(ctx: "_DetectionContext", norm_path: str) -> bool:
     return False
 
 
-def _safe_evidence(ctx: "_DetectionContext", e: SmartEntity) -> str:
-    """What, beyond its name, shows *e* is disposable - or "" for nothing."""
-    norm = e.path.replace("\\", "/").lower().rstrip("/")
-    parts = norm.split("/")
-    leaf = parts[-1] if parts else ""
-    ancestors = set(parts[:-1])
-
-    # Gradle User Home also holds credentials, init scripts and global config.
-    # Only a project-local .gradle with project evidence is disposable.
-    if leaf == ".gradle":
-        direct = {c.name.lower() for c in ctx.gather_direct(norm)}
-        if direct & {"gradle.properties", "init.gradle", "init.gradle.kts", "init.d"}:
-            return ""
-        return "project build" if _parent_is_project(ctx, norm) else ""
-
-    try:
-        from app.services.known_paths import lookup as _known_lookup
-        if _known_lookup(e.path):
-            return "known location"
-    except Exception:
-        pass
-    if getattr(e, "component_rule_id", ""):
-        return "proven component"
-    if e.entity_type == "node_modules" or leaf in _SELF_DESCRIBING_DIRS:
-        return "self-describing"
-    if e.entity_type == "venv":
-        direct = {c.name.lower() for c in ctx.gather_direct(norm)}
-        return "pyvenv.cfg" if "pyvenv.cfg" in direct else ""
-    if e.entity_type in ("build_folder", "dev_artifacts"):
-        return "project build" if _parent_is_project(ctx, norm) else ""
-    # Caches, temp, logs, shader/game/AI caches.
-    if ancestors & _APP_DATA_SEGMENTS:
-        return "application data"
-    if ancestors & _GAME_LIBRARY_SEGMENTS:
-        return "game library"
-    if _parent_is_project(ctx, norm):
-        return "project"
-    if e.entity_type == "log_folder":
-        files = [c for c in ctx.sample(norm, 400) if not c.is_dir]
-        if files and sum(1 for c in files
-                         if c.extension.lower() in _LOG_CONTENT_EXTS) * 2 >= len(files):
-            return "log content"
-    return ""
+def _owned_entries(ctx, entity):
+    """Use complete scan membership and the same exclusions as cleanup."""
+    if entity.removable_file_paths:
+        for path in entity.removable_file_paths:
+            item = ctx.path_index.get(path.replace("\\", "/").lower())
+            if item is not None:
+                yield item
+        return
+    pending = [entity.path.replace("\\", "/").lower().rstrip("/")]
+    excluded = {p.replace("\\", "/").lower().rstrip("/") for p in entity.contained_paths}
+    while pending:
+        for item in ctx.children_index.get(pending.pop(), ()):
+            key = item.path.replace("\\", "/").lower()
+            if key in excluded:
+                continue
+            yield item
+            if item.is_dir:
+                pending.append(key)
 
 
-def _holds_user_content(ctx: "_DetectionContext", norm: str) -> bool:
-    files = [c for c in ctx.sample(norm, 400) if not c.is_dir]
-    if not files:
-        return False
-    hits = [c for c in files if c.extension.lower() in _USER_CONTENT_EXTS]
-    if not hits:
-        return False
-    total = sum(c.size_bytes for c in files)
-    by_count = len(hits) / len(files)
-    by_bytes = (sum(c.size_bytes for c in hits) / total) if total else 0.0
-    return by_count >= _USER_CONTENT_SHARE or by_bytes >= _USER_CONTENT_SHARE
+def _apply_cleanup_policy(ctx, entities, cloud_verified):
+    """Run last. Report one independently selectable set of verified Temp files."""
+    from app.services.keep_list import cleanup_settings_issue
 
-
-def _enforce_safe_evidence(ctx: "_DetectionContext", entities: list,
-                           log_fn=None) -> int:
-    """Demote every Safe row that has only a name, or holds a person's files."""
-    demoted = 0
+    verified = {f.path: f for f in ctx.findings if not f.is_dir and f.scan_token
+                and f.policy_code == "verified_temp" and f.risk == "Safe"}
+    result = []
+    issue = cleanup_settings_issue("recycle") or ("" if cloud_verified else "sync_unknown")
+    unavailable = {"link", "placeholder", "case_sensitive", "unsupported_volume",
+                   "unreadable", "unstable", "incomplete_scope", "secret_or_vcs"}
     for e in entities:
-        if e.risk != "Safe" or e.entity_type not in _SAFE_DISPOSABLE_TYPES:
-            continue
         norm = e.path.replace("\\", "/").lower().rstrip("/")
-        evidence = _safe_evidence(ctx, e)
-        if not evidence:
-            reason = Reason("A name alone does not make this safe to remove "
-                            "— review what is inside before removing it")
-        elif (evidence not in _STRUCTURAL_EVIDENCE
-                and not (evidence == "application data"
-                         and e.entity_type in _APP_DATA_TRUSTED_TYPES)
-                and _holds_user_content(ctx, norm)):
-            reason = Reason("Holds your own files — documents, photos, video "
-                            "or archives — so review it before removing it")
-        else:
-            continue
-        e.entity_type = "unknown_folder"
-        e.risk = "Review"
-        e.risk_reason = reason
-        e.summary = (f"{ENTITY_TYPES.get('unknown_folder', 'Folder')} · "
-                     f"{e.file_count:,} files · {e.size}")
-        demoted += 1
-    if demoted and log_fn:
-        log_fn(f"[smart] {demoted} row(s) named like disposable data kept at "
-               f"Review: nothing beyond the name confirmed it")
-    return demoted
+        leaf = norm.rsplit("/", 1)[-1]
+        reason = issue or cleanup_policy.blocked_reason(e.path)
+        if not reason and not e.removable_file_paths:
+            root = ctx.path_index.get(norm)
+            if root and (root.policy_code in unavailable or root.policy_code == "temp_root"):
+                reason = root.policy_code
+        content = "project_content" if cleanup_policy.is_project_content(e.path) else ""
+        # Keep dependency validation bounded to the one tree it describes.
+        dependency = leaf in ("node_modules", "packages", ".venv") and not e.removable_file_paths
+        members = [] if dependency else None
+        separate = []
+        for item in _owned_entries(ctx, e):
+            if item.path in verified:
+                separate.append(item.path)
+                continue
+            if members is not None:
+                members.append(item)
+            if not reason:
+                reason = cleanup_policy.blocked_reason(item.path)
+                if item.policy_code in unavailable:
+                    reason = item.policy_code
+            if not content or content == "user_content":
+                content = cleanup_policy.content_issue(item.path, _USER_CONTENT_EXTS) or content
+
+        if separate:
+            paths = set(separate)
+            size = sum(verified[p].size_bytes for p in paths)
+            if e.removable_file_paths:
+                e.removable_file_paths = [p for p in e.removable_file_paths if p not in paths]
+                if not e.removable_file_paths:
+                    continue
+            else:
+                e.contained_paths.extend(separate)
+                e.contained_bytes += size
+                e.contained_files += len(paths)
+            e.size_bytes = max(0, e.size_bytes - size)
+            e.file_count = max(0, e.file_count - len(paths))
+            if not e.file_count:
+                continue
+            e.refresh_metrics()
+
+        if (not reason and e.risk != "Protected" and members is not None
+                and content != "project_content" and not install_location_risk(norm)):
+            evidence = cleanup_policy.dependency_stamp(e.path)
+            rule, why = cleanup_policy.dependency_verdict(e.path, members)
+            if rule and (not evidence or evidence != cleanup_policy.dependency_stamp(e.path)):
+                reason = "unstable"
+            elif rule:
+                e.dependency_stamp = evidence
+                e.rule_id = rule
+                e.risk, e.policy_code = "Optional", "dependency"
+                reason = cleanup_settings_issue("recycle", profile=rule)
+            elif why in {"unreadable", "incomplete_scope"} and any(f.policy_code for f in members):
+                reason = why
+            elif why in {"project_content", "modified_dependency", "user_content"}:
+                content = why
+            elif why == "unproven" and leaf == "node_modules" and content != "project_content":
+                content = "unproven"
+        if reason:
+            e.risk, e.policy_code = "Protected", reason
+        elif not e.policy_code and content:
+            e.policy_code = content
+        cleanup_policy.guard_entity(e)
+        if (e.risk == "Review" and not e.component_rule_id
+                and e.policy_code in {"project_content", "user_content"}):
+            e.risk_reason = Reason("Holds your own files — documents, photos, video "
+                                   "or archives — so review it before removing it")
+        if (e.entity_type == "cache_folder" and e.risk == "Review"
+                and leaf == "cache" and not e.component_rule_id
+                and "appdata" not in norm.split("/") and not _parent_is_project(ctx, norm)):
+            e.entity_type = "unknown_folder"
+            e.risk_reason = Reason("A name alone does not make this safe to remove "
+                                   "— review what is inside before removing it")
+            e.refresh_metrics()
+        result.append(e)
+
+    if verified:
+        root = cleanup_policy.temp_root()
+        reason = issue or cleanup_settings_issue("recycle", profile="temp_file")
+        if not root:
+            reason = "temp_root"
+        result.append(SmartEntity(
+            path=root or ctx.target_root, name="Temp Files", entity_type="temp_folder",
+            size_bytes=sum(f.size_bytes for f in verified.values()), file_count=len(verified),
+            risk="Protected" if reason else "Safe", rule_id="temp_file",
+            policy_code=reason or "verified_temp", removable_file_paths=list(verified),
+            modified=max(f.modified for f in verified.values()),
+        ))
+    return sorted(result, key=lambda e: e.size_bytes, reverse=True)
 
 
 def _postprocess(ctx: "_DetectionContext", t0: float) -> list:
@@ -4969,10 +4921,6 @@ def _postprocess(ctx: "_DetectionContext", t0: float) -> list:
     if retyped:
         log_fn(f"[smart] retyped {retyped} proven component entit(ies)")
 
-    # Safe needs evidence. After every pass that can award a disposable type
-    # and after the curated and component rules, so it judges final verdicts.
-    _enforce_safe_evidence(ctx, entities, log_fn)
-
     # One folder, one folder-backed row.
     entities = _one_entity_per_root(entities, log_fn)
 
@@ -5018,10 +4966,12 @@ def _postprocess(ctx: "_DetectionContext", t0: float) -> list:
         log_fn(f"[smart] note: {unclaimed_count:,} items not claimed (dirs "
                f"already swept above or empty)")
 
+    cloud_verified = False
     # ── Cloud-sync annotation ──────────────────────────────────────
     try:
         from app.services.cloud_detector import detect_cloud_roots, is_cloud_path
         cloud_roots = detect_cloud_roots()
+        cloud_verified = cloud_roots is not None
         if cloud_roots:
             cloud_count = 0
             for provider_path, provider_name in cloud_roots.items():
@@ -5039,6 +4989,8 @@ def _postprocess(ctx: "_DetectionContext", t0: float) -> list:
                 log_fn(f"[cloud] {cloud_count} entities in cloud-synced paths")
     except Exception as _cloud_err:
         log_fn(f"[cloud] detection skipped: {_cloud_err}")
+
+    entities = _apply_cleanup_policy(ctx, entities, cloud_verified)
 
     # ── Age-based heuristic boosts ─────────────────────────────────
     _AGE_ELIGIBLE = frozenset({

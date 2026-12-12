@@ -3,7 +3,7 @@
 Saved results from classifier 1 or 2 cannot be migrated (their later rules read
 folder contents) and the cleanup gate refuses them. That used to be learnt only
 from the refusal itself; Home, History and Findings now say it up front.
-Version 3 results are migrated on restore and carry no such notice.
+Version 3 results receive a presentation migration, but still need a rescan.
 """
 import json
 import time
@@ -22,10 +22,11 @@ def _snapshot(version, session_id="old00001"):
         session_id=session_id, target="D:/", scan_mode="smart",
         status="completed", start_time=time.time(), scanned_count=1,
         total_size=1, category_totals={}, risk_totals={"Safe": 1},
-        findings_dicts=[], entities_dicts=[{
+        findings_dicts=[{"path": "D:/cache", "name": "cache", "is_dir": True,
+                         "scan_token": "ab" * 32}], entities_dicts=[{
             "path": "D:/cache", "name": "cache", "entity_type": "cache_folder",
             "size_bytes": 1, "risk": "Safe", "risk_reason": "cache"}],
-        classifier_version=version)
+        classifier_version=version, source_classifier_version=version, scope_version=1)
     data["scan_error"] = ""
     data["saved_at"] = time.time()
     return data
@@ -46,7 +47,11 @@ def test_version_is_read_from_the_tail_of_a_session_file(version):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     # A History record written before records carried the version.
-    assert session_store.saved_classifier_version({"session_id": "old00001"}) == version
+    assert session_store._classifier_version_in_file(path) == (None if version == 1 else version)
+    # An old summary lacks scan-scope metadata. A current classifier alone
+    # must not clear its rescan notice.
+    expected = version if version in (2, 3) else None
+    assert session_store.saved_classifier_version({"session_id": "old00001"}) == expected
 
 
 def test_new_history_records_carry_the_version():
@@ -59,7 +64,7 @@ def test_unknown_session_has_no_version():
 
 # ── History ─────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("version,shown", [(2, True), (3, False), (CLASSIFIER_VERSION, False)])
+@pytest.mark.parametrize("version,shown", [(2, True), (3, True), (4, True), (CLASSIFIER_VERSION, False)])
 def test_history_detail_says_when_a_rescan_is_needed(qapp, version, shown):
     from app.screens.history import SessionDetail
     record = session_store._build_history_record(_snapshot(version))
@@ -76,7 +81,7 @@ def test_history_detail_says_when_a_rescan_is_needed(qapp, version, shown):
 
 # ── Home ────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("version,shown", [(1, True), (2, True), (3, False)])
+@pytest.mark.parametrize("version,shown", [(1, True), (2, True), (3, True), (4, True)])
 def test_home_says_when_the_last_analysis_needs_a_rescan(qapp, version, shown):
     from app.screens.home import HomeScreen
     data = _snapshot(version)
@@ -99,7 +104,7 @@ def test_home_says_when_the_last_analysis_needs_a_rescan(qapp, version, shown):
 
 # ── Findings ────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("version,shown", [(2, True), (3, False), (CLASSIFIER_VERSION, False)])
+@pytest.mark.parametrize("version,shown", [(2, True), (3, True), (4, True), (CLASSIFIER_VERSION, False)])
 def test_findings_says_when_results_cannot_be_cleaned_from(qapp, version, shown):
     import app.screens.findings_dashboard as fd
     state = ScanState()

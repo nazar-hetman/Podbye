@@ -17,6 +17,24 @@ so the widget can die without taking a live thread with it.
 """
 from __future__ import annotations
 
+import threading
+
+# Shared by CleanupWorker and the independent "Empty Recycle Bin" command.
+# Never wait for a user confirmation while holding it.
+cleanup_lock = threading.Lock()
+_cleanup_revision = 0
+
+
+def cleanup_revision() -> int:
+    return _cleanup_revision
+
+
+def advance_cleanup_revision():
+    """Called while holding cleanup_lock, before dispatching the GUI receipt."""
+    global _cleanup_revision
+    _cleanup_revision += 1
+
+
 # Threads that outlived their owner. Holding a Python reference matters as
 # much as the reparenting: drop the last one and PySide destroys the C++
 # QThread, which is the very crash this module exists to prevent.

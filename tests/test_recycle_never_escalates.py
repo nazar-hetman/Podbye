@@ -1,24 +1,7 @@
 """Choosing the Recycle Bin is not consent to permanent deletion.
 
-``_recycle_one`` calls SHFileOperationW with ``FOF_NOCONFIRMATION``, and
-Windows answers a request it cannot satisfy by destroying the file: an item
-larger than the volume's Recycle Bin quota is deleted outright, and **the call
-still reports success**. A volume with ``NukeOnDelete`` set does that to
-everything on it.
-
-Podbye used to notice afterwards — the path landed in ``not_recycled`` and the
-log said "NOT recoverable ... removed permanently". By then the file was gone.
-A user who picked "Move to Recycle Bin" had their data destroyed without ever
-being asked, which is the one escalation a cleanup tool must not make.
-
-The quota is per-volume and readable from the registry before anything is
-touched, so it is now a refusal rather than a discovery: the item is left on
-disk and reported. This is not hypothetical — on the reporting machine C:'s
-bin caps at 9.8 GB, and Podbye routinely lists games and model folders larger
-than that.
-
-Permanent deletion stays available, unchanged, as the mode the user selects on
-purpose.
+The quota is per volume. Unverified policies must never lead to
+permanent retry candidates.
 """
 import os
 
@@ -27,26 +10,28 @@ import pytest
 from app.services import cleanup_engine
 from app.services.cleanup_engine import CleanupResult, CleanupWorker
 from app.services.recycle_bin import RecyclePolicy
+from tests.cleanup_plan import isolated_disk, run_cleanup as _run, synthetic_temp, worker_for
 
 GB = 1024 ** 3
 
 
 @pytest.fixture
 def victim(tmp_path):
-    target = tmp_path / "big.bin"
+    target = tmp_path / "big.tmp"
     target.write_bytes(b"\0" * 2048)
-    return str(target).replace("\\", "/")
+    return str(target)
 
 
 def _policy(monkeypatch, **kw):
+    isolated_disk(monkeypatch)
     monkeypatch.setattr("app.services.recycle_bin.recycle_bin_policy",
                         lambda path: RecyclePolicy(**kw))
 
 
 def _never_deletes(monkeypatch):
     """Fail loudly if anything actually removes a file."""
-    def _boom(path):
-        raise AssertionError(f"the item was destroyed: {path}")
+    def _boom(path, *_):
+        pytest.fail(f"the item was destroyed: {path}")
 
     monkeypatch.setattr(cleanup_engine, "_recycle_one", _boom)
     monkeypatch.setattr(cleanup_engine, "_delete_one", _boom)
@@ -68,9 +53,7 @@ def test_a_volume_with_the_bin_switched_off_refuses_everything():
 
 
 def test_an_unreadable_policy_refuses_cleanup():
-    """A machine where the registry cannot be read must still be able to
-    clean up. Unknown is not "unlimited", but it is not a reason to stop —
-    the post-hoc verification still covers what it can."""
+    """An unknown capacity cannot authorize a recycle or a deletion."""
     policy = RecyclePolicy()
 
     assert policy.refuses(500 * GB) == "policy_unknown"
@@ -110,7 +93,7 @@ def test_an_oversized_item_is_left_on_disk(victim, monkeypatch):
     _policy(monkeypatch, nuke_on_delete=False, max_bytes=1024)   # 2 KB file
     _never_deletes(monkeypatch)
 
-    result = cleanup_engine.move_to_recycle_bin([victim])
+    result = _run(worker_for([victim]))
 
     assert os.path.exists(victim), "the file was removed anyway"
     assert result.skipped_not_recyclable == {victim: "too_large"}
@@ -122,7 +105,7 @@ def test_a_disabled_bin_leaves_everything_on_disk(victim, monkeypatch):
     _policy(monkeypatch, nuke_on_delete=True, max_bytes=100 * GB)
     _never_deletes(monkeypatch)
 
-    result = cleanup_engine.move_to_recycle_bin([victim])
+    result = _run(worker_for([victim]))
 
     assert os.path.exists(victim)
     assert result.skipped_not_recyclable == {victim: "bin_disabled"}
@@ -134,7 +117,7 @@ def test_a_refusal_is_not_counted_as_removed(victim, monkeypatch):
     _policy(monkeypatch, nuke_on_delete=False, max_bytes=1024)
     _never_deletes(monkeypatch)
 
-    result = cleanup_engine.move_to_recycle_bin([victim])
+    result = _run(worker_for([victim]))
 
     assert result.total_bytes_freed == 0
     assert victim not in result.failed
@@ -146,36 +129,26 @@ def test_an_item_that_fits_is_recycled_normally(victim, monkeypatch):
     _policy(monkeypatch, nuke_on_delete=False, max_bytes=100 * GB)
     monkeypatch.setattr(cleanup_engine, "_recycle_one", lambda path: None)
 
-    result = cleanup_engine.move_to_recycle_bin([victim])
+    result = _run(worker_for([victim]))
 
     assert result.succeeded == [victim]
     assert result.skipped_not_recyclable == {}
 
 
-# ── the same guard on the worker the UI actually uses ─────────────
-
-def _run(worker):
-    """Drive run() on this thread — it is a plain method."""
-    captured = {}
-    worker.finished.connect(lambda r: captured.setdefault("result", r))
-    worker.run()
-    return captured["result"]
-
-
-def test_the_worker_refuses_an_oversized_item(victim, monkeypatch, qapp):
+def test_path_only_call_never_reaches_shell(victim, monkeypatch):
     _policy(monkeypatch, nuke_on_delete=False, max_bytes=1024)
     _never_deletes(monkeypatch)
 
-    result = _run(CleanupWorker(paths=[victim], mode=CleanupWorker.MODE_RECYCLE))
-
+    result = cleanup_engine.move_to_recycle_bin([victim])
     assert os.path.exists(victim)
-    assert result.skipped_not_recyclable == {victim: "too_large"}
+    assert result.policy_codes_by_path[victim] == "invalid_plan"
+    assert result.failed == [victim]
 
 
 def test_the_worker_says_why_it_kept_the_file(victim, monkeypatch, qapp):
     _policy(monkeypatch, nuke_on_delete=False, max_bytes=1024)
     _never_deletes(monkeypatch)
-    worker = CleanupWorker(paths=[victim], mode=CleanupWorker.MODE_RECYCLE)
+    worker = worker_for([victim])
     lines = []
     worker.log_line.connect(lines.append)
 
@@ -186,18 +159,20 @@ def test_the_worker_says_why_it_kept_the_file(victim, monkeypatch, qapp):
     assert "permanent" in said.lower()
 
 
-# ── permanent mode is untouched, and still opt-in ─────────────────
+# ── permanent mode requires a verified refusal and a new approval ──
 
 def test_permanent_mode_requires_a_confirmed_refusal(victim, monkeypatch, qapp):
     """A separately confirmed retry does not inherit Recycle Bin limits."""
     _policy(monkeypatch, nuke_on_delete=True, max_bytes=1)
     removed = []
     monkeypatch.setattr(cleanup_engine, "_delete_one",
-                        lambda entries, result, *_: removed.extend(entries) or None)
+                        lambda item, result, *_: removed.append(item.path))
 
-    refusal = _run(CleanupWorker([victim], approved_scope=cleanup_engine.capture_cleanup_scope([victim])))
+    synthetic_temp(monkeypatch, [victim])
+    refusal = _run(worker_for([victim], temp=True))
     assert removed == []
-    result = _run(CleanupWorker.for_permanent_retry(refusal.permanent_candidates))
+    result = _run(CleanupWorker.for_permanent_retry(refusal.permanent_candidates,
+                                                    session_is_current=lambda: True))
 
     assert [os.path.normpath(p) for p in removed] == [os.path.normpath(victim)]
     assert result.succeeded == [victim]
@@ -248,3 +223,43 @@ def test_the_result_panel_reports_a_refusal(qapp, victim):
     assert "Kept on disk" in reasons, reasons
     assert "would have been permanent" in details
     assert victim in [path for _r, path, _d in dlg._issues]
+
+
+@pytest.mark.parametrize("used,allowed", [(16, True), (17, False)])
+def test_quota_covers_the_sum_and_existing_bin_contents(tmp_path, monkeypatch, used, allowed):
+    paths = [tmp_path / name for name in ("a.bin", "b.bin")]
+    for path in paths:
+        path.write_bytes(b"x" * 32)
+    _policy(monkeypatch, nuke_on_delete=False, max_bytes=80)
+    monkeypatch.setattr(cleanup_engine, "_bin_size_for", lambda _: used)
+    calls = []
+    monkeypatch.setattr(cleanup_engine, "_recycle_one", calls.append)
+    result = _run(worker_for(paths))
+    expected = list(map(str, paths))
+    assert calls == result.succeeded == (expected if allowed else [])
+    if not allowed:
+        assert result.skipped_not_recyclable == dict.fromkeys(expected, "too_large")
+        assert result.policy_codes_by_path == dict.fromkeys(expected, "quota")
+    assert not result.permanent_candidates
+
+
+def test_external_bin_growth_stops_the_remaining_operations(tmp_path, monkeypatch):
+    paths = [tmp_path / name for name in ("a.bin", "b.bin", "c.bin")]
+    for path in paths:
+        path.write_bytes(b"x" * 32)
+    _policy(monkeypatch, nuke_on_delete=False, max_bytes=96)
+    calls = []
+    monkeypatch.setattr(cleanup_engine, "_bin_size_for", lambda _: 80 if calls else 0)
+    monkeypatch.setattr(cleanup_engine, "_recycle_one", calls.append)
+    result = _run(worker_for(paths))
+    assert calls == result.succeeded == [str(paths[0])]
+    assert result.skipped_not_recyclable == dict.fromkeys(map(str, paths[1:]), "too_large")
+
+
+def test_unknown_policy_does_not_offer_permanent_retry(victim, monkeypatch):
+    _policy(monkeypatch)
+    synthetic_temp(monkeypatch, [victim])
+    _never_deletes(monkeypatch)
+    result = _run(worker_for([victim], temp=True))
+    assert result.skipped_not_recyclable == {victim: "policy_unknown"}
+    assert not result.permanent_candidates

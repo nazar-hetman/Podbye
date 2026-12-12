@@ -120,6 +120,7 @@ def test_interrupting_only_the_ai_does_not_make_the_map_partial():
     ss.stop_all()
 
     assert ss.current_phase == "ai_classification"
+    assert not ss.stopped and not ss.halted
 
 
 # ── 2. finished grouping is not thrown away ───────────────────────

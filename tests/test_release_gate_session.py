@@ -3,7 +3,7 @@ import time
 from app.main import PodbyeWindow
 from app.screens.cleanup_dialog import CleanupConfirmDialog
 from app.screens.settings import SettingsScreen
-from app.services.cleanup_engine import CleanupWorker
+from tests.cleanup_plan import isolated_disk, worker_for
 from app.services.entity_detector import CLASSIFIER_VERSION
 from app.state.scan_state import ScanState
 
@@ -84,6 +84,7 @@ def test_confirmation_rejects_an_old_plan_even_after_returning_to_its_session(qa
 
 
 def test_cleanup_checks_identity_again_after_preflight(qapp, tmp_path, monkeypatch):
+    isolated_disk(monkeypatch)
     target = tmp_path / "remove.tmp"
     target.write_bytes(b"1234")
     state = ScanState()
@@ -97,7 +98,7 @@ def test_cleanup_checks_identity_again_after_preflight(qapp, tmp_path, monkeypat
     native_calls = []
     monkeypatch.setattr("app.services.cleanup_engine._refuses_to_recycle", replace_session)
     monkeypatch.setattr("app.services.cleanup_engine._recycle_one", native_calls.append)
-    worker = CleanupWorker([str(target)], session_is_current=lambda: state.session_context == context)
+    worker = worker_for([target], session_is_current=lambda: state.session_context == context)
     results = []
     worker.finished.connect(results.append)
     worker.run()

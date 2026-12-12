@@ -1,4 +1,4 @@
-"""Saved scans from classifier 3 are brought up to date without a rescan.
+"""Saved scans from classifier 3 can be re-labelled for display only.
 
 Version 4 added one rule (entity_detector.install_location_risk): nothing in
 Windows, ProgramData, an install root or the global npm folder is Safe or
@@ -17,7 +17,7 @@ import pytest
 from app.services import cloud_detector, entity_detector
 from app.services.entity_detector import CLASSIFIER_VERSION, detect_entities
 from app.state.result_freshness import (
-    OUTDATED, USABLE, cleanup_gate, saved_results_need_rescan)
+    OUTDATED, cleanup_gate, saved_results_need_rescan)
 from app.state.scan_state import ScanState
 from tests.treebuild import mkdir, mkfile
 
@@ -57,6 +57,10 @@ def _classify(monkeypatch, *, version):
     monkeypatch.setattr(cloud_detector, "detect_cloud_roots",
                         lambda *a, **k: {CLOUD_ROOT: "OneDrive"})
     with monkeypatch.context() as m:
+        # Reproduce historical records, before the v5 per-file policy.
+        # Fresh v5 scans already demote these rows and no longer exercise
+        # the version-3 -> version-4 display migration.
+        m.setattr(entity_detector, "_apply_cleanup_policy", lambda ctx, entities, *_: entities)
         if version == 3:
             # Both halves of rule 4 go through this one function.
             m.setattr(entity_detector, "install_location_risk", lambda _p: None)
@@ -93,20 +97,20 @@ def _finding_rows(findings):
     return [(f.path, f.risk, str(f.risk_reason)) for f in findings]
 
 
-def test_restored_version_3_results_equal_a_current_scan(monkeypatch):
+def test_restored_version_3_results_equal_version_4_for_display_only(monkeypatch):
     f3, e3 = _classify(monkeypatch, version=3)
     f4, e4 = _classify(monkeypatch, version=4)
     assert _rows(e3) != _rows(e4), "the fixture must exercise rule 4"
 
     migrated = _restored(_saved(f3, e3, 3))
-    current = _restored(_saved(f4, e4, CLASSIFIER_VERSION))
+    current = _restored(_saved(f4, e4, 4))
 
     assert _rows(migrated._entities) == _rows(current._entities)
     assert _finding_rows(migrated._findings) == _finding_rows(current._findings)
     assert migrated.risk_summary() == current.risk_summary()
     assert migrated._risk_counts == current._risk_counts
-    assert migrated.classifier_is_current()
-    assert cleanup_gate(migrated) == USABLE
+    assert not migrated.classifier_is_current()
+    assert cleanup_gate(migrated) == OUTDATED
 
     by_path = {e.path.lower(): e for e in migrated._entities}
     # Version 3 saved this Review because it is cloud-synced; it was Safe
@@ -148,7 +152,7 @@ def test_duplicate_groups_are_left_as_a_live_scan_leaves_them():
     assert dup.risk == "Optional"
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 4])
 def test_older_results_are_not_migrated_and_still_refuse_cleanup(monkeypatch, version):
     f3, e3 = _classify(monkeypatch, version=3)
     data = _saved(f3, e3, version)
@@ -161,6 +165,7 @@ def test_older_results_are_not_migrated_and_still_refuse_cleanup(monkeypatch, ve
 
 def test_which_saved_versions_need_a_rescan():
     assert not saved_results_need_rescan(CLASSIFIER_VERSION)
-    assert not saved_results_need_rescan(3)
-    assert not saved_results_need_rescan(None)
+    assert saved_results_need_rescan(3)
+    assert saved_results_need_rescan(4)
+    assert saved_results_need_rescan(None)
     assert saved_results_need_rescan(2) and saved_results_need_rescan(1)

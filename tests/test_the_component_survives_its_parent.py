@@ -100,7 +100,7 @@ def test_they_are_actually_actionable(scan):
 
     assert actionability_for_type(build.entity_type, build.risk) == "recycle"
     assert actionability_for_type(downloads.entity_type, downloads.risk) == "recycle"
-    assert build.risk == "Safe"
+    assert build.risk == "Review"  # component detection never grants bulk cleanup
     assert downloads.risk == "Review"      # comes back over the network
 
 

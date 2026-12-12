@@ -78,12 +78,14 @@ def test_a_thing_reports_the_whole_apps_total(view):
     assert _named(view, "discord")["size_bytes"] == 1000
 
 
-def test_small_fragments_can_be_acted_on_in_one_go(view):
-    """The point of grouping: 363 scattered fragments, one decision."""
-    view.set_category("Application Data", DISCORD + [LONE])
+def test_only_recyclable_safe_fragments_can_be_acted_on_in_one_go(view):
+    """A review-only part never inherits approval from a sibling."""
+    parts = [dict(e, actionability="recycle") for e in DISCORD]
+    parts[-1]["actionability"] = "review_only"
+    view.set_category("Application Data", parts + [LONE])
     view._select_thing(_named(view, "discord")["key"])
     view._select_all_parts()
-    assert len(view._model.checked_entities()) == 4
+    assert {e["path"] for e in view._model.checked_entities()} == {e["path"] for e in parts[:3]}
 
 
 def test_a_thing_is_never_safer_looking_than_its_worst_part(view):
@@ -97,3 +99,25 @@ def test_group_risk_takes_the_most_cautious(view):
     group = {"root": _e("C:/x", "x", risk="Safe"),
              "members": [_e("C:/x/y", "y", risk="Protected")]}
     assert _group_risk(group) == "Protected"
+
+
+def test_file_selection_belongs_to_one_row_even_with_matching_path_and_type(view, tmp_path):
+    from tests.scan_fixture import completed_scan
+
+    first, second = tmp_path / "a.txt", tmp_path / "b.txt"
+    for path in (first, second):
+        path.write_bytes(b"x")
+    view.set_scan_state(completed_scan(tmp_path))
+    groups = [dict(_e(str(tmp_path), path.name, 1, "Review", "document_folder"),
+                   removable_file_paths=[str(path)]) for path in (first, second)]
+    view.set_category("Application Data", groups)
+    copied = dict(view._model.get_entity(1))
+    view._on_file_selection_changed(copied, [str(second)])
+    assert view._model.file_selection(0) is None
+    assert view._model.file_selection(1) == [str(second)]
+    # An unkeyed AI update and a callback from a previous render must not
+    # replace the other row or revive the previous selection.
+    assert view._model.update_entity_by_path(groups[0]) == -1
+    view.set_category("Application Data", groups)
+    view._on_file_selection_changed(copied, [str(second)])
+    assert not view._model.checked_entities()

@@ -46,17 +46,11 @@ NEW: 45 Semantic Entities
 
 ### Stage 1: Streaming Filesystem Enumeration
 
-**File:** `app/services/scanner.py` (`ScanWorker`)
+**Files** · `app/services/scanner.py`, `app/services/scan_batch.py`, `app/services/file_stamp.py`
 
-- Enumerates files in batches of 500
-- Progress updates every 2,000 items
-- Logs milestones every 25,000 items
-- **Does not store every file** — streams to entity detector
+`ScanWorker` owns directory traversal, skip records and the resume frontier. It publishes ordered batches of up to 2,000 findings to `ScanState`. It flushes pending results before publishing a checkpoint. The state retains findings for grouping and selection.
 
-**Key improvements:**
-- Directories only recorded at depth ≤ 1 (top-level)
-- No `os.scandir` size calculation during walk
-- Batched UI updates (not per-file)
+On Windows machines with at least four logical CPUs, the scanner can delegate ordinary files to up to four helper processes after 4,000 observations. It keeps a share of each batch on the scan thread. Helpers receive the original directory listing metadata and the verified parent digest. The scan thread handles folders, cloud placeholders and `.tmp` policy locally. If the process pool is unavailable, the scanner can verify the same records locally.
 
 ---
 
@@ -753,67 +747,29 @@ AI classification (detailed logging):
 
 ## Cleanup Pipeline
 
-**Files:** `app/services/cleanup_engine.py`, `app/screens/cleanup_dialog.py`
+A finding describes storage ownership. The cleanup plan limits the work that the user can approve.
 
-### Selection → Deletion
+### Scan (S0)
 
-1. User selects `SmartEntity` rows in the Findings screen.
-2. Each entity has a `path` (the root folder/file it represents) and a `risk` level.
-3. Clicking **Clean selected** opens `CleanupConfirmDialog` — a modal QDialog with:
-   - Risk breakdown (Protected / Risk / Review / Safe item counts and sizes)
-   - Per-item path list for Risk and Review items (scrollable, expand-on-demand for >20)
-   - Protected items displayed as excluded with a "will be skipped" note
-   - Confirmation phrase input for Risk-level selections ("delete N items")
+The scanner and Quick Cleanup use `file_stamp.py` to bind a file to its NTFS identity and verified ancestor chain. The observation includes file size, attributes and timestamps including ChangeTime. Links, placeholders and missing identities cannot grant permission to remove an entry. A saved snapshot never restores a previous approval.
 
-### Execution
+### Confirmation (S1)
 
-`CleanupWorker(QThread)` processes each path sequentially:
+`ScopeCaptureWorker` borrows the observations for the current scan revision. It selects paths, descendants, skipped entries and retained duplicate copies in the background. `capture_cleanup_scope` checks current disk contents, Keep marks, exclusions, sync roots and policy against those observations. It cannot add new files to the selection. A changed tree fails as a unit.
 
-```
-for path in paths:
-    if _is_protected_for_delete(path):   # double-checked at delete time
-        skipped_protected.append(path)
-        continue
-    size = _get_size(path)
-    err = _recycle_one(path)             # SHFileOperationW with FOF_ALLOWUNDO
-    if err:
-        failed.append(path); errors_by_path[path] = err
-    else:
-        succeeded.append(path); total_bytes_freed += size
-```
+Findings and Quick Cleanup may offer a reduced list of independent, verified Safe temporary files when some are busy, changed or missing. Both views show the exclusions and require a new explicit confirmation. The exception excludes folders, duplicates, mixed selections and cloud targets.
 
-`_recycle_one` uses `SHFileOperationW` with flags:
-- `FOF_ALLOWUNDO` — item goes to Recycle Bin, fully recoverable by the user
-- `FOF_NOCONFIRMATION` + `FOF_SILENT` + `FOF_NOERRORUI` — no shell dialogs
+### Execution (S2)
 
-### Post-Cleanup
+`CleanupWorker` serializes cleanup with other writes and rechecks each approved file, its session, policy and any retained duplicate. It does not expand directories at execution time. Empty directories can remain. Cancellation prevents further work after the current operation. History records outcomes for the actual selection.
 
-After `CleanupWorker.finished`:
+`recycle_api.py` uses Windows `IFileOperation` with recycle-on-delete and requires a receipt for each item. The Shell accepts paths, so the final check and recycling cannot be atomic. An unknown policy or missing receipt cannot trigger a permanent retry.
 
-1. `ScanState.remove_entities_by_path(succeeded_paths)` — removes entities, purges findings, emits `ui_refresh`
-2. All connected Findings screens rebuild via the existing throttled `ui_refresh` signal
-3. Toast message shown in the selection bar: "✓ N items moved to Recycle Bin · X freed"
-4. Cleanup record written to `%APPDATA%/Podbye/sessions/cleanup_{timestamp}.json`
+Only a known quota refusal or disabled Recycle Bin can lead to a separate, explicitly confirmed permanent retry for eligible Safe temporary files. `delete_verified` keeps the ancestor handles open, checks the final handle against the original observation, then requests deletion on that handle. Failure never falls back to deleting by name.
 
-### The Protection Invariant
+### Performance checks
 
-`ProtectedPathError` is raised (not silently skipped) for permanent-delete calls on protected paths. For Recycle Bin mode, protected paths are silently skipped and counted in `skipped_protected`. This means:
-
-- Protected paths can **never** be permanently deleted — the engine rejects the call at the service layer, not the UI layer.
-- Protected paths **can** land in `_show_cleanup_preview` selection — the dialog shows them as "will be skipped" and excludes them from the action count.
-
----
-
-## Performance Characteristics
-
-| Aspect | Old System | Semantic Pipeline |
-|--------|-----------|---------------------|
-| Memory (500k files) | ~500MB (all Findings) | ~50MB (entities only) |
-| UI Rows | 500,000 | ~500 entities |
-| AI Calls | 500 (naive) | 10-50 (smart) |
-| Scan Freeze | Common | Eliminated |
-| Entity Detection | Post-scan O(n) | Streaming O(1) per file |
-| Hierarchy | Flat | 2-3 levels deep |
+Measure traversal, grouping, snapshot creation and confirmation separately. Include process startup and shutdown in elapsed time and report peak memory across the process group. Compare ordered findings and test cancellation and resume on both a single large directory and a nested tree.
 
 ---
 

@@ -145,15 +145,29 @@ def test_adaptive_commit_tracks_its_bulk_run_without_analyze_screen(pipeline, mo
     assert item.ai_status == "ready"
 
 
-def test_analyze_and_sidebar_settle_after_bulk_cancellation(pipeline, monkeypatch, qapp):
+def test_analyze_and_sidebar_settle_after_bulk_cancellation(pipeline, monkeypatch, qapp, tmp_path):
     from app.screens.analyze import AnalyzeScreen
     from app.main import PodbyeWindow
+    from app.state.session_store import has_scan_scope
+    from tests.scan_fixture import completed_scan
     from types import SimpleNamespace
-    state, ai, _ = pipeline
+    state, ai, item = pipeline
+    path = tmp_path / "exam.bin"
+    path.write_bytes(b"test")
+    state.clear()
+    state.add_findings(completed_scan(path).findings)
+    state._entities = [item]
+    state._set_phase("ai_classification")
+    guard = state.cleanup_guard()
+    assert guard()
+    snapshots = []
+    monkeypatch.setattr(state, "save_session_final",
+                        lambda status, **kw: snapshots.append(state._build_snapshot(status)))
     screen = AnalyzeScreen(scan_state=state)
     screen.set_scan_state(state)
     screen._wire_ai_signals()
     screen._scan_active = True
+    screen._filesystem_complete = True
     screen._grouping_complete = True
     screen._pipeline_state = "ai_classifying"
     entered, release = threading.Event(), threading.Event()
@@ -165,9 +179,12 @@ def test_analyze_and_sidebar_settle_after_bulk_cancellation(pipeline, monkeypatc
     state.start_ai_queue()
     try:
         assert entered.wait(2)
-        ai.stop()
+        screen._stop_scan()
+        assert not guard()
         release.set()
         settle(qapp, lambda: state.current_phase == "complete")
+        assert state.cleanup_guard()()
+        assert len(snapshots) == 1 and has_scan_scope(snapshots[0])
         assert screen._pipeline_state == "complete"
         assert screen._ai_prog_lbl.text() == "Stopped"
         assert screen._ai_bar.value() == 0

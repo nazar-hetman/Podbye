@@ -42,7 +42,7 @@ def screen(qapp, slow_shell):
     # A real scan raced them, and outlived the test it was started in.
     s._state = _READY
     s.show()
-    for key in ("temp", "browser"):
+    for key in ("user_temp", "browser_cache"):
         s._on_category_found(QuickCleanupCategory(
             key=key, label=key.title(), subtitle="C:/" + key, paths=["C:/" + key],
             size_bytes=10 ** 8, file_count=100))

@@ -16,7 +16,9 @@ It runs locally, sends no telemetry and does not require an account or an AI mod
 
 ## Download
 
-**Current public beta: 1.0.0-beta.7 · Windows 10 (1809+) / Windows 11 · x64**
+**Public download · 1.0.0-beta.7 · Windows 10 (1809+) / Windows 11 · x64**
+
+The source tree targets **1.0.0-beta.8**. The cleanup safeguards described below apply to this development version. The downloads and screenshots on this page are from beta.7.
 
 | Download | Description |
 | --- | --- |
@@ -94,19 +96,27 @@ Windows can permanently delete items that exceed its Recycle Bin quota or reside
 
 If policy verification is unavailable, open the drive's Recycle Bin Properties, enable recycling and set a custom size before retrying.
 
-When recycling is unavailable for otherwise eligible local targets, the result may offer **Review permanent deletion**. This lists the exact items left on disk and requires a separate, explicit confirmation. Permanent deletion cannot be undone. Cancelling a deletion in progress stops further work; items already permanently deleted cannot be restored. Emptying the Recycle Bin is also a separate, confirmed, irreversible action.
+Automatic selection is limited to verified `.tmp` files in the local Windows Temp directory. Both creation and last modification must be at least seven days old. Quick Cleanup shows individual files and leaves browser caches for inspection. Review dependencies, project files and other findings before selecting them. Keep marks and protected paths still take precedence.
 
-Cleanup checks protected paths, Keep decisions, the confirmed selection and changes to the targets. Links and junctions are skipped during scans and refused as cleanup targets, including paths accessed through them. Folders containing links or junctions are refused when selected as a whole.
+If a temporary file is busy, has changed or has disappeared, Podbye can show a shorter list of independently verified temporary files. Check the exclusions and the new total. Continuing requires your confirmation even if you normally skip the prompt. A changed folder cannot be approved this way.
 
-Podbye requires explicit acknowledgment before recycling items it recognizes as cloud-synced, and refuses their permanent deletion. Cloud detection covers standard provider folder names and OneDrive account/environment locations. Other custom sync locations may go undetected. Removing a synced file can also remove its cloud copy.
+Podbye checks the selected files against the scan before confirmation and again before processing each file. It leaves folders in place. A change to an ancestor, a link or a missing identity can block cleanup. Use a standard, non-elevated Windows session and a local NTFS drive. Close applications that might change the selected files while cleanup runs. Windows can still change a path between the last check and the Shell operation.
+
+If the Recycle Bin is disabled or the selection exceeds its quota, **Review permanent deletion** may be offered for eligible local temporary files only. The separate confirmation lists the exact files. Podbye verifies and removes each one through the same open file handle. Permanent deletion cannot be undone. Cancelling stops further work. Emptying the Recycle Bin is a separate, confirmed, irreversible action.
+
+Podbye requires explicit acknowledgment before recycling recognized cloud-synced files. Removing a synced file can also remove its cloud copy. Add custom sync locations in Settings. If Windows cannot report sync roots reliably, cleanup is blocked. Providers that do not register their locations can still go undetected.
 
 History distinguishes successful recycling from permanent deletion. Recycled files can still occupy disk space. Podbye reports the sizes of processed items, not a measurement of actual free space gained.
+
+### Large and interrupted scans
+
+On Windows, large scans can use up to four local helper processes to verify regular files. These processes exit when the scan finishes or stops. Verification takes extra time and memory compared with beta.7. A scan resumed from a partial file list is available for inspection. Start a fresh scan before cleanup if Podbye cannot verify the complete selection.
 
 ### Saved scans
 
 Scans above 50,000 filesystem items save a compact snapshot. Completed Adaptive scans retain their grouped results; All files snapshots may retain totals only. Interrupted large scans restart from their selected roots when resumed, rather than continuing with missing per-file data. Summary-only snapshots require a rescan before individual files can be reviewed or cleaned.
 
-Beta.7 reclassifies supported saved results from classifier version 3 using the current version 4 rules when they are opened, without a full filesystem rescan. Classifier versions 1 and 2 require a new scan. Other cleanup checks, including checks for changed targets, still apply to restored results.
+Cleanup requires a complete scan with current classification and file identities. Older scans, incomplete results and compact summaries without identities require a rescan. Complete current results older than 24 hours require another confirmation. Saved results never restore permission to delete files.
 
 ## Startup items
 

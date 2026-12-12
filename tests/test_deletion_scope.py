@@ -229,36 +229,25 @@ def test_an_unreadable_directory_takes_nothing(tree, monkeypatch):
                           [tree + "/Chrome/User Data/Default/Cache"]) == []
 
 
-def test_deleting_the_targets_leaves_the_other_finding_alone(tree):
-    """End to end, on real files: the bytes charged to the cache row are still
-    there afterwards."""
-    from app.screens.cleanup_dialog import _cleanup_targets_for_item
+def test_deleting_the_targets_leaves_the_other_finding_alone(tree, monkeypatch):
+    """Check ownership in an ordinary folder. Browser profiles are now read-only."""
+    from tests.cleanup_plan import isolated_disk, worker_for, run_cleanup
+    from app.services import cleanup_engine
 
-    cache = tree + "/Chrome/User Data/Default/Cache"
-    chrome = {"path": tree + "/Chrome", "name": "Chrome Data",
-              "entity_type": "browser_profile", "size_bytes": 5 * MB,
-              "contained_bytes": 2 * MB, "contained_paths": [cache]}
-
-    from app.services.cleanup_engine import CleanupWorker
-
-    targets = _cleanup_targets_for_item(chrome)
-    assert sum(t["size_bytes"] for t in targets) == 5 * MB, "total drifted from the row"
-
-    # The expansion moved to the worker thread — building it in the dialog's
-    # constructor froze the UI for 2.8 s on a 23k-file tree. Delete what the
-    # worker would actually delete, or this stops testing the real path.
-    worker = CleanupWorker(
-        paths=[t["path"] for t in targets],
-        exclude_by_path={t["path"]: list(t.get("cleanup_exclude_paths") or [])
-                         for t in targets if t.get("cleanup_exclude_paths")})
-    for path in worker._expanded_paths():
-        shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
-
-    survivors = sorted(
-        os.path.join(dirpath, name).replace("\\", "/").replace(tree, "")
-        for dirpath, _dirs, files in os.walk(tree) for name in files)
-    assert survivors == ["/Chrome/User Data/Default/Cache/c0.bin",
-                         "/Chrome/User Data/Default/Cache/c1.bin"]
+    isolated_disk(monkeypatch)
+    original = os.path.join(tree, "Chrome")
+    folder = os.path.join(tree, "Collection")
+    os.rename(original, folder)
+    cache = os.path.join(folder, "User Data", "Default", "Cache")
+    row = {"path": folder, "risk": "Review", "is_dir": True,
+           "size_bytes": 5 * MB, "contained_paths": [cache]}
+    sent = []
+    monkeypatch.setattr(cleanup_engine, "_recycle_one", sent.append)
+    receipt = run_cleanup(worker_for([folder], selection_scopes=[row]))
+    assert receipt.total_bytes_freed == deletion_scope_bytes(row) == 5 * MB
+    assert sorted(os.path.basename(p) for p in sent) == ["History", "Local State"]
+    assert all(os.path.isfile(p) and covers(row, p) for p in sent)
+    assert sorted(os.listdir(cache)) == ["c0.bin", "c1.bin"]
 
 
 def test_the_contents_section_totals_what_will_go(tree):
