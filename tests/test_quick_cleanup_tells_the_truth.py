@@ -27,7 +27,7 @@ import time
 
 import pytest
 
-from app.services import quick_cleanup_detector as qcd
+from app.services import quick_cleanup_detector as qcd, cleanup_policy, cloud_detector
 from app.services.cleanup_engine import CleanupResult, _is_protected_for_delete
 from app.services.cleanup_result_classifier import STATE_ALREADY_CLEAN
 
@@ -50,12 +50,19 @@ def test_no_offered_category_is_one_the_engine_refuses():
         assert label not in qcd.CATEGORY_LABELS
 
 
-def test_every_path_a_scanner_offers_passes_the_delete_time_guard(tmp_path, monkeypatch):
+@pytest.fixture
+def verified_temp(monkeypatch):
+    monkeypatch.setattr(cleanup_policy, "_known_local_appdata", lambda: os.environ["LOCALAPPDATA"])
+    monkeypatch.setattr(cloud_detector, "detect_cloud_roots", lambda: {})
+    monkeypatch.setattr(cleanup_policy, "now_seconds", lambda: time.time() + 8 * DAY)
+
+
+def test_every_path_a_scanner_offers_passes_the_delete_time_guard(tmp_path, monkeypatch, verified_temp):
     local = tmp_path / "Local"
     temp = local / "Temp"
     temp.mkdir(parents=True)
     old = temp / "old.tmp"
-    old.write_bytes(b"x" * 10)
+    old.write_bytes(b"x" * 100)
     os.utime(old, (time.time() - 30 * DAY,) * 2)
     cache = local / "Google" / "Chrome" / "User Data" / "Default" / "Cache"
     cache.mkdir(parents=True)
@@ -74,7 +81,7 @@ def test_every_path_a_scanner_offers_passes_the_delete_time_guard(tmp_path, monk
 # ── Temp: old items only, each folder once ────────────────────────
 
 @pytest.fixture
-def temp_dir(tmp_path, monkeypatch):
+def temp_dir(tmp_path, monkeypatch, verified_temp):
     local = tmp_path / "Local"
     temp = local / "Temp"
     temp.mkdir(parents=True)
@@ -92,6 +99,7 @@ def _aged(path, days):
 def test_a_file_written_moments_ago_is_not_offered(temp_dir):
     fresh = temp_dir / "installer_in_progress.tmp"
     fresh.write_bytes(b"x" * 100)
+    os.utime(fresh, (cleanup_policy.now_seconds(),) * 2)
     old = temp_dir / "leftover.tmp"
     old.write_bytes(b"x" * 100)
     _aged(old, 30)
@@ -118,24 +126,19 @@ def test_a_folder_with_anything_recent_inside_is_not_offered(temp_dir):
 def test_the_same_temp_folder_is_counted_once(temp_dir, tmp_path, monkeypatch):
     """A second spelling must not double-count the same Temp directory.
 
-    A junction stands in for an 8.3 name on Windows without requiring the
-    symlink privilege. Keep the real path first: link paths are deliberately
-    refused by the release's safety checks.
+    Use the Windows short name when enabled and an alternate spelling
+    of the same directory otherwise. A junction is not a valid alias.
     """
     item = temp_dir / "leftover.tmp"
     item.write_bytes(b"x" * 100)
     _aged(item, 30)
-    alias = tmp_path / "SHORTN~1"
+    alias = str(temp_dir / ".." / "Temp")
     if os.name == "nt":
-        import subprocess
-        result = subprocess.run([
-            "powershell", "-NoProfile", "-Command",
-            "New-Item -ItemType Junction -Path $env:PODBYE_TEST_LINK -Target $env:PODBYE_TEST_TARGET | Out-Null",
-        ], env={**os.environ, "PODBYE_TEST_LINK": str(alias), "PODBYE_TEST_TARGET": str(temp_dir)},
-           capture_output=True, text=True)
-        assert result.returncode == 0, result.stderr
-    else:
-        alias.symlink_to(temp_dir, target_is_directory=True)
+        import win32api
+        short = win32api.GetShortPathName(str(temp_dir))
+        if short != str(temp_dir):
+            alias = short
+    assert os.path.samefile(alias, temp_dir)
     monkeypatch.setenv("TMP", str(alias))
 
     cat = qcd._scan_user_temp()

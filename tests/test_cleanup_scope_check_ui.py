@@ -1,31 +1,28 @@
 """The confirmation dialog verifies scope in the background.
 
-Confirm stays unavailable until the check has finished, a confirm that
-arrives early waits for it instead of skipping it, closing the dialog stops
-the check, and a target that could not be verified is named before confirming.
+Confirm stays unavailable until the check has finished, an early click cannot
+queue consent, closing the dialog stops the check, and changed targets block
+confirmation until the user has reviewed a new scan.
 The recycler is stubbed: nothing reaches the real Recycle Bin.
 """
 import time
+from pathlib import Path
+from threading import Event
 
 import pytest
 
 from app.screens import cleanup_dialog as cd
 from app.services import cleanup_engine as cleanup
+from tests.cleanup_plan import isolated_disk
+from tests.scan_fixture import completed_scan
 
 
 @pytest.fixture
 def recycler(monkeypatch):
+    isolated_disk(monkeypatch)
     calls = []
     monkeypatch.setattr(cleanup, "_recycle_one", lambda path: calls.append(path))
-    monkeypatch.setattr(cleanup, "_refuses_to_recycle", lambda *_: "")
-    monkeypatch.setattr(cleanup, "_cloud_roots", lambda: {})
     return calls
-
-
-@pytest.fixture
-def background(monkeypatch):
-    """Force the background path, as a folder too large to check inline would."""
-    monkeypatch.setattr(cd, "capture_cleanup_scope_inline", lambda *a, **k: None)
 
 
 def until(qapp, predicate, seconds=5):
@@ -42,12 +39,13 @@ def folder(tmp_path, name="candidate"):
     target = tmp_path / name
     target.mkdir()
     (target / "a.bin").write_bytes(b"fixture")
-    return {"path": str(target), "name": name, "risk": "Safe", "is_dir": True,
+    return {"path": str(target), "name": name, "risk": "Review", "is_dir": True,
             "size_bytes": 7}
 
 
-def test_confirm_waits_for_the_background_check(qapp, tmp_path, recycler, background):
-    dialog = cd.CleanupConfirmDialog([folder(tmp_path)])
+def test_confirm_waits_for_the_background_check(qapp, tmp_path, recycler):
+    item = folder(tmp_path)
+    dialog = cd.CleanupConfirmDialog([item], scan_state=completed_scan(item["path"]))
     try:
         assert dialog._scope_worker is not None
         assert until(qapp, lambda: dialog._approved_scope is not None)
@@ -57,33 +55,36 @@ def test_confirm_waits_for_the_background_check(qapp, tmp_path, recycler, backgr
         dialog.deleteLater()
 
 
-def test_an_early_confirm_runs_after_the_check_not_instead_of_it(
-        qapp, tmp_path, recycler, background, monkeypatch):
-    gate = []
+def test_an_early_confirm_requires_a_fresh_click_after_verification(
+        qapp, tmp_path, recycler, monkeypatch):
+    gate = Event()
     real = cleanup.capture_cleanup_scope
 
     def slow(*args, **kwargs):
-        while not gate:
-            time.sleep(.01)
+        assert gate.wait(5)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(cleanup, "capture_cleanup_scope", slow)
     item = folder(tmp_path)
-    dialog = cd.CleanupConfirmDialog([item])
+    dialog = cd.CleanupConfirmDialog([item], scan_state=completed_scan(item["path"]))
     try:
         assert not dialog._btn_confirm.isEnabled()
         dialog._on_confirm()
-        assert dialog._confirm_pending
+        assert dialog._worker is None
         assert dialog.cleanup_result() is None and recycler == []
-        gate.append(True)
+        gate.set()
+        assert until(qapp, dialog._btn_confirm.isEnabled)
+        assert dialog._worker is None and not recycler
+        dialog._btn_confirm.click()
         assert until(qapp, lambda: dialog.cleanup_result() is not None)
-        assert recycler == [item["path"]]
+        assert recycler == [str(Path(item["path"]) / "a.bin")]
     finally:
+        gate.set()
         dialog._stop_scope_capture()
         dialog.deleteLater()
 
 
-def test_closing_the_dialog_stops_the_check(qapp, tmp_path, recycler, background, monkeypatch):
+def test_closing_the_dialog_stops_the_check(qapp, tmp_path, recycler, monkeypatch):
     seen_stop = []
     real = cleanup.capture_cleanup_scope
 
@@ -94,7 +95,8 @@ def test_closing_the_dialog_stops_the_check(qapp, tmp_path, recycler, background
         return real(*args, should_stop=should_stop, **kwargs)
 
     monkeypatch.setattr(cleanup, "capture_cleanup_scope", watching)
-    dialog = cd.CleanupConfirmDialog([folder(tmp_path)])
+    item = folder(tmp_path)
+    dialog = cd.CleanupConfirmDialog([item], scan_state=completed_scan(item["path"]))
     worker = dialog._scope_worker
     dialog.reject()
     assert worker.wait(3000)
@@ -105,13 +107,34 @@ def test_closing_the_dialog_stops_the_check(qapp, tmp_path, recycler, background
 
 def test_an_unverifiable_target_is_named_before_confirming(qapp, tmp_path, recycler):
     ok = folder(tmp_path, "ok")
-    gone = {"path": str(tmp_path / "gone"), "name": "gone", "risk": "Safe",
-            "is_dir": True, "size_bytes": 1}
-    dialog = cd.CleanupConfirmDialog([ok, gone])
+    gone = folder(tmp_path, "gone")
+    state = completed_scan(ok["path"], gone["path"])
+    (Path(gone["path"]) / "a.bin").unlink()
+    Path(gone["path"]).rmdir()
+    dialog = cd.CleanupConfirmDialog([ok, gone], scan_state=state)
     try:
         assert until(qapp, lambda: dialog._approved_scope is not None)
-        assert "could not be verified" in dialog._scope_lbl.text()
-        assert dialog._btn_confirm.isEnabled()
+        assert any(gone["path"] in line for line in dialog._plan_list.model().stringList())
+        assert not dialog._btn_confirm.isEnabled()
+        dialog._on_confirm()
+        assert not recycler and dialog._worker is None
+    finally:
+        dialog._stop_scope_capture()
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_pdf_added_after_scan_invalidates_the_folder_selection(qapp, tmp_path, recycler, automatic):
+    item = folder(tmp_path)
+    state = completed_scan(item["path"])
+    new = Path(item["path"]) / "download.pdf"
+    new.write_bytes(b"%PDF-1.4")
+    dialog = cd.CleanupConfirmDialog([item], scan_state=state, auto_confirm=automatic)
+    try:
+        assert until(qapp, lambda: dialog._approved_scope is not None)
+        assert dialog._approved_scope.reasons[item["path"]] == "changed"
+        assert not dialog._btn_confirm.isEnabled() and dialog._worker is None
+        assert not recycler and new.read_bytes() == b"%PDF-1.4"
     finally:
         dialog._stop_scope_capture()
         dialog.deleteLater()

@@ -8,7 +8,7 @@ import threading
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QCheckBox, QLineEdit, QFrame, QRadioButton,
-    QScrollArea, QSlider, QStackedWidget, QProgressBar, QLayout,
+    QScrollArea, QSlider, QStackedWidget, QProgressBar, QLayout, QFileDialog,
 )
 from PySide6.QtCore import Qt, Signal, QObject, QTimer, QSignalBlocker
 
@@ -485,6 +485,7 @@ class SettingsScreen(QWidget):
         # offered only per run, for items Windows refused to recycle.
         self._cb_confirm_risky.setChecked(self._store.get("confirm_risky_cleanup", True))
         self._cb_cross_volumes.setChecked(self._store.get("scan_cross_volumes", False))
+        self._refresh_safeguards()
 
         # Close-while-busy behavior
         self.reload_close_behavior()
@@ -1705,14 +1706,10 @@ class SettingsScreen(QWidget):
         self._style_checkbox(self._cb_confirm_risky)
         self._cb_confirm_risky.setChecked(True)
         self._cb_confirm_risky.toggled.connect(lambda checked: self._save_value("confirm_risky_cleanup", checked))
-        # Off skips the question only for Safe and Optional items. Anything
-        # that needs review, or sits in a recognized cloud-sync folder, is asked
-        # about - the dialog enforces that, and this sentence has to say so.
         s_lay.addLayout(_setting_row(
             tr("Confirm every cleanup"),
-            tr("When off, a cleanup of only Safe and Optional items starts "
-               "without asking. Items that need review, and items in a "
-               "recognized cloud-sync folder, are always confirmed first."),
+            tr("When off, only verified Safe items outside synced folders can "
+               "skip confirmation. Optional items and duplicates always require confirmation."),
             self._cb_confirm_risky,
         ))
 
@@ -1727,6 +1724,42 @@ class SettingsScreen(QWidget):
         ))
 
         lay.addWidget(safe_panel)
+
+        restrictions = Panel(alt=True)
+        self._register_styled_panel(restrictions)
+        controls = restrictions.with_layout(vertical=True, margins=(14, 12, 14, 12), spacing=8)
+        controls.addLayout(_panel_title(tr("Cleanup restrictions")))
+        self._action_blocks = {}
+        for action, label in (("recycle", tr("Block moving files to the Recycle Bin")),
+                              ("permanent_retry", tr("Block permanent deletion")),
+                              ("empty_bin", tr("Block emptying the Recycle Bin"))):
+            check = TacticalCheckBox(label)
+            self._style_checkbox(check)
+            check.toggled.connect(self._save_action_blocks)
+            self._action_blocks[action] = check
+            controls.addWidget(check)
+        self._safety_warning = QLabel(tr("Cleanup is blocked. Check your settings file and restart Podbye."))
+        self._safety_warning.setWordWrap(True)
+        controls.addWidget(self._safety_warning)
+        lay.addWidget(restrictions)
+
+        sync = Panel(alt=True)
+        self._register_styled_panel(sync)
+        sync_lay = sync.with_layout(vertical=True, margins=(14, 12, 14, 12), spacing=8)
+        sync_lay.addLayout(_panel_title(tr("Additional sync folders")))
+        note = QLabel(tr("Add folders that sync to other devices, including custom locations. "
+                         "Cleanup requires separate confirmation for these folders and their contents."))
+        note.setObjectName("Dim")
+        note.setWordWrap(True)
+        sync_lay.addWidget(note)
+        self._sync_rows = QVBoxLayout()
+        sync_lay.addLayout(self._sync_rows)
+        self._add_sync = QPushButton(tr("Add sync folder"))
+        self._add_sync.setObjectName("Subtle")
+        self._add_sync.clicked.connect(lambda: self._change_sync_root())
+        sync_lay.addWidget(self._add_sync, 0, Qt.AlignLeft)
+        lay.addWidget(sync)
+        self._refresh_safeguards()
 
         # ── Items you keep ───────────────────────────────────────
         # A Keep mark stops something being selected or deleted, in this and
@@ -1815,6 +1848,63 @@ class SettingsScreen(QWidget):
 
         scroll.setWidget(content)
         return scroll
+
+    def _refresh_safeguards(self):
+        store = self._store
+        broken = bool(store and getattr(store, "cleanup_issues", lambda: ())())
+        self._safety_warning.setVisible(broken)
+        disabled = store.get("cleanup_disabled_actions", []) if store else []
+        for action, box in self._action_blocks.items():
+            with QSignalBlocker(box):
+                box.setChecked(action in (disabled or ()))
+                box.setEnabled(bool(store) and not broken)
+        self._add_sync.setEnabled(bool(store) and not broken)
+        while self._sync_rows.count():
+            row = self._sync_rows.takeAt(0).widget()
+            row.setParent(None)
+            row.deleteLater()
+        roots = store.get("sync_roots", []) if store else ()
+        for root in roots or ():
+            row = QWidget()
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            label = ElidedLabel(root, mode=Qt.ElideMiddle)
+            label.setToolTip(root)
+            layout.addWidget(label, 1)
+            for remove, text in ((False, tr("Change folder")), (True, tr("Remove"))):
+                button = QPushButton(text)
+                button.setObjectName("Subtle")
+                button.setEnabled(not broken)
+                button.clicked.connect(lambda checked=False, old=root, drop=remove:
+                                       self._change_sync_root(old, drop))
+                layout.addWidget(button)
+            self._sync_rows.addWidget(row)
+
+    def _save_action_blocks(self):
+        actions = [name for name, box in self._action_blocks.items() if box.isChecked()]
+        if not self._save_value("cleanup_disabled_actions", actions):
+            self._refresh_safeguards()
+
+    def _change_sync_root(self, old="", remove=False):
+        roots = list(self._store.get("sync_roots", []))
+        if old and old not in roots:
+            return
+        if remove:
+            roots.remove(old)
+        else:
+            folder = QFileDialog.getExistingDirectory(self, tr("Select a sync folder"), old)
+            if not folder:
+                return
+            folder = os.path.normpath(folder)
+            if any(os.path.normcase(os.path.normpath(p)) == os.path.normcase(folder)
+                   for p in roots):
+                return
+            if old:
+                roots[roots.index(old)] = folder
+            else:
+                roots.append(folder)
+        self._save_value("sync_roots", roots)
+        self._refresh_safeguards()
 
     def _refresh_kept_paths(self):
         """Redraw the kept-path list from the store."""
@@ -2752,9 +2842,8 @@ class SettingsScreen(QWidget):
         answer = QMessageBox.question(
             self,
             tr("Reset all settings?"),
-            tr("Every preference goes back to its default — endpoint, model, "
-               "theme, language and the cleanup safeguards.\n\n"
-               "Your scan history and kept paths are not touched."),
+            tr("Reset ordinary preferences, including the model, theme and language? "
+               "Scan history, kept paths, sync folders and cleanup restrictions are preserved."),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )

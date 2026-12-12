@@ -41,7 +41,7 @@ def test_thumbnail_cache_is_recognised_not_called_a_database():
            etype="database", risk="Review", name="Likely database for Microsoft")
     assert apply_known_path_rules([e]) == 1
     assert e.entity_type == "cache_folder"
-    assert e.risk == "Safe"
+    assert e.risk == "Protected"  # Windows is blocked in the executor
     assert "thumbnail" in e.name.lower() or "icon" in e.name.lower()
     assert "rebuilt" in e.risk_reason.lower()
 

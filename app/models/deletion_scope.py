@@ -38,6 +38,7 @@ actually listed somewhere and can be removed on its own.
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from app.services.path_safety import has_link_ancestor
 
 
@@ -291,3 +292,53 @@ def expand_targets(root: str, excluded: list) -> list:
         seen.add(norm)
         unique.append(target)
     return unique
+
+
+@dataclass(frozen=True, slots=True)
+class FileApproval:
+    """One immutable member of the reviewed selection. Never serialize consent."""
+    path: str
+    size: int
+    token: bytes
+    provider: str = ""
+    keeper: str = ""
+    keeper_token: bytes = b""
+    profile: str = ""
+    risk: str = "Review"
+    sync_roots: tuple[tuple[str, str], ...] = ()
+
+
+class Selection:
+    """Compile file lists once, preserving covers() semantics for folder rows."""
+
+    def __init__(self, rows):
+        from app.models.risk import RISK_REVIEW, RISK_SAFE, RISK_OPTIONAL
+        self.files = {}
+        self.folders = {}
+        for row in rows or ():
+            if not isinstance(row, dict) or row.get("risk") not in (RISK_REVIEW, RISK_SAFE, RISK_OPTIONAL):
+                continue
+            if is_folder_backed(row):
+                if row.get("path"):
+                    self.folders[_norm(os.path.abspath(row["path"]))] = row
+                continue
+            paths = (row.get("removable_duplicate_paths", ())
+                     if row.get("entity_type") == "duplicate_group" else file_paths_of(row))
+            for path in paths or ():
+                if path:
+                    key = _norm(os.path.abspath(path))
+                    # A plain file list cannot waive a retained-copy check.
+                    if key not in self.files or row.get("entity_type") == "duplicate_group":
+                        self.files[key] = row
+
+    def owner(self, path):
+        key = _norm(os.path.abspath(path))
+        if key in self.files:
+            return self.files[key]
+        # Use the closest owner. An exclusion must not fall through to a parent.
+        while key:
+            if key in self.folders:
+                row = self.folders[key]
+                return row if covers(row, path) else None
+            key = key.rpartition("/")[0]
+        return None

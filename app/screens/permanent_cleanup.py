@@ -22,11 +22,12 @@ def permanent_result_summary(result):
 
 class PermanentCleanupDialog(QDialog):
     def __init__(self, candidates, *, session_id, session_is_current=None, parent=None,
-                 follow_up_of: str = ""):
+                 follow_up_of: str = "", run_id: str = ""):
         super().__init__(parent)
         self._targets = dict(candidates)
         self._session_id = session_id
         self._follow_up_of = follow_up_of
+        self._run_id = run_id
         self._session_is_current = session_is_current
         self._worker = None
         self.result = None
@@ -36,8 +37,8 @@ class PermanentCleanupDialog(QDialog):
 
         layout = QVBoxLayout(self)
         self._warning = QLabel(tr(
-            "These items could not be recycled. Permanent deletion bypasses the Recycle Bin "
-            "and cannot be undone. Listed folders include all their verified contents."
+            "These files could not be recycled. Permanent deletion bypasses the Recycle Bin "
+            "and cannot be undone."
         ))
         self._warning.setWordWrap(True)
         layout.addWidget(self._warning)
@@ -60,7 +61,7 @@ class PermanentCleanupDialog(QDialog):
         actions.addWidget(self._cancel)
         self._delete = QPushButton(tr("Permanently delete listed items"))
         self._delete.setAutoDefault(False)
-        self._delete.setEnabled(bool(self._targets))
+        self._delete.setEnabled(bool(self._targets and self._follow_up_of and self._session_is_current))
         self._delete.clicked.connect(self._start)
         actions.addWidget(self._delete)
         layout.addLayout(actions)
@@ -69,7 +70,7 @@ class PermanentCleanupDialog(QDialog):
     def _start(self):
         if not self._targets or self._worker is not None or bin_emptier.is_emptying():
             return
-        if self._session_is_current is not None and not self._session_is_current():
+        if not self._follow_up_of or not self._session_is_current or not self._session_is_current():
             self.reject()
             return
         self._delete.setEnabled(False)
@@ -106,7 +107,7 @@ class PermanentCleanupDialog(QDialog):
                  for path, size in result.bytes_by_path.items()]
         try:
             saved = save_cleanup_record(self._session_id, items, result, CleanupWorker.MODE_PERMANENT,
-                                        follow_up_of=self._follow_up_of)
+                                        follow_up_of=self._follow_up_of, run_id=self._run_id)
         except Exception:
             saved = False
         self.history_saved = saved

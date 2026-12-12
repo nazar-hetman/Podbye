@@ -155,14 +155,18 @@ def test_an_unkept_path_is_still_deletable(tmp_path, monkeypatch):
     Scratch folder into the real Recycle Bin of whoever ran it.
     """
     from app.services import cleanup_engine
+    from tests.cleanup_plan import isolated_disk, run_cleanup, worker_for
+    isolated_disk(monkeypatch)
     sent = []
     monkeypatch.setattr(cleanup_engine, "_recycle_one",
                         lambda path: sent.append(path) or None)
     keep_list.keep(str(tmp_path / "Example Project"))
     other = tmp_path / "Scratch"
     other.mkdir()
-    result = move_to_recycle_bin([str(other)])
+    owned = other / "owned.bin"
+    owned.write_bytes(b"sample")
+    result = run_cleanup(worker_for([other]))
     assert result.skipped_kept == []
-    assert sent == [str(other)], "the unkept path was not handed to the bin"
-    assert result.succeeded == [str(other)]
-    assert other.exists(), "the test reached the real Recycle Bin"
+    assert sent == [str(owned)], "the unkept path was not handed to the bin"
+    assert result.succeeded == [str(owned)]
+    assert other.exists() and owned.exists(), "the test reached the real Recycle Bin"

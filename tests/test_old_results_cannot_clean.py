@@ -23,6 +23,7 @@ from app.state.result_freshness import (
 )
 from app.state.scan_state import ScanState
 from app.state.session_store import build_snapshot
+from tests.scan_fixture import completed_scan
 
 
 def _snapshot(**kw):
@@ -36,8 +37,10 @@ def _snapshot(**kw):
 
 # ── the version travels with the session ──────────────────────────
 
-def test_a_new_snapshot_records_the_classifier_version():
-    assert _snapshot()["classifier_version"] == CLASSIFIER_VERSION
+def test_a_new_snapshot_records_the_classifier_version(tmp_path):
+    assert _snapshot()["classifier_version"] is None
+    data = completed_scan(tmp_path)._build_snapshot("completed")
+    assert data["classifier_version"] == data["source_classifier_version"] == CLASSIFIER_VERSION
 
 
 def test_a_session_saved_before_versions_existed_is_outdated(qapp):
@@ -48,9 +51,9 @@ def test_a_session_saved_before_versions_existed_is_outdated(qapp):
     assert state.classifier_is_current() is False
 
 
-def test_a_session_from_this_classifier_is_current(qapp):
+def test_a_session_from_this_classifier_is_current(qapp, tmp_path):
     state = ScanState()
-    state.restore_from_session(_snapshot())
+    state.restore_from_session(completed_scan(tmp_path)._build_snapshot("completed"))
     assert state.classifier_is_current() is True
 
 
@@ -67,9 +70,9 @@ def test_a_resumed_scan_reclassifies_instead_of_reusing_old_verdicts(qapp):
     assert state._can_reuse_restored_entities() is False
 
 
-def test_a_resumed_scan_still_reuses_current_verdicts(qapp):
+def test_a_resumed_scan_still_reuses_current_verdicts(qapp, tmp_path):
     state = ScanState()
-    state.restore_from_session(_snapshot())
+    state.restore_from_session(completed_scan(tmp_path)._build_snapshot("completed"))
     state._entities = [object()]
     state._resume_baseline_count = 5
     state._findings = [object()] * 5
@@ -88,6 +91,9 @@ class _State:
 
     def results_age_seconds(self, now=None):
         return self._age
+
+    def cleanup_scope_available(self):
+        return self._current
 
 
 def test_outdated_results_are_refused():

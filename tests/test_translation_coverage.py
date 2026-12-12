@@ -241,6 +241,10 @@ def _dynamic_tables() -> dict[str, set[str]]:
         # under AppData. Reached as tr(location_label(path)).
         "app data locations": {label for _marker, label in _CONTAINER_LABELS},
     }
+    from app.i18n import _CLEANUP_LABELS
+    from app.services.cleanup_engine import POLICY_REASONS, PROTECTED_REASONS
+    tables["cleanup policy"] = (set(POLICY_REASONS.values()) | set(PROTECTED_REASONS.values())
+                                | set(_CLEANUP_LABELS.values()))
     subs = getattr(st, "_SECTION_SUBS", None)
     if isinstance(subs, dict):
         tables["settings sections"] = set(subs.values())

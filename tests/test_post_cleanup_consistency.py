@@ -124,12 +124,15 @@ def test_partial_duplicate_cleanup_updates_survivor_metrics():
     assert {row["path"] for row in group.duplicate_locations} == {files[0].path, files[2].path}
 
 
-def test_completed_duplicate_cleanup_preserves_the_keeper_raw_finding(qapp):
+def test_completed_duplicate_cleanup_preserves_the_keeper_raw_finding(qapp, tmp_path):
     from app.screens.cleanup_dialog import CleanupConfirmDialog
     from app.services.cleanup_engine import CleanupResult
-    state = ScanState()
-    keeper, extra = finding("T:/keeper.bin", 10), finding("T:/extra.bin", 10)
-    state.add_findings([keeper, extra])
+    from tests.scan_fixture import completed_scan
+    paths = [tmp_path / name for name in ("keeper.bin", "extra.bin")]
+    for path in paths:
+        path.write_bytes(b"x" * 10)
+    state = completed_scan(*paths)
+    keeper, extra = (state.find_by_path(str(p)) for p in paths)
     group = SmartEntity(keeper.path, "fixture · 2 copies", "duplicate_group",
                         size_bytes=20, file_count=2, dup_reclaimable=10,
                         removable_duplicate_paths=[extra.path])
@@ -162,7 +165,7 @@ def test_large_partial_bucket_uses_scan_sizes_without_filesystem_rescan(monkeypa
     assert state.total_count == 5001 and state.total_size == 10002
 
 
-def test_large_restored_bucket_can_use_confirmed_cleanup_bytes_without_raw_findings():
+def test_large_restored_bucket_stays_historical_without_raw_findings():
     state = ScanState()
     paths = [f"T:/fixture/f{index}.bin" for index in range(5002)]
     entity = SmartEntity("T:/fixture", "fixture", "cache_folder", size_bytes=10004,
@@ -171,8 +174,9 @@ def test_large_restored_bucket_can_use_confirmed_cleanup_bytes_without_raw_findi
                                     total_size=10004, findings=[], entities=[entity.to_dict()]))
     entity = state.entities[0]
     state.remove_entities_by_path({paths[0]}, bytes_by_path={paths[0]: 2})
-    assert entity.file_count == 5001 and entity.size_bytes == 10002
-    assert entity.size == _format_size(10002)
-    assert state.total_size == 10002
-    state._scan_mode = "all"
-    assert sum(row["size_bytes"] for row in state.category_summary().values()) == 10002
+    assert entity.file_count == 5002 and entity.size_bytes == 10004
+    assert entity.size == _format_size(10004)
+    assert state.total_size == 10004
+    assert not state.cleanup_guard()()
+    assert state.cleanup_scan_scope() == {}
+    assert sum(row["size_bytes"] for row in state.category_summary().values()) == 10004

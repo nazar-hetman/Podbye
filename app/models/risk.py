@@ -45,7 +45,16 @@ def is_protected(value: str | None) -> bool:
 
 def needs_cleanup_confirmation(value: str | None) -> bool:
     """True for items that should require explicit cleanup confirmation."""
-    return normalize_risk(value) in {RISK_REVIEW, RISK_PROTECTED}
+    return normalize_risk(value) != RISK_SAFE
+
+
+def allows_bulk_cleanup(item: dict) -> bool:
+    """Manual-only rows must never become eligible via a group or select-all."""
+    return (not needs_cleanup_confirmation(item.get("risk"))
+            and item.get("entity_type") != "duplicate_group"
+            and not item.get("cloud_sync_provider")
+            and item.get("actionability", "recycle") == "recycle"
+            and not item.get("cleanup_disabled"))
 
 
 def normalized_risk_totals(totals: dict | None) -> dict[str, int]:

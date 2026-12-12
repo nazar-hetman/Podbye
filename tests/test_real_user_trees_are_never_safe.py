@@ -12,14 +12,9 @@ few letters somewhere in a path:
 * every file under ``Documents\\Templates`` or ``Photos\\Contemporary Art``,
   because "temp" appears inside the word.
 
-Safe is the one verdict that tells a person they need not look. It must be
-earned by evidence: a known application cache location, a folder that is
-structurally part of a software project, content that is actually cache or
-log data. A name alone never licenses it for a person's own files.
-
-The second half is the other side of the same rule: the cases that *do* have
-that evidence stay Safe, so fixing the first half cannot be done by making
-nothing Safe.
+Recognizing the purpose of a folder should keep the useful category without
+authorizing automatic cleanup. Positive individual Temp acceptance is covered
+in test_cleanup_policy.py using real NTFS metadata.
 """
 import os
 
@@ -186,7 +181,7 @@ def test_a_user_folder_row_in_all_files_mode_is_never_safe(path):
         f"{path} -> {finding.category} / {finding.risk}: {finding.risk_reason}")
 
 
-# ── the other side: evidence still earns Safe ─────────────────────
+# ── evidence identifies the type but cannot authorize cleanup ─────────────────────
 
 EVIDENCED = {
     "a Rust target next to Cargo.toml": (
@@ -237,13 +232,14 @@ EVIDENCED = {
 
 
 @pytest.mark.parametrize("case", sorted(EVIDENCED))
-def test_evidence_still_earns_safe(case):
+def test_structural_evidence_keeps_the_label_but_never_bulk_cleanup(case):
     root, files, path, etype = EVIDENCED[case]
     entities = _entities(root, files)
     match = [e for e in entities if e.path.lower() == path.lower()]
 
     assert match, f"{case}: no row for {path}: {[e.path for e in entities]}"
-    assert match[0].risk == "Safe", (
+    disabled = case in {"Chrome's own cache", "the DirectX shader cache"}
+    assert match[0].risk == ("Protected" if disabled else "Review"), (
         f"{case}: {match[0].entity_type} / {match[0].risk}: {match[0].risk_reason}")
     assert match[0].entity_type == etype
 
@@ -254,7 +250,9 @@ def test_evidence_still_earns_safe(case):
     "D:/Code/tool/pkg/__pycache__/m.cpython-312.pyc",
     "D:/Server/app.log",
 ])
-def test_evidenced_files_stay_safe(path):
+def test_unverified_findings_do_not_inherit_legacy_safe(path):
+    from app.services.cleanup_policy import guard_finding
     finding = _f(path, 1 * MB)
-    assert finding.risk == "Safe", (
+    guard_finding(finding)
+    assert finding.risk in {"Protected", "Review"}, (
         f"{path} -> {finding.category} / {finding.risk}: {finding.risk_reason}")

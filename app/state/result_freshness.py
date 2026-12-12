@@ -3,53 +3,47 @@
 Findings can be reopened from History long after the scan that produced them.
 Two things can make that unsafe, and the cleanup entry point asks here first:
 
-* **Outdated** - the rows were classified by an older classifier that cannot
-  be brought up to date from what a session saves (see
-  entity_detector.MIGRATABLE_CLASSIFIER_VERSIONS; those that can are migrated
-  when they are restored). They carry the risk and actionability they were
-  saved with, so a rule that has since made Podbye more careful does not
-  apply to them. Cleanup is refused until the target is scanned again, and
-  Home, History and Findings say so before anyone tries.
-* **Stale** - the scan is more than a day old. Folders are recycled whole,
-  and their contents may have changed since anything looked at them. The user
-  is asked before anything moves.
+* **Outdated** - the original scan cannot supply current, complete evidence.
+  Presentation-only migrations never upgrade the right to clean.
+* **Stale** - current, complete results older than a day need confirmation.
 """
 from __future__ import annotations
+
+import math
 
 USABLE = ""
 STALE = "stale"
 OUTDATED = "outdated"
+SCOPE_VERSION = 1
 
 STALE_AFTER_SECONDS = 24 * 60 * 60
 
 
 def saved_results_need_rescan(version: int | None) -> bool:
-    """True when results saved by classifier *version* are not fit to clean from.
-
-    None (the version could not be read) is not treated as outdated here: the
-    cleanup gate checks again from the restored results, which always know.
-    """
-    from app.services.entity_detector import (
-        CLASSIFIER_VERSION, MIGRATABLE_CLASSIFIER_VERSIONS)
-    return (version is not None and version != CLASSIFIER_VERSION
-            and version not in MIGRATABLE_CLASSIFIER_VERSIONS)
+    """A missing, migrated or unknown source version requires a fresh scan."""
+    from app.services.entity_detector import CLASSIFIER_VERSION
+    return type(version) is not int or version != CLASSIFIER_VERSION
 
 
 def outdated_results_message() -> str:
-    """What to tell someone about results an older classifier produced."""
+    """Applies to old, interrupted and compact sessions alike."""
     from app.i18n import tr
-    return tr("These results were made by an earlier version of Podbye whose "
-              "safety rules have changed since, and they cannot be updated "
-              "without looking at the folders again. You can browse them, but "
-              "scan this location again before cleaning up.")
+    return tr("The scan did not verify every item. Scan again.")
 
 
 def cleanup_gate(scan_state, now: float | None = None) -> str:
     """USABLE, STALE or OUTDATED for the results *scan_state* holds."""
     is_current = getattr(scan_state, "classifier_is_current", None)
-    if callable(is_current) and not is_current():
-        return OUTDATED
     age = getattr(scan_state, "results_age_seconds", None)
-    if callable(age) and age(now) > STALE_AFTER_SECONDS:
-        return STALE
-    return USABLE
+    try:
+        if not callable(is_current) or is_current() is not True or not callable(age):
+            return OUTDATED
+        available = getattr(scan_state, "cleanup_scope_available", None)
+        if not callable(available) or available() is not True:
+            return OUTDATED
+        seconds = age(now)
+        if not math.isfinite(seconds) or seconds < 0:
+            return OUTDATED
+    except (TypeError, ValueError, OverflowError, RuntimeError, OSError):
+        return OUTDATED
+    return STALE if seconds > STALE_AFTER_SECONDS else USABLE

@@ -103,7 +103,8 @@ def test_skip_only_quick_cleanup_is_recorded():
     from types import SimpleNamespace
     from app.screens.quick_cleanup import QuickCleanupScreen
     result = CleanupResult(skipped_kept=["T:/kept"])
-    QuickCleanupScreen._write_history(SimpleNamespace(_cleaning_plan=[]), result)
+    QuickCleanupScreen._write_history(SimpleNamespace(_cleaning_plan=[], _run_id="fixture"), result)
+    assert ss.load_cleanup_records()[0]["run_id"] == "fixture"
     assert ss.load_cleanup_records()[0]["outcomes"]["skipped_kept"] == ["T:/kept"]
 
 

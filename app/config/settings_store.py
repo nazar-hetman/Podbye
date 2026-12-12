@@ -6,6 +6,7 @@ No cloud, no telemetry.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import tempfile
 import threading
@@ -77,7 +78,53 @@ _DEFAULTS = {
     # from this table is written to config.json and then read back as absent.
     # See app/services/keep_list.py.
     "kept_paths": [],
+    "cleanup_settings_version": 1,
+    "sync_roots": [],
+    "cleanup_disabled_actions": [],
+    "cleanup_disabled_profiles": [],
 }
+
+_ACTION_IDS = frozenset({"recycle", "permanent_retry", "empty_bin"})
+_PROFILE_IDS = frozenset({"temp_file", "dep_nuget", "dep_node", "dep_venv",
+                          "duplicates", "browser_cache", "crash_dumps", "gpu_cache"})
+_SAFETY_KEYS = ("kept_paths", "sync_roots", "cleanup_disabled_actions",
+                "cleanup_disabled_profiles", "cleanup_settings_version")
+
+
+def _absolute_path(value) -> bool:
+    if not isinstance(value, str) or not value or value.strip() != value or "\0" in value:
+        return False
+    drive, tail = ntpath.splitdrive(value.replace("/", "\\"))
+    if not drive:
+        return os.name != "nt" and value.startswith("/")
+    if any(ch in tail for ch in '*?:"<>|'):
+        return False
+    if drive.startswith("\\\\"):
+        return len(drive.split("\\")) >= 4 and not drive.startswith("\\\\.\\")
+    return drive[0].isalpha() and ntpath.isabs(value)
+
+
+def _safety_issues(raw: dict) -> tuple[str, ...]:
+    """Validate original data before filtering invalid entries for display.
+
+    Beta settings predate all the safety fields except kept_paths. A partially
+    written *new* file must never look like a fresh install.
+    """
+    if not any(k in raw for k in _SAFETY_KEYS[1:]):
+        raw = {**_fresh_defaults(), **raw}
+    issues = []
+    version = raw.get("cleanup_settings_version")
+    if type(version) is not int or version != 1:
+        issues.append("disabled")
+    for key, valid in (("kept_paths", _absolute_path),
+                       ("cleanup_disabled_actions", _ACTION_IDS.__contains__),
+                       ("cleanup_disabled_profiles", _PROFILE_IDS.__contains__),
+                       ("sync_roots", _absolute_path)):
+        values = raw.get(key)
+        if not isinstance(values, list) or any(not isinstance(v, str) or not valid(v)
+                                              for v in values):
+            issues.append("sync_unknown" if key == "sync_roots" else "disabled")
+    return tuple(dict.fromkeys(issues))
 
 
 def _fresh_defaults() -> dict:
@@ -93,8 +140,8 @@ def _fresh_defaults() -> dict:
 
 def _validated_setting(key: str, value):
     default = _DEFAULTS[key]
-    if key == "kept_paths" and isinstance(value, list):
-        return [path for path in value if isinstance(path, str) and path.strip()]
+    if key in ("kept_paths", "sync_roots") and isinstance(value, list):
+        return [path for path in value if _absolute_path(path)]
     valid = type(value) is type(default)
     if key == "ai_timeout" and valid:
         valid = 60 <= value <= 300
@@ -121,20 +168,59 @@ class SettingsStore:
         self._path = _config_path()
         self._last_save_error = ""
         self._save_lock = threading.RLock()
+        self._load_issues = ()
+        self._disk_policy = None
+        self._known_file = False
         self.load()
 
+    def _read_policy(self):
+        """Read only trusted preferences. Distinguish an absent file from lost settings."""
+        try:
+            with self._path.open("r", encoding="utf-8") as f:
+                self._known_file = True
+                saved = json.load(f)
+        except FileNotFoundError:
+            if not self._known_file:
+                return {}, None, ()
+        except (OSError, ValueError, RecursionError):
+            self._known_file = True
+        else:
+            if isinstance(saved, dict):
+                policy = {k: saved.get(k, _DEFAULTS[k]) for k in _SAFETY_KEYS}
+                return saved, policy, _safety_issues(saved)
+        return {}, None, ("disabled", "sync_unknown")
+
     def load(self):
-        """Load settings from disk. Missing keys get defaults."""
-        if self._path.exists():
-            try:
-                with open(self._path, "r", encoding="utf-8") as f:
-                    saved = json.load(f)
-                if isinstance(saved, dict):
-                    for key in _DEFAULTS:
-                        if key in saved:
-                            self._data[key] = _validated_setting(key, saved[key])
-            except (json.JSONDecodeError, OSError):
-                pass
+        with self._save_lock:
+            saved, policy, self._load_issues = self._read_policy()
+            if policy is not None:
+                self._disk_policy = policy
+            self._data = _fresh_defaults()
+            for key in _DEFAULTS:
+                if key in saved:
+                    self._data[key] = _validated_setting(key, saved[key])
+
+    def _check_policy(self) -> tuple[str, ...]:
+        if self._load_issues:
+            return self._load_issues
+        _, policy, issues = self._read_policy()
+        if issues:
+            return issues
+        if policy != self._disk_policy:
+            return ("disabled",)
+        return _safety_issues(self._data)
+
+    def cleanup_issues(self) -> tuple[str, ...]:
+        """Never trust a stale settings snapshot while a cleanup is in flight."""
+        with self._save_lock:
+            issues = self._check_policy()
+            if issues:
+                return issues
+            # Pending edits cannot authorize an operation before a durable save.
+            baseline = self._disk_policy or _DEFAULTS
+            if self._last_save_error or any(self._data[k] != baseline[k] for k in _SAFETY_KEYS):
+                return ("disabled",)
+            return ()
 
     def save(self) -> bool:
         """Persist current settings to disk and report whether it succeeded.
@@ -145,6 +231,9 @@ class SettingsStore:
         on the next launch.
         """
         with self._save_lock:
+            if self._check_policy():
+                self._last_save_error = "Cleanup settings could not be verified."
+                return False
             temporary = None
             try:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +245,8 @@ class SettingsStore:
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(temporary, self._path)
+                self._known_file = True
+                self._disk_policy = {k: self.get(k) for k in _SAFETY_KEYS}
             except (OSError, TypeError, ValueError) as exc:
                 self._last_save_error = str(exc)
                 return False
@@ -169,18 +260,26 @@ class SettingsStore:
             return True
 
     def get(self, key: str, default: Any = None) -> Any:
-        return self._data.get(key, default if default is not None else _DEFAULTS.get(key))
+        value = self._data.get(key, default if default is not None else _DEFAULTS.get(key))
+        return list(value) if isinstance(value, list) else value
 
     def set(self, key: str, value: Any):
-        self._data[key] = value
+        with self._save_lock:
+            self._data[key] = list(value) if isinstance(value, list) else value
 
     def set_and_save(self, key: str, value: Any) -> bool:
         """Set a value and immediately persist."""
-        self._data[key] = value
-        return self.save()
+        with self._save_lock:
+            previous = self.get(key)
+            self.set(key, value)
+            if self.save():
+                return True
+            if key in _SAFETY_KEYS:
+                self.set(key, previous)
+            return False
 
     def all(self) -> dict:
-        return dict(self._data)
+        return {key: self.get(key) for key in self._data}
 
     @property
     def config_path(self) -> str:
@@ -199,7 +298,7 @@ class SettingsStore:
         and retaining them also prevents a reset from unexpectedly making
         previously excluded data eligible for cleanup.
         """
-        kept_paths = list(self._data.get("kept_paths", []) or [])
-        self._data = _fresh_defaults()
-        self._data["kept_paths"] = kept_paths
-        return self.save()
+        with self._save_lock:
+            retained = {k: self.get(k) for k in _SAFETY_KEYS}
+            self._data = {**_fresh_defaults(), **retained}
+            return self.save()

@@ -1,53 +1,36 @@
 """Filesystem scanner — runs in a QThread, emits results to ScanState."""
 from __future__ import annotations
 
-from app.services.path_safety import is_link_or_junction, has_link_ancestor
-
 import os
+import stat
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 from PySide6.QtCore import QThread, Signal
 
 from app.models.finding import Finding
+from app.services.cleanup_policy import TempPolicy
+from app.services.file_stamp import file_token
+from app.services.scan_batch import (
+    _CLOUD_PLACEHOLDER_MASK, _VCS_DIRS, make_finding, observe_files,
+)
+from app.services.path_safety import is_link_or_junction, has_link_ancestor
 
 
 # Batch size: emit findings every N items to avoid overwhelming the UI. Larger
 # batches mean fewer cross-thread signal deliveries — important now that the
 # scandir walk produces items far faster than the old os.walk did.
 _BATCH_SIZE = 2000
+_PARALLEL_AFTER = 4000
+_MIN_FILE_BATCH = 256
 
-# Windows file-attribute bits that mean "the data is not stored on this disk".
-# Cloud sync providers (OneDrive "files on-demand", etc.) leave a placeholder
-# whose logical st_size is the full file but whose on-disk footprint is ~0.
-# Counting st_size for these is exactly why a scan can report more bytes than
-# the volume physically holds. We read st_file_attributes (already returned by
-# the os.stat call below — no extra syscall) and treat such files as 0 bytes.
-_FILE_ATTRIBUTE_OFFLINE               = 0x00001000
-_FILE_ATTRIBUTE_RECALL_ON_OPEN        = 0x00040000
-_FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000
-_CLOUD_PLACEHOLDER_MASK = (
-    _FILE_ATTRIBUTE_OFFLINE
-    | _FILE_ATTRIBUTE_RECALL_ON_OPEN
-    | _FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
-)
-
-# Directories to never descend into (always skipped silently), and never
-# record either.
+# Never descend into these or expose a finding. Report the gap separately so
+# a whole-tree selection cannot silently include their unexamined contents.
 _SKIP_DIRS = {
     "$recycle.bin", "system volume information",
 }
-
-# Version-control directories: not descended into - their object stores are
-# thousands of files nobody triages - but *recorded*, because their presence
-# is what tells the detector that the parent folder is a project.
-#
-# ".git" used to live in _SKIP_DIRS, which skips before recording. The
-# detector's VCS rule therefore never fired: it waits for a .git finding that
-# the scan never produced. Measured on a real all-drives scan, zero of 1,327
-# entities were detected that way, and seven repositories in one folder went
-# unrecognised because only one of them happened to carry requirements.txt.
-_VCS_DIRS = {".git", ".hg", ".svn"}
 
 # Per-folder metadata the OS writes and rewrites on its own. These are a few
 # hundred bytes each, cannot be meaningfully deleted (Windows recreates them),
@@ -137,6 +120,12 @@ class ScanWorker(QThread):
         self._resume_stack: list = resume_stack or []
         self._skipped_batch: list = []               # pending structured skipped entries
         self._skipped_total: int = 0                 # total protected/skipped items
+        self._parent_stamp: bytes | None = None
+        self._current_dir: Finding | None = None
+        self._temp_policy = None
+        self._pool = None
+        cores = os.cpu_count() or 1
+        self._helpers = min(4, cores - 2) if os.name == "nt" and cores >= 4 else 0
 
     def halt(self):
         """Request graceful stop."""
@@ -147,6 +136,57 @@ class ScanWorker(QThread):
         self.halt()
 
     def run(self):
+        try:
+            self._walk()
+        finally:
+            self._close_pool()
+
+    def _close_pool(self):
+        if self._pool is not None:
+            self._pool.shutdown(wait=True, cancel_futures=True)
+            self._pool = None
+
+    def _publish(self, batch):
+        """Resolve at most one UI batch before publishing its resume frontier."""
+        records = [row for row in batch if isinstance(row, tuple)]
+        if records:
+            try:
+                rows = self._observe_batch(records)
+            except Exception:
+                batch.clear()  # Never deliver unresolved records as findings.
+                raise
+            # Pickle loses interning across batches, notably for parent paths.
+            completed = iter(rows)
+            for i, row in enumerate(batch):
+                if isinstance(row, tuple):
+                    finding = next(completed)
+                    finding.parent = sys.intern(finding.parent)
+                    finding.extension = sys.intern(finding.extension)
+                    batch[i] = finding
+        self.batch_ready.emit(batch[:])
+        batch.clear()
+
+    def _observe_batch(self, records):
+        # Split one bounded batch, not whole trees. This also accelerates one
+        # large directory. The ScanWorker thread handles a share while waiting.
+        if (self._halt or not self._helpers or len(records) < _MIN_FILE_BATCH
+                or (self._pool is None and self._scanned < _PARALLEL_AFTER)):
+            return observe_files(records)
+        try:
+            if self._pool is None:
+                self._pool = ProcessPoolExecutor(max_workers=self._helpers)
+            n = len(records) // (self._helpers + 1)
+            jobs = [self._pool.submit(observe_files, records[i * n:(i + 1) * n])
+                    for i in range(self._helpers)]
+            local = observe_files(records[n * self._helpers:])
+            return [item for job in jobs for item in job.result()] + local
+        except (BrokenProcessPool, OSError, RuntimeError) as exc:
+            self.log.emit(f"[scan] helpers unavailable, continuing locally: {exc}")
+            self._close_pool()
+            self._helpers = 0
+            return observe_files(records)
+
+    def _walk(self):
         if len(self._roots) > 1:
             self.log.emit(f"[scan] starting recursive walk: {len(self._roots)} "
                           f"roots ({', '.join(self._roots)})")
@@ -160,7 +200,7 @@ class ScanWorker(QThread):
             self._root_devs = set()
             for r in self._roots:
                 try:
-                    self._root_devs.add(os.stat(r).st_dev)
+                    self._root_devs.add(os.stat(r, follow_symlinks=False).st_dev)
                 except OSError:
                     pass
             self.log.emit("[scan] cross-volume descent: off (staying on the "
@@ -173,12 +213,12 @@ class ScanWorker(QThread):
         self._last_log = 0  # _scanned value at the last periodic progress log
         last_frontier = 0.0  # time of the last frontier snapshot emit
 
-        # Iterative depth-first walk via os.scandir. Each DirEntry already
-        # carries type, size, mtime and (on Windows) file attributes from the
-        # single directory read the OS performed — so files cost no extra
-        # syscalls. We pay one os.stat per *directory* only for the cross-volume
-        # guard (st_dev isn't populated by scandir on Windows), and only when
-        # that guard is active — i.e. default, non cross-volume scans.
+        # Keep references only for pending directories. A failed descent or
+        # skipped child must also invalidate the directory seen by detection.
+        pending_dirs: dict[str, Finding] = {}
+        self._current_dir = None
+        self._parent_stamp = None
+        self._temp_policy = None
         if self._resume_stack:
             # Continuation run: pick up exactly where we stopped. Findings for
             # everything already walked were restored into ScanState, and
@@ -205,12 +245,12 @@ class ScanWorker(QThread):
                     self._record_skipped(root, SKIP_REASON_LOOP)
                     continue
                 stack.append(root)
-                if root_finding:
-                    if self._should_skip(root_finding.path):
-                        self._skipped_known += 1
-                    else:
-                        batch.append(root_finding)
-                        self._scanned += 1
+                pending_dirs[root] = root_finding
+                if self._should_skip(root_finding.path):
+                    self._skipped_known += 1
+                else:
+                    batch.append(root_finding)
+                    self._scanned += 1
 
         try:
             while stack:
@@ -218,9 +258,30 @@ class ScanWorker(QThread):
                     self.log.emit("[scan] halted by user — partial results preserved")
                     break
                 dirpath = stack.pop()
-                if is_link_or_junction(dirpath):
+                self._current_dir = pending_dirs.pop(dirpath, None)
+                # Capture the original prefix once. A skipped entry invalidates
+                # the whole-folder operation, not a verified individual sibling.
+                self._parent_stamp = (bytes.fromhex(self._current_dir.scan_token)
+                                      if self._current_dir is not None else None)
+                # Recheck before descent even when the parent listing was
+                # safe. A queued directory may now be a junction or placeholder.
+                try:
+                    info = os.lstat(dirpath)
+                except OSError:
+                    self._record_skipped(dirpath, SKIP_REASON_PERMISSION)
+                    if dirpath in self._roots:
+                        self.error = f"Could not read selected scan root: {dirpath}"
+                    continue
+                attrs = getattr(info, "st_file_attributes", 0)
+                if not stat.S_ISDIR(info.st_mode) or attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                     self._record_skipped(dirpath, SKIP_REASON_LOOP)
                     continue
+                if attrs & _CLOUD_PLACEHOLDER_MASK:
+                    self._record_skipped(dirpath, SKIP_REASON_ENCRYPTED)
+                    continue
+                if self._parent_stamp is None:
+                    # A resumed frontier has no observations in this worker.
+                    self._parent_stamp = file_token(dirpath) or b""
 
                 try:
                     scan_it = os.scandir(dirpath)
@@ -239,14 +300,16 @@ class ScanWorker(QThread):
                         try:
                             is_dir = entry.is_dir(follow_symlinks=False)
                         except OSError:
-                            is_dir = False
+                            self._record_skipped(entry.path, SKIP_REASON_PERMISSION)
+                            continue
                         # Symlinks / junctions / mount points are never followed
                         # (loop safety). Junctions need a separate check from
                         # is_symlink on Windows.
                         try:
                             is_link = is_link_or_junction(entry.path, entry)
                         except OSError:
-                            is_link = False
+                            self._record_skipped(entry.path, SKIP_REASON_PERMISSION)
+                            continue
 
                         if is_dir:
                             if is_link:
@@ -255,17 +318,15 @@ class ScanWorker(QThread):
                                 continue
                             entry_lower = entry.name.lower()
                             if entry_lower in _SKIP_DIRS:
+                                self._record_skipped(entry.path, SKIP_REASON_LOCKED)
                                 continue
                             if entry_lower in _VCS_DIRS:
                                 # Recorded, not descended: one finding that
                                 # names the parent a project, without the
                                 # object store behind it.
                                 #
-                                # Measured all the same. Not descending keeps
-                                # thousands of object files out of the finding
-                                # list; it must not keep their bytes out of the
-                                # parent's size, because recycling the parent
-                                # takes them regardless. See _measure_subtree.
+                                # Keep the approximate size for display. An
+                                # unexamined tree never provides a cleanup token.
                                 vcs_finding = self._finding_from_entry(
                                     entry, is_dir=True)
                                 if vcs_finding and not self._should_skip(
@@ -288,22 +349,27 @@ class ScanWorker(QThread):
                             # build a complete children_index, then queue it for
                             # descent.
                             finding = self._finding_from_entry(entry, is_dir=True)
-                            if finding:
-                                if self._should_skip(finding.path):
-                                    self._skipped_known += 1
-                                else:
-                                    batch.append(finding)
-                                    self._scanned += 1
+                            if finding is None:
+                                continue
+                            if self._should_skip(finding.path):
+                                self._skipped_known += 1
+                            else:
+                                batch.append(finding)
+                                self._scanned += 1
+                            if finding.cloud_only or finding.policy_code in ("link", "placeholder"):
+                                continue
+                            pending_dirs[entry.path] = finding
                             stack.append(entry.path)
                         else:
                             if is_link:
                                 self._skipped_symlinks += 1
+                                self._record_skipped(entry.path, SKIP_REASON_LOOP)
                                 continue
                             if entry.name.lower() in _OS_METADATA_FILES:
                                 continue
                             finding = self._finding_from_entry(entry, is_dir=False)
                             if finding:
-                                if self._should_skip(finding.path):
+                                if self._should_skip(entry.path):
                                     self._skipped_known += 1
                                 else:
                                     batch.append(finding)
@@ -315,8 +381,7 @@ class ScanWorker(QThread):
 
                         # Flush batch.
                         if len(batch) >= _BATCH_SIZE:
-                            self.batch_ready.emit(batch[:])
-                            batch.clear()
+                            self._publish(batch)
 
                 # If halted mid-directory, this dir wasn't fully enumerated —
                 # re-queue it so a resume re-walks it (already-recorded entries
@@ -342,8 +407,7 @@ class ScanWorker(QThread):
                 if now - last_frontier >= self._FRONTIER_INTERVAL_S:
                     last_frontier = now
                     if batch:
-                        self.batch_ready.emit(batch[:])
-                        batch.clear()
+                        self._publish(batch)
                     self.frontier_update.emit(list(stack))
 
         except Exception as exc:
@@ -354,8 +418,13 @@ class ScanWorker(QThread):
 
         # Flush remaining
         if batch:
-            self.batch_ready.emit(batch[:])
-            batch.clear()
+            try:
+                self._publish(batch)
+            except Exception as exc:
+                self.error = str(exc)
+                if dirpath not in stack:
+                    stack.append(dirpath)
+        self._close_pool()
 
         # Flush any remaining skipped entries
         self._flush_skipped(force=True)
@@ -388,6 +457,15 @@ class ScanWorker(QThread):
 
     def _record_skipped(self, path: str, reason: str):
         """Record a structured skipped entry and flush in batches."""
+        directory = self._current_dir
+        if directory is not None and directory.scan_token:
+            directory.scan_token = ""
+            directory.risk = "Protected"
+            directory.policy_code = {
+                SKIP_REASON_LOOP: "link", SKIP_REASON_ENCRYPTED: "placeholder",
+                SKIP_REASON_VOLUME: "unsupported_volume",
+            }.get(reason, "incomplete_scope")
+            directory.risk_reason = "system-critical or protected path"
         name = os.path.basename(path)
         lower = name.lower()
         description = _KNOWN_PROTECTED.get(lower, "")
@@ -408,37 +486,10 @@ class ScanWorker(QThread):
             self._skipped_batch.clear()
 
     def _make_finding(self, path: str, name: str, st, is_dir: bool) -> Finding:
-        """Build a Finding from an already-obtained stat result.
-
-        Shared by the root path-stat and the per-entry scandir path so the
-        size/cloud-placeholder logic stays identical for both.
-        """
-        # Intern the two highly-repetitive strings. A C:/ scan holds ~1.8M
-        # findings live, but they share only ~326k parent dirs and a few
-        # thousand extensions — and dirname()/splitext() hand back a fresh
-        # object every call, so each duplicate was paying for its own string.
-        # Measured on a real C:/ scan: ~211 MB (15%) saved.
-        ext = sys.intern(os.path.splitext(name)[1]) if not is_dir else ""
-        # Directories get size 0 at scan time — the entity detector aggregates
-        # sizes, so we avoid re-summing children during the walk. Cloud
-        # placeholders (OneDrive files-on-demand) report a full logical size but
-        # occupy ~0 bytes on disk — count them as 0 so the on-disk total stays
-        # honest. st_file_attributes comes free with the stat we already have.
-        attrs = getattr(st, "st_file_attributes", 0)
-        cloud_only = bool(attrs & _CLOUD_PLACEHOLDER_MASK)
-        size = 0 if (is_dir or cloud_only) else st.st_size
-
-        return Finding(
-            path=path,
-            name=name,
-            is_dir=is_dir,
-            size_bytes=size,
-            extension=ext,
-            modified=st.st_mtime,
-            accessed=getattr(st, 'st_atime', st.st_mtime),
-            parent=sys.intern(os.path.dirname(path)),
-            cloud_only=cloud_only,
-        )
+        if self._temp_policy is None:
+            self._temp_policy = TempPolicy()
+        issue = self._current_dir.policy_code if self._current_dir is not None else ""
+        return make_finding(path, name, st, is_dir, self._parent_stamp, issue, self._temp_policy)
 
     def _stat_entry(self, path: str, is_dir: bool):
         """Stat a single file/dir by path (used for the scan root)."""
@@ -451,14 +502,19 @@ class ScanWorker(QThread):
         return self._make_finding(path, os.path.basename(path), st, is_dir)
 
     def _finding_from_entry(self, entry: "os.DirEntry", is_dir: bool):
-        """Build a Finding from a scandir DirEntry using its cached stat —
-        no extra syscall on the common path."""
+        """Keep the listing stat until verification, inline or in the next batch."""
         try:
             st = entry.stat(follow_symlinks=False)
         except OSError:
             self._skipped_perms += 1
             self._record_skipped(entry.path, SKIP_REASON_PERMISSION)
             return None
+        # Keep the exact directory observation and expected stat from S0.
+        # Never send directories, policy-bearing Temp files or placeholders.
+        if (not is_dir and self._helpers and self._parent_stamp
+                and not entry.name.lower().endswith(".tmp")
+                and not getattr(st, "st_file_attributes", 0) & _CLOUD_PLACEHOLDER_MASK):
+            return entry.path, entry.name, st, self._parent_stamp
         return self._make_finding(entry.path, entry.name, st, is_dir)
 
     def _measure_subtree(self, path: str) -> tuple:
@@ -480,6 +536,9 @@ class ScanWorker(QThread):
                 break
             current = stack.pop()
             try:
+                attrs = getattr(os.lstat(current), "st_file_attributes", 0)
+                if attrs & (stat.FILE_ATTRIBUTE_REPARSE_POINT | _CLOUD_PLACEHOLDER_MASK):
+                    continue
                 entries = list(os.scandir(current))
             except OSError:
                 continue
@@ -490,7 +549,10 @@ class ScanWorker(QThread):
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(entry.path)
                         continue
-                    total += entry.stat(follow_symlinks=False).st_size
+                    info = entry.stat(follow_symlinks=False)
+                    if getattr(info, "st_file_attributes", 0) & _CLOUD_PLACEHOLDER_MASK:
+                        continue
+                    total += info.st_size
                     files += 1
                 except OSError:
                     continue
@@ -504,7 +566,7 @@ class ScanWorker(QThread):
         normal stat path will record it as permission-denied instead.
         """
         try:
-            return os.stat(path).st_dev not in self._root_devs
+            return os.stat(path, follow_symlinks=False).st_dev not in self._root_devs
         except OSError:
             return False
 
