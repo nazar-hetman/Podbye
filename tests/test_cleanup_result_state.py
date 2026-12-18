@@ -52,10 +52,25 @@ def _visible_text(dlg):
     return "\n".join(t for t in out if isinstance(t, str))
 
 
-def test_the_plan_is_gone_once_it_has_happened(dlg, qapp):
-    assert "will be sent" in dlg._sub_lbl.text()
-    _finish(dlg, qapp, succeeded=["C:/tmp/f0"], total_bytes_freed=1024)
-    assert "will be sent" not in _visible_text(dlg)
+def test_the_plan_is_gone_once_it_has_happened(qapp, tmp_path):
+    # Real files: the dialog states a plan only when the scope check finds
+    # something to move (the shared fixture's paths do not exist).
+    paths = []
+    for i in range(2):
+        target = tmp_path / f"f{i}"
+        target.write_bytes(b"x" * 1024)
+        paths.append(str(target))
+    d = CleanupConfirmDialog([_item(p, risk="Review") for p in paths])
+    d.show()
+    qapp.processEvents()
+    try:
+        assert "will be sent" in d._sub_lbl.text()
+        _finish(d, qapp, succeeded=[paths[0]], total_bytes_freed=1024)
+        assert "will be sent" not in _visible_text(d)
+    finally:
+        d.close()
+        d.deleteLater()
+        qapp.processEvents()
 
 
 def test_the_risk_breakdown_does_not_outlive_the_operation(dlg, qapp):
@@ -121,7 +136,7 @@ def test_a_permanent_deletion_is_reported_as_permanent(dlg, qapp):
 def test_the_issue_list_starts_folded(dlg, qapp):
     _finish(dlg, qapp, failed=["C:/tmp/f2"])
     assert dlg._issues_scroll.isVisible() is False
-    assert "1 item(s) need attention" in dlg._btn_issues.text()
+    assert "1 item needs attention" in dlg._btn_issues.text()
     dlg._toggle_issues()
     qapp.processEvents()
     assert dlg._issues_scroll.isVisible() is True

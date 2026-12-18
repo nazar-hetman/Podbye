@@ -107,6 +107,68 @@ class RecyclePolicy:
         return ""
 
 
+# ── Which file systems the checked recycle path is qualified on ───
+#
+# Podbye confirms each recycle by comparing the recycled item's file ID with
+# the one it checked, so it needs a file ID that survives the move into
+# $Recycle.Bin. NTFS keeps it. FAT32 and exFAT derive it from where the
+# directory entry sits, so the move changes it and every recycle would read
+# as a different file. ReFS is expected to keep it but has not been qualified
+# on real hardware. Beta.8 therefore recycles only on NTFS; anything else,
+# including a file system that cannot be read, is refused before Windows is
+# asked to do anything. This is a temporary beta.8 limitation, and it applies
+# to cleanup only: scanning and inspection work on every file system.
+QUALIFIED_FILESYSTEMS = frozenset({"NTFS"})
+
+
+# File system by volume, keyed by the st_dev of a file on it. Cleanup asks for
+# every file it recycles, and finding the volume of a path
+# (GetVolumePathNameW) cost 2.3 ms each time, a third of the per-file check.
+# A volume's file system cannot change without reformatting, which gives the
+# volume a new serial number, so a verified entry never goes stale.
+_FILESYSTEM_BY_VOLUME: dict[int, str] = {}
+
+
+def volume_filesystem(path: str) -> str:
+    """File system name (e.g. ``"NTFS"``) of the volume holding *path*, or ""."""
+    import os
+
+    try:
+        target = os.path.abspath(path)
+        try:
+            volume = os.lstat(target).st_dev
+        except OSError:
+            volume = 0
+        if volume and volume in _FILESYSTEM_BY_VOLUME:
+            return _FILESYSTEM_BY_VOLUME[volume]
+        root = ctypes.create_unicode_buffer(max(len(target) + 2, 261))
+        if not ctypes.windll.kernel32.GetVolumePathNameW(
+                ctypes.c_wchar_p(target), root, len(root)):
+            return ""
+        name = ctypes.create_unicode_buffer(64)
+        serial = ctypes.c_uint32()
+        if not ctypes.windll.kernel32.GetVolumeInformationW(
+                ctypes.c_wchar_p(root.value), None, 0, ctypes.byref(serial), None, None,
+                name, len(name)):
+            return ""
+    except Exception:
+        return ""
+    # Remembered only when the volume queried is the one the file is on.
+    if name.value and volume and serial.value == volume & 0xFFFFFFFF:
+        _FILESYSTEM_BY_VOLUME[volume] = name.value
+    return name.value or ""
+
+
+def filesystem_refusal(path: str) -> str:
+    """``"filesystem_unsupported"`` unless *path* is on a qualified file system.
+
+    An unreadable file system is refused too: unknown is not qualified.
+    """
+    if volume_filesystem(path).upper() in QUALIFIED_FILESYSTEMS:
+        return ""
+    return "filesystem_unsupported"
+
+
 def _volume_guid(path: str) -> str:
     """``{guid}`` of the volume holding *path*, or ""."""
     import os
@@ -141,17 +203,19 @@ def recycle_bin_policy(path: str) -> RecyclePolicy:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _BITBUCKET + "\\" + guid) as key:
             nuke = max_mb = None
             try:
-                nuke = bool(winreg.QueryValueEx(key, "NukeOnDelete")[0])
+                value, kind = winreg.QueryValueEx(key, "NukeOnDelete")
+                if kind == winreg.REG_DWORD and value in (0, 1):
+                    nuke = bool(value)
             except OSError:
                 pass
             try:
-                max_mb = int(winreg.QueryValueEx(key, "MaxCapacity")[0])
+                value, kind = winreg.QueryValueEx(key, "MaxCapacity")
+                # winreg exposes the managed (-1) sentinel as an unsigned DWORD.
+                if kind == winreg.REG_DWORD and isinstance(value, int) and 0 <= value < 0xffffffff:
+                    max_mb = value
             except OSError:
                 pass
     except OSError:
         return RecyclePolicy()
-    # MaxCapacity is in megabytes; -1 means "let Windows manage it", which is
-    # a size we cannot predict, so it stays unknown rather than becoming a
-    # nonsensical negative limit.
-    max_bytes = max_mb * 1024 * 1024 if max_mb is not None and max_mb >= 0 else None
+    max_bytes = max_mb * 1024 * 1024 if max_mb is not None else None
     return RecyclePolicy(nuke_on_delete=nuke, max_bytes=max_bytes)

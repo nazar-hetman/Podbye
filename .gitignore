@@ -63,6 +63,10 @@ installer/Output/
 # from qualification runs. Kept on disk, never committed.
 Installations/
 beta7-*/
+beta8-*/
+classification-audit-*/
+r6-scan-bench-*/
+t7-docs-*/
 release-readiness-*/
 responsive-qa-*/
 ui-exploration-*/

@@ -23,7 +23,7 @@ def test_partial_refusals_and_all_outcomes_round_trip():
                            skipped_cloud=["T:/cloud"],
                            skipped_not_recyclable={"T:/large": "too_large"})
     assert ss.save_cleanup_record("fixture", [], result, "recycle_bin")
-    record = ss.load_cleanup_records()[0]
+    record = ss.load_cleanup_detail(ss.load_cleanup_records()[0])
     assert record["result_state"] == "partial"
     assert record["skipped_kept_count"] == record["skipped_cloud_count"] == 1
     assert record["skipped_not_recyclable_count"] == 1
@@ -61,7 +61,7 @@ def test_outcome_states_and_path_details_survive_round_trip(result, state):
     result.bytes_by_path = {"ok": 1024} if result.succeeded else {}
     result.not_recycled = list(result.succeeded)
     assert ss.save_cleanup_record("fixture", [], result, "permanent")
-    record = ss.load_cleanup_records()[0]
+    record = ss.load_cleanup_detail(ss.load_cleanup_records()[0])
     assert record["result_state"] == state
     for field in ("succeeded", "failed", "in_use", "skipped_protected", "skipped_kept",
                   "skipped_cloud", "skipped_not_recyclable", "not_recycled",
@@ -104,7 +104,7 @@ def test_skip_only_quick_cleanup_is_recorded():
     from app.screens.quick_cleanup import QuickCleanupScreen
     result = CleanupResult(skipped_kept=["T:/kept"])
     QuickCleanupScreen._write_history(SimpleNamespace(_cleaning_plan=[]), result)
-    assert ss.load_cleanup_records()[0]["outcomes"]["skipped_kept"] == ["T:/kept"]
+    assert ss.load_cleanup_detail(ss.load_cleanup_records()[0])["outcomes"]["skipped_kept"] == ["T:/kept"]
 
 
 def test_skip_only_dialog_cleanup_is_recorded(qapp):
@@ -113,7 +113,7 @@ def test_skip_only_dialog_cleanup_is_recorded(qapp):
                                  risk="Review", category="Unknown", is_dir=False)])
     try:
         dialog._on_finished(CleanupResult(skipped_kept=["T:/kept"]))
-        assert ss.load_cleanup_records()[0]["outcomes"]["skipped_kept"] == ["T:/kept"]
+        assert ss.load_cleanup_detail(ss.load_cleanup_records()[0])["outcomes"]["skipped_kept"] == ["T:/kept"]
     finally:
         dialog.close()
         dialog.deleteLater()
@@ -122,7 +122,7 @@ def test_skip_only_dialog_cleanup_is_recorded(qapp):
 def test_failed_write_preserves_existing_history_and_reports_failure(monkeypatch):
     assert ss.save_cleanup_record("fixture", [], CleanupResult(succeeded=["ok"]), "recycle_bin")
     existing = {path: path.read_bytes() for path in ss.sessions_dir().glob("cleanup_*.json")}
-    def fail_write(*args):
+    def fail_write(*_args, **_kwargs):
         raise OSError("fixture disk failure")
     monkeypatch.setattr(ss, "_write_json_atomic", fail_write)
     assert ss.save_cleanup_record("fixture", [], CleanupResult(failed=["bad"]), "recycle_bin") is False

@@ -254,7 +254,7 @@ def test_shutdown_finishes_current_cleanup_and_preserves_result(tmp_path, monkey
     from app.services import cleanup_engine as ce
     from app.services.recycle_bin import RecyclePolicy
     entered = threading.Event()
-    def recycle(path):
+    def recycle(path, *_):
         entered.set()
         time.sleep(.15)
         return None
@@ -264,7 +264,7 @@ def test_shutdown_finishes_current_cleanup_and_preserves_result(tmp_path, monkey
     for path in paths:
         with open(path, "w") as f: f.write("fixture")
     window = PodbyeWindow()
-    worker = ce.CleanupWorker(paths, parent=window)
+    worker = ce.CleanupWorker(paths, parent=window, approved_scope=ce.capture_cleanup_scope(paths))
     results = []
     worker.finished.connect(results.append)
     worker.start()
@@ -403,6 +403,8 @@ def test_modern_recycle_requires_successful_receipt(monkeypatch, tmp_path):
     import pythoncom
     from win32com.shell import shell
     from app.services import recycle_api as api
+    file = tmp_path / "fixture"
+    file.write_bytes(b"test")
     class Operation:
         aborted = False
         receipt = True
@@ -410,17 +412,19 @@ def test_modern_recycle_requires_successful_receipt(monkeypatch, tmp_path):
         def SetOperationFlags(self, flags): self.flags = flags
         def DeleteItem(self, item, sink): self.sink = sink
         def PerformOperations(self):
-            self.sink.PreDeleteItem(0x80, None)
+            self.sink.PreDeleteItem(0x80, self)
             self.sink.PostDeleteItem(0x80, None, 0, object() if self.receipt else None)
             return 0
         def GetAnyOperationsAborted(self): return self.aborted
+        def GetDisplayName(self, kind): return str(file)
     operation = Operation()
     monkeypatch.setattr(pythoncom, "CoCreateInstance", lambda *args: operation)
     monkeypatch.setattr(pythoncom, "WrapObject", lambda sink, *args: sink)
     monkeypatch.setattr(shell, "SHCreateItemFromParsingName", lambda *args: object())
-    assert api.recycle_one(str(tmp_path / "fixture")) is None
+    assert api.recycle_one(str(file), lambda _: True) is None
     assert operation.flags & 0x80000 and operation.flags & 0x100000
     operation.receipt = False
-    assert "did not confirm" in api.recycle_one(str(tmp_path / "fixture"))
+    assert "did not confirm" in api.recycle_one(str(file), lambda _: True)
+    operation.receipt = True
     operation.aborted = True
-    assert "aborted" in api.recycle_one(str(tmp_path / "fixture"))
+    assert "aborted" in api.recycle_one(str(file), lambda _: True)

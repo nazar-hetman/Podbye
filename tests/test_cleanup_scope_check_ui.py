@@ -5,6 +5,7 @@ arrives early waits for it instead of skipping it, closing the dialog stops
 the check, and a target that could not be verified is named before confirming.
 The recycler is stubbed: nothing reaches the real Recycle Bin.
 """
+import os
 import time
 
 import pytest
@@ -14,7 +15,7 @@ from app.services import cleanup_engine as cleanup
 
 
 @pytest.fixture
-def recycler(monkeypatch):
+def recycler(monkeypatch, recording_batch):
     calls = []
     monkeypatch.setattr(cleanup, "_recycle_one", lambda path: calls.append(path))
     monkeypatch.setattr(cleanup, "_refuses_to_recycle", lambda *_: "")
@@ -44,6 +45,32 @@ def folder(tmp_path, name="candidate"):
     (target / "a.bin").write_bytes(b"fixture")
     return {"path": str(target), "name": name, "risk": "Safe", "is_dir": True,
             "size_bytes": 7}
+
+
+def test_real_scan_folder_approval_is_bounded_by_the_scan(qapp, tmp_path, recycler):
+    from types import SimpleNamespace
+    from app.services.scanner import ScanWorker
+
+    item = folder(tmp_path)
+    state = SimpleNamespace(session_context=("test", 1), findings=[], is_running=False)
+    scan = ScanWorker(str(tmp_path))
+    scan.batch_ready.connect(state.findings.extend)
+    scan.run()
+    late = tmp_path / "candidate" / "late"
+    late.write_bytes(b"unapproved")
+    dialog = cd.CleanupConfirmDialog([item], scan_state=state, auto_confirm=True)
+    try:
+        assert until(qapp, lambda: dialog._approved_scope is not None)
+        assert dialog._scope_worker and not recycler and dialog._worker is None
+        assert str(late) in dialog._approved_scope.reasons
+        assert "Folders" in dialog._scope_lbl.text()
+        dialog._on_confirm()
+        assert until(qapp, lambda: dialog.cleanup_result() is not None)
+        assert recycler == [os.path.join(item["path"], "a.bin")]
+        assert dialog.cleanup_result().retained_folders == [item["path"]]
+    finally:
+        dialog._stop_scope_capture()
+        dialog.deleteLater()
 
 
 def test_confirm_waits_for_the_background_check(qapp, tmp_path, recycler, background):
@@ -77,7 +104,7 @@ def test_an_early_confirm_runs_after_the_check_not_instead_of_it(
         assert dialog.cleanup_result() is None and recycler == []
         gate.append(True)
         assert until(qapp, lambda: dialog.cleanup_result() is not None)
-        assert recycler == [item["path"]]
+        assert recycler == [os.path.join(item["path"], "a.bin")]
     finally:
         dialog._stop_scope_capture()
         dialog.deleteLater()

@@ -102,8 +102,11 @@ class PermanentCleanupDialog(QDialog):
         self.result = result
         from app.state.session_store import save_cleanup_record
 
-        items = [{"path": path, "name": path, "size": size}
-                 for path, size in result.bytes_by_path.items()]
+        # One History item per confirmed target, as the user saw them listed.
+        # The record credits each with the bytes actually deleted under it;
+        # an item per deleted file made a large folder's record list every file.
+        items = [{"path": path, "name": path, "size": target.estimated_bytes}
+                 for path, target in self._targets.items()]
         try:
             saved = save_cleanup_record(self._session_id, items, result, CleanupWorker.MODE_PERMANENT,
                                         follow_up_of=self._follow_up_of)

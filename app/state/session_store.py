@@ -41,8 +41,12 @@ _MAX_FINDINGS_KEY_OFFSET = 8 * 1024 * 1024
 _READ_CHUNK = 8 * 1024 * 1024
 
 
-def _write_json_atomic(path: Path, data: Any) -> None:
+def _write_json_atomic(path: Path, data: Any, *, compact: bool = False) -> None:
     """Serialize *data* to *path* so readers only ever see a complete file.
+
+    *compact* writes one line through the C encoder. ``json.dump`` with an
+    indent runs the pure-Python encoder, which took 2.5 s on the UI thread for
+    a 500,000-file cleanup record.
 
     Sessions are written from daemon threads and can be several hundred MB. A
     plain ``open(path, "w")`` truncates the previous file up front, so a crash,
@@ -62,7 +66,10 @@ def _write_json_atomic(path: Path, data: Any) -> None:
             prefix=f".{path.name}.", suffix=".tmp", delete=False,
         ) as tmp:
             tmp_name = tmp.name
-            json.dump(data, tmp, indent=2, default=str)
+            if compact:
+                tmp.write(json.dumps(data, separators=(",", ":"), default=str))
+            else:
+                json.dump(data, tmp, indent=2, default=str)
             tmp.flush()
             os.fsync(tmp.fileno())
         os.replace(tmp_name, path)
@@ -114,6 +121,16 @@ def _session_file_path(session_id: str) -> Path:
 
 def _cleanup_record_path(timestamp: int | str) -> Path:
     return _sessions_dir() / f"cleanup_{timestamp}.json"
+
+
+# Per-file outcomes of a cleanup, one file per record. Kept in a subfolder so
+# no "cleanup_*.json" glob (this version's or beta.7's) ever parses them.
+# sweep_orphaned_files takes only temp files a crashed write left there.
+_CLEANUP_DETAILS_DIR = "cleanup_details"
+
+
+def _cleanup_details_path(record_id: str) -> Path:
+    return _sessions_dir() / _CLEANUP_DETAILS_DIR / f"{record_id}.json"
 
 
 # ── Crash-leftover sweep ─────────────────────────────────────────
@@ -169,13 +186,18 @@ def sweep_orphaned_files(now: float | None = None) -> tuple[int, int]:
             known = None
 
     removed = reclaimed = 0
-    for entry in sess_dir.iterdir():
+    details_dir = sess_dir / _CLEANUP_DETAILS_DIR
+    # Cleanup details are never swept: only a write's own leftover temp files.
+    detail_temps = list(details_dir.iterdir()) if details_dir.is_dir() else []
+    for entry in list(sess_dir.iterdir()) + detail_temps:
         try:
             if not entry.is_file():
                 continue
             name = entry.name
             if name.endswith(".tmp") and name.startswith("."):
                 pass
+            elif entry.parent != sess_dir:
+                continue
             elif name.startswith("session_") and name.endswith(".json"):
                 if known is None:
                     continue
@@ -534,6 +556,8 @@ def _build_history_record(data: dict) -> dict:
         "risk_totals": risk_totals,
         "category_totals": data.get("category_totals", {}),
         "classifier_version": int(data.get("classifier_version", 1) or 1),
+        **({"file_checks": data["file_checks"]}
+           if isinstance(data.get("file_checks"), bool) else {}),
     }
 
 
@@ -676,7 +700,8 @@ def new_cleanup_record_id() -> str:
 
 
 def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
-                        record_id: str | None = None, follow_up_of: str = "") -> bool:
+                        record_id: str | None = None, follow_up_of: str = "",
+                        cleaned_categories: list[dict] | None = None) -> bool:
     """Write a cleanup operation to its own cleanup_{timestamp}_{uuid}.json.
 
     Args:
@@ -688,6 +713,8 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         follow_up_of: the record_id of the cleanup this one continues: a
             permanent deletion of items that run's Recycle Bin refused. It is
             its own History entry, but not another cleanup in the totals.
+        cleaned_categories: Quick Cleanup's category counts and bytes from
+            successful receipts. When supplied, selected items stay in details.
     """
     ts = int(time.time())
     record_id = record_id or f"{ts}_{uuid.uuid4().hex}"
@@ -703,7 +730,8 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
                     "error_codes_by_path") else list(getattr(result, name, []))
                 for name in ("succeeded", "in_use", "failed", "skipped_protected",
                              "skipped_kept", "skipped_cloud", "skipped_not_recyclable",
-                             "not_recycled", "unattempted", "bytes_by_path", "errors_by_path",
+                             "not_recycled", "unattempted", "unverified", "mismatched",
+                             "retained_folders", "bytes_by_path", "errors_by_path",
                              "error_codes_by_path")}
     skip_counts = {f"{name}_count": len(outcomes[name]) for name in (
         "skipped_protected", "skipped_kept", "skipped_cloud", "skipped_not_recyclable")}
@@ -718,7 +746,7 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         result_state = "partial"
     if getattr(result, "cancelled", False):
         result_state = "partial" if succeeded_count else "cancelled"
-    elif outcomes["unattempted"]:
+    elif outcomes["unattempted"] and not failed_count:
         result_state = "partial" if succeeded_count else "skipped"
     data = {
         "type": "cleanup",
@@ -729,6 +757,7 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         "mode": mode,
         "follow_up_of": follow_up_of,
         "cancelled": bool(getattr(result, "cancelled", False)),
+        "session_changed": bool(getattr(result, "session_changed", False)),
         "total_bytes_freed": result.total_bytes_freed,
         "succeeded_count": succeeded_count,
         "in_use_count": in_use_count,
@@ -746,9 +775,21 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         "item_sizes": "measured",
         "errors_by_path": result.errors_by_path,
     }
+    details = {
+        "type": "cleanup_details", "schema": CLEANUP_RECORD_SCHEMA,
+        "record_id": record_id, "outcomes": outcomes,
+    }
+    if cleaned_categories is not None:
+        details["items"] = items
+        data["items"] = []
+        data["cleaned_categories"] = cleaned_categories
+    record = _summary_record(data)
     try:
         with _CLEANUP_WRITE_LOCK:
-            _write_json_atomic(_cleanup_record_path(record_id), data)
+            # Details first: a summary on disk always has its details, and a
+            # crash between the two only leaves an unreferenced details file.
+            _write_json_atomic(_cleanup_details_path(record_id), details, compact=True)
+            _write_json_atomic(_cleanup_record_path(record_id), record)
             # Never evict historical files. These counters are kept for older
             # versions reading summary.json; Podbye itself totals the records
             # (cleanup_totals). A run that removed nothing, or a follow-up of
@@ -762,6 +803,167 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         return True
     except OSError:
         return False
+
+
+# Schema 2 splits a cleanup record in two. cleanup_<id>.json is a summary:
+# counts, totals and the selected items or Quick Cleanup category totals,
+# read on every Home and History visit.
+# cleanup_details/<id>.json holds the per-file outcome lists, read only by
+# load_cleanup_detail(). With file-by-file recycling one folder can produce
+# 100,000 outcomes; keeping them in the summary made every Home and History
+# visit parse all of them (0.9 s for five such cleanups). Records without
+# "schema" are complete in one file and are read exactly as before.
+CLEANUP_RECORD_SCHEMA = 2
+
+# The outcome lists a record keeps, and the ones the summary counts.
+_OUTCOME_LISTS = ("succeeded", "in_use", "failed", "skipped_protected", "skipped_kept",
+                  "skipped_cloud", "skipped_not_recyclable", "not_recycled", "unattempted",
+                  "unverified", "mismatched", "retained_folders")
+
+
+def _path_key(path: str) -> str:
+    """Separators unified, case folded: paths reach a record spelled differently."""
+    return (path or "").replace("\\", "/").rstrip("/").lower()
+
+
+def credit_cleaned_items(items: list, succeeded, bytes_by_path) -> list[tuple[bool, int]]:
+    """(cleaned, bytes) for each selected item, from the per-file receipts.
+
+    An item is cleaned when a succeeded path is the item or lies under it. A
+    receipt's bytes go to the deepest item holding it, so nested items never
+    count a file twice. A partial folder cleanup is credited with what was
+    actually recycled, not with the folder's planned size.
+    """
+    # Items sharing a path are all shown; the last of them takes the bytes.
+    index: dict[str, list[int]] = {}
+    for n, item in enumerate(items):
+        key = _path_key(item.get("path", "") if isinstance(item, dict) else "")
+        index.setdefault(key, []).append(n)
+    cleaned = [False] * len(items)
+    credited = [0] * len(items)
+    # Item paths on the chain above each folder, deepest first. Files share
+    # their folder's chain, so 500,000 files walk each folder once.
+    chains: dict[str, tuple[str, ...]] = {}
+
+    def chain(key: str) -> tuple[str, ...]:
+        found = chains.get(key)
+        if found is None:
+            here = (key,) if key in index else ()
+            found = here + (chain(key.rsplit("/", 1)[0]) if "/" in key else ())
+            chains[key] = found
+        return found
+
+    leaves = {key.rsplit("/", 1)[-1] for key in index}
+    folders: dict[str, tuple[str, ...]] = {}
+
+    def holders(path: str) -> tuple[str, ...]:
+        """Item paths holding *path*, deepest first (its own key if an item)."""
+        folder, _sep, name = path.rpartition("\\")
+        if not folder or not name or "/" in name:
+            # Not a plain Windows file path: no shortcut, normalize it whole.
+            key = _path_key(path)
+            return ((key,) if key in index else ()) + (
+                chain(key.rsplit("/", 1)[0]) if "/" in key else ())
+        # Normalizing the folder once serves every file in it; the file's own
+        # key, folder key + "/" + name, is only needed when an item has its name.
+        above = folders.get(folder)
+        if above is None:
+            parent = folder.replace("\\", "/").lower()
+            above = folders[folder] = (parent, chain(parent))
+        parent, above = above
+        name = name.lower()
+        if name in leaves and parent + "/" + name in index:
+            return (parent + "/" + name,) + above
+        return above
+
+    found_for: dict[str, tuple[str, ...]] = {}
+    marked = None
+    for path in succeeded or ():
+        found = found_for[path] = holders(path)
+        if found is marked:
+            continue  # same folder as the file before: already marked
+        marked = found
+        for held in found:
+            for n in index[held]:
+                cleaned[n] = True
+    if isinstance(bytes_by_path, dict):
+        succeeded_keys = None
+        for path, size in bytes_by_path.items():
+            if not isinstance(size, (int, float)):
+                continue
+            found = found_for.get(path)
+            if found is None:  # a receipt spelled unlike its succeeded path
+                if succeeded_keys is None:
+                    succeeded_keys = {_path_key(p) for p in found_for}
+                if _path_key(path) not in succeeded_keys:
+                    continue
+                found = holders(path)
+            if found:
+                credited[index[found[0]][-1]] += int(size)
+    return list(zip(cleaned, credited))
+
+
+def cleanup_outcome_counts(record: dict) -> dict | None:
+    """How many paths each outcome list of *record* holds, or None.
+
+    Schema-2 summaries store the counts; complete records are counted from
+    their lists. None for records that predate per-path outcomes.
+    """
+    counts = record.get("outcome_counts")
+    if isinstance(counts, dict):
+        return counts
+    outcomes = record.get("outcomes")
+    if not isinstance(outcomes, dict):
+        return None
+    counts = {name: len(outcomes.get(name) or ()) for name in _OUTCOME_LISTS}
+    counts["unverified_only"] = len(set(outcomes.get("unverified") or ())
+                                    - set(outcomes.get("mismatched") or ()))
+    from app.services.cleanup_engine import count_verification_failures
+    counts["verification_failed"] = count_verification_failures(
+        outcomes.get("failed") or [], record.get("errors_by_path") or {})
+    return counts
+
+
+def _summary_record(data: dict) -> dict:
+    """The schema-2 summary of a complete record built by save_cleanup_record."""
+    outcomes = data["outcomes"]
+    summary = {key: value for key, value in data.items()
+               if key not in ("outcomes", "errors_by_path")}
+    summary["schema"] = CLEANUP_RECORD_SCHEMA
+    summary["outcome_counts"] = cleanup_outcome_counts(data)
+    summary["split"] = dict(zip(("recycled_bytes", "recycled_items", "permanent_bytes",
+                                 "permanent_items"), _record_split(data)))
+    if data["items"]:
+        summary["items"] = [
+            dict(item, cleaned=cleaned, cleaned_bytes=size) if isinstance(item, dict) else item
+            for item, (cleaned, size) in zip(
+                data["items"], credit_cleaned_items(data["items"], outcomes["succeeded"],
+                                                    outcomes["bytes_by_path"]))]
+    return summary
+
+
+def load_cleanup_detail(record: dict) -> dict:
+    """*record* with its per-file outcomes, as one complete record.
+
+    A summary whose details file is missing or unreadable comes back
+    unchanged: its counts and totals still stand on their own.
+    """
+    if record.get("schema") != CLEANUP_RECORD_SCHEMA or "outcomes" in record:
+        return record
+    try:
+        with open(_cleanup_details_path(str(record.get("record_id", ""))), "r",
+                  encoding="utf-8") as f:
+            details = json.load(f)
+    except (json.JSONDecodeError, OSError, ValueError):
+        return record
+    if not isinstance(details, dict) or not isinstance(details.get("outcomes"), dict):
+        return record
+    full = dict(record)
+    full["outcomes"] = details["outcomes"]
+    full["errors_by_path"] = details["outcomes"].get("errors_by_path", {})
+    if isinstance(details.get("items"), list):
+        full["items"] = details["items"]
+    return full
 
 
 def _load_all_cleanup_records() -> list[dict]:
@@ -795,8 +997,13 @@ def _record_split(record: dict) -> tuple[int, int, int, int]:
     """(recycled_bytes, recycled_items, permanent_bytes, permanent_items).
 
     Only what the record itself says. A legacy record without per-path
-    outcomes is attributed whole to its mode; nothing is estimated.
+    outcomes is attributed whole to its mode; nothing is estimated. A
+    schema-2 summary carries the split worked out when it was saved.
     """
+    split = record.get("split")
+    if isinstance(split, dict):
+        return tuple(int(split.get(name, 0) or 0) for name in (
+            "recycled_bytes", "recycled_items", "permanent_bytes", "permanent_items"))
     total = int(record.get("total_bytes_freed", 0) or 0)
     items = int(record.get("succeeded_count", 0) or 0)
     if record.get("mode") == "permanent":
@@ -891,6 +1098,9 @@ def build_snapshot(
         "total_reclaimable_bytes": total_reclaimable,
         "category_totals": category_totals,
         "risk_totals": risk_totals,
+        # Whether any saved file carries the scan check cleanup matches against.
+        # Written ahead of the findings so History can read it from the head.
+        "file_checks": any(fd.get("scan_stamp") for fd in findings_dicts),
         "findings": _strip_derived_fields(findings_dicts, _DERIVED_FINDING_KEYS),
         # True when the raw per-file list was too large to persist. Findings
         # renders entities, so this only tells a resume it cannot dedup by path.
@@ -944,6 +1154,46 @@ def saved_classifier_version(record: dict, *, last_run: bool = False) -> int | N
     if not path.is_file():
         return None
     return _classifier_version_in_file(path)
+
+
+_FILE_CHECKS_HEAD_BYTES = 1024 * 1024
+_FILE_CHECKS_RE = re.compile(rb'"file_checks"\s*:\s*(true|false)')
+_EMPTY_FINDINGS_RE = re.compile(rb'"findings"\s*:\s*\[\s*\]')
+_SAVED_STAMP_RE = re.compile(rb'"scan_stamp"\s*:\s*"[0-9a-f]{64}"')
+_FILE_CHECKS: dict[tuple, bool] = {}
+
+
+def saved_results_have_file_checks(record: dict, *, last_run: bool = False) -> bool | None:
+    """Whether a saved session holds the per-file checks cleanup needs.
+
+    Sessions saved by this version say so in the record. Older ones are
+    answered from the head of the session file: its findings come right after
+    a short header, so a saved check shows up there, and a large scan saved as
+    totals has an empty findings list. None when the file cannot be read.
+    """
+    checks = record.get("file_checks")
+    if isinstance(checks, bool):
+        return checks
+    path = (_last_run_path() if last_run
+            else _session_file_path(str(record.get("session_id", "") or "")))
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _FILE_CHECKS:
+        try:
+            with open(path, "rb") as f:
+                head = f.read(_FILE_CHECKS_HEAD_BYTES)
+        except OSError:
+            return None
+        said = _FILE_CHECKS_RE.search(head)
+        if said:
+            _FILE_CHECKS[key] = said.group(1) == b"true"
+        else:
+            _FILE_CHECKS[key] = bool(not _EMPTY_FINDINGS_RE.search(head)
+                                     and _SAVED_STAMP_RE.search(head))
+    return _FILE_CHECKS[key]
 
 
 _MIGRATED_TOTALS: dict[tuple, dict | None] = {}

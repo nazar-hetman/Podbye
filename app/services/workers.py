@@ -30,6 +30,20 @@ def _is_running(worker) -> bool:
         return False        # the C++ object is already gone
 
 
+def _joined(worker) -> bool:
+    """True once the thread has fully exited, not merely returned from run().
+
+    isRunning() is already False while a thread is still in its exit path
+    (emitting finished, releasing thread storage). See retire_worker().
+    """
+    try:
+        return bool(worker.wait(0))
+    except RuntimeError:
+        return True         # the C++ object is already gone
+    except AttributeError:
+        return not _is_running(worker)
+
+
 def _request_stop(worker) -> None:
     """Ask through the worker's cooperative API, then Qt's interruption flag.
 
@@ -55,11 +69,16 @@ def stop_worker(worker, timeout_ms: int = 3000) -> bool:
 
     False means the thread is still running. Disowning protects widget
     teardown, but callers must not replace shared state it can still modify.
-    """
-    if worker is None or not _is_running(worker):
-        return True
 
-    _request_stop(worker)
+    A thread that is no longer running is still joined: callers delete the
+    owning widget next, and a thread that has left run() but not exited is
+    the crash retire_worker() describes. Joining a finished thread returns
+    at once.
+    """
+    if worker is None:
+        return True
+    if _is_running(worker):
+        _request_stop(worker)
     try:
         if worker.wait(timeout_ms):
             return True
@@ -70,6 +89,8 @@ def stop_worker(worker, timeout_ms: int = 3000) -> bool:
             _ORPHANED.append(worker)
     except RuntimeError:
         return not _is_running(worker)
+    except AttributeError:
+        return not _is_running(worker)  # not a thread object; nothing to join
     _prune()
     return False
 
@@ -107,9 +128,10 @@ def retire_worker(worker, timeout_ms: int = 3000) -> None:
 
 
 def _prune() -> None:
-    """Forget orphans that have since finished."""
+    """Forget orphans that have since exited."""
     # Callers hold this list while checking shutdown/History transitions.
-    _ORPHANED[:] = [w for w in _ORPHANED if _is_running(w)]
+    # Dropping the reference of a thread still in its exit path destroys it.
+    _ORPHANED[:] = [w for w in _ORPHANED if not _joined(w)]
 
 
 def orphaned_workers() -> int:

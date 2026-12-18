@@ -82,7 +82,7 @@ def test_confirmation_risk_total_matches_selected_file_total(qapp, files):
     dialog = CleanupConfirmDialog([scope])
     try:
         labels = [label.text() for label in dialog.findChildren(QLabel)]
-        assert "Review — 1 item(s) · 64 B" in labels
+        assert "Review — 1 item · 64 B" in labels
         assert not any("100 B" in label for label in labels)
     finally:
         dialog.deleteLater()

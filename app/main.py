@@ -274,6 +274,7 @@ class PodbyeWindow(QMainWindow):
         self._add_screen("Startups", startups)
 
         history = HistoryScreen()
+        history.set_scan_state(self._scan_state)
         self._add_screen("History", history)
 
         settings = SettingsScreen(
@@ -933,6 +934,7 @@ class PodbyeWindow(QMainWindow):
         while bin_emptier.is_emptying():
             bin_emptier.wait(50)
             QApplication.processEvents()
+        bin_emptier.wait()      # through the thread's exit path, not just run()
         for thread in cleanup_threads:
             while _is_running(thread):
                 thread.wait(50)
@@ -1046,6 +1048,14 @@ class PodbyeWindow(QMainWindow):
 
 
 def main():
+    # Crashes and unhandled errors go to a local log; the windowed build has
+    # no console to show them. Never a reason not to start.
+    try:
+        from app import diagnostics
+        diagnostics.install()
+    except Exception:
+        pass
+
     # High-DPI attribute (Qt 5 compat, harmless on Qt 6)
     try:
         QApplication.setHighDpiScaleFactorRoundingPolicy(

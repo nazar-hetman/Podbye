@@ -176,3 +176,22 @@ def test_a_selected_category_card_is_tinted_in_its_own_colour(qapp, theme, categ
     assert channels in qss, (
         f"{theme}/{category}: card is not tinted in its own colour\n{qss}")
     card.deleteLater()
+
+
+def test_duplicate_card_does_not_add_a_storage_share(qapp):
+    selected = []
+    overview = fd.StorageOverviewWidget(on_category_click=selected.append)
+    try:
+        overview.update_categories({
+            "Documents": {"count": 2, "size_bytes": 23_800_000},
+            "Duplicates": {"count": 1, "size_bytes": 23_800_000, "reclaimable_bytes": 11_900_000},
+        })
+        assert overview._total_bytes == 23_800_000
+        assert [sector["cat"] for sector in overview._donut._segments] == ["Documents"]
+        assert overview._cards["Documents"]._pct_lbl.text() == "100.0%"
+        duplicates = overview._cards["Duplicates"]
+        assert duplicates._pct_lbl.text() == "—"
+        duplicates.clicked.emit("Duplicates")
+        assert selected == ["Duplicates"]
+    finally:
+        overview.deleteLater()

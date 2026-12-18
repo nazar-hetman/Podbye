@@ -10,9 +10,8 @@ Two things can make that unsafe, and the cleanup entry point asks here first:
   saved with, so a rule that has since made Podbye more careful does not
   apply to them. Cleanup is refused until the target is scanned again, and
   Home, History and Findings say so before anyone tries.
-* **Stale** - the scan is more than a day old. Folders are recycled whole,
-  and their contents may have changed since anything looked at them. The user
-  is asked before anything moves.
+* **Stale** - the scan is more than a day old. Files may have changed since
+  anything looked at them. The user is asked before anything moves.
 """
 from __future__ import annotations
 
@@ -42,6 +41,15 @@ def outdated_results_message() -> str:
               "safety rules have changed since, and they cannot be updated "
               "without looking at the folders again. You can browse them, but "
               "scan this location again before cleaning up.")
+
+
+def unchecked_results_message() -> str:
+    """What to tell someone about saved results that hold no file checks."""
+    from app.i18n import tr
+    return tr("You can browse these saved results, but they do not include the "
+              "file checks cleanup needs. Results saved by an earlier version "
+              "of Podbye, or saved in compact form after a large scan, need a "
+              "new scan. Scan this location again before cleaning up.")
 
 
 def cleanup_gate(scan_state, now: float | None = None) -> str:

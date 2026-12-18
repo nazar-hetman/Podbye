@@ -180,16 +180,28 @@ def test_the_category_header_counts_items(qapp):
     view._app_index_cache = {}
     view.resize(1400, 900)
     view.show()
-    view.set_category("Browser Data", [{
-        "path": "C:/U/Chrome", "name": "Chrome Data", "entity_type": "browser_profile",
-        "size_bytes": 5 * GB, "size": "5.0 GB", "file_count": 10, "risk": "Review",
-        "category": "Browser Data", "actionability": "recycle",
-        "children_sample": [], "ai_status": "none"}])
-    for _ in range(8):
-        qapp.processEvents()
+    def row(name):
+        return {
+            "path": f"C:/U/{name}", "name": f"{name} Data", "entity_type": "browser_profile",
+            "size_bytes": 5 * GB, "size": "5.0 GB", "file_count": 10, "risk": "Review",
+            "category": "Browser Data", "actionability": "recycle",
+            "children_sample": [], "ai_status": "none"}
+
+    def header(rows):
+        view.set_category("Browser Data", rows)
+        for _ in range(8):
+            qapp.processEvents()
+        return view._stats_lbl.text()
+
     try:
-        assert "items" in view._stats_lbl.text()
-        assert "entities" not in view._stats_lbl.text()
+        # The header counts items, never "entities"; one item is singular
+        # (tr_count), so the count and the noun are checked together.
+        one = header([row("Chrome")])
+        assert re.search(r"\b1 item\b", one), one
+        assert "entit" not in one.lower()
+        two = header([row("Chrome"), row("Edge")])
+        assert re.search(r"\b2 items\b", two), two
+        assert "entit" not in two.lower()
     finally:
         view.deleteLater()
         qapp.processEvents()

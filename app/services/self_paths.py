@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -41,8 +42,14 @@ def _is_usable_root(norm: str) -> bool:
 
 def install_dir() -> str:
     """The directory Podbye runs from: the frozen exe's folder, or the source tree."""
-    if getattr(sys, "frozen", False):
-        return _norm(Path(sys.executable).resolve().parent)
+    return _resolved_install_dir(bool(getattr(sys, "frozen", False)), sys.executable)
+
+
+@lru_cache(maxsize=4)
+def _resolved_install_dir(frozen: bool, executable: str) -> str:
+    # Resolving a path asks the file system; cleanup asks this for every file.
+    if frozen:
+        return _norm(Path(executable).resolve().parent)
     # app/services/self_paths.py → <project root>
     return _norm(Path(__file__).resolve().parents[2])
 

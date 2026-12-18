@@ -382,6 +382,15 @@ _PROTECTED_APPDATA_DIRS = {
 }
 
 
+# Below a package tree a folder's name is a module's, chosen by the package's
+# author: sympy/crypto, pip/_vendor/urllib3/.../protect, aws-sdk/lib/credentials.
+# None of them is a Windows store, and matching them made an application's
+# whole Python environment under AppData Protected (and refused by cleanup,
+# which asks this function) because one package had a "crypto" module. The
+# stores themselves never sit inside a package tree, so they stay protected.
+_PACKAGE_TREE_DIRS = frozenset({"site-packages", "dist-packages", "node_modules"})
+
+
 # Folder names that are too generic to stand alone as entity names.
 # When an entity has one of these as its display name, _qualify_folder_name()
 # appends a meaningful context qualifier from the path.
@@ -910,6 +919,8 @@ def _is_protected_path(norm_path: str) -> bool:
         return True
     if "appdata" in parts:
         for part in parts:
+            if part in _PACKAGE_TREE_DIRS:
+                break
             if part in _PROTECTED_APPDATA_DIRS:
                 return True
     return False
@@ -2735,10 +2746,13 @@ def _pass2_installed_apps(ctx: "_DetectionContext"):
                 continue
 
             children = ctx.sample(entity_norm)
-            ent = _build_entity(ctx, 
+            # Many uninstall entries have no Publisher value; the reason then
+            # ended in a bare colon ("...from registry: ").
+            publisher = str(app_info.get("publisher") or "").strip()
+            ent = _build_entity(ctx,
                 entity_path, entity_name, "application", children,
-                f"Installed application from registry: "
-                f"{app_info.get('publisher', 'Unknown')}",
+                f"Installed application from registry: {publisher}"
+                if publisher else "Installed application from registry",
                 app_version=app_info.get("version", ""),
                 app_publisher=app_info.get("publisher", ""),
                 install_date=app_info.get("install_date", ""),
@@ -4271,6 +4285,26 @@ _NEVER_CLEAN_WINDOWS_SUBTREES = {
 }
 
 
+_WINDOWS_MANAGED_REASON = (
+    "Managed by Windows — its paging, swap or hibernation file. Change it in "
+    "Windows settings; Podbye does not remove it")
+
+
+def _protect_if_windows_managed(e) -> bool:
+    """Make *e* Protected when it is a paging/swap/hibernation file in use."""
+    from app.services.windows_managed_files import is_windows_managed_file
+    if not is_windows_managed_file(e.path):
+        return False
+    if e.risk == RISK_PROTECTED and e.entity_type == "protected_system":
+        return False
+    e.entity_type = "protected_system"
+    e.risk = RISK_PROTECTED
+    e.risk_reason = Reason(_WINDOWS_MANAGED_REASON)
+    e.summary = (f"{ENTITY_TYPES.get('protected_system', 'Protected')} · "
+                 f"{e.file_count:,} files · {e.size}")
+    return True
+
+
 def _enforce_system_protection(entities: list, log_fn=None) -> int:
     """Force Protected on entities inside never-clean OS subtrees.
 
@@ -4282,6 +4316,9 @@ def _enforce_system_protection(entities: list, log_fn=None) -> int:
     """
     changed = 0
     for e in entities:
+        if _protect_if_windows_managed(e):
+            changed += 1
+            continue
         parts = e.path.replace("\\", "/").lower().rstrip("/").split("/")
         # parts[0]=drive, parts[1]=windows, parts[2]=subtree
         if len(parts) >= 3 and parts[1] == "windows" \
@@ -4351,7 +4388,7 @@ def _enforce_install_location_risk(entities: list, log_fn=None) -> int:
 # and the verdict it was saved with. Version 2 and older differ by rules that
 # read folder contents (version 3's .ssh and .gradle evidence), which a saved
 # session does not hold, so those still need a scan.
-MIGRATABLE_CLASSIFIER_VERSIONS = frozenset({3})
+MIGRATABLE_CLASSIFIER_VERSIONS = frozenset({3, 4})
 
 
 def _saved_cloud_review(e) -> bool:
@@ -4375,6 +4412,18 @@ def migrate_saved_verdicts(version: int, entities: list, findings: list) -> int 
     for e in entities:
         if e.entity_type == "duplicate_group":
             continue
+        # Version 5.
+        if _protect_if_windows_managed(e):
+            changed += 1
+            continue
+        if e.entity_type == "venv" and e.risk == "Safe":
+            e.entity_type = "unknown_folder"
+            e.risk = "Review"
+            e.risk_reason = Reason(_VENV_NOT_REBUILDABLE)
+            e.summary = (f"{ENTITY_TYPES.get('unknown_folder', 'Folder')} · "
+                         f"{e.file_count:,} files · {e.size}")
+            changed += 1
+            continue
         # The rule ran before the cloud pass, so a row that pass moved from
         # Safe to Review was still Safe when the rule saw it.
         if e.risk not in ("Safe", "Optional") and not _saved_cloud_review(e):
@@ -4388,11 +4437,27 @@ def migrate_saved_verdicts(version: int, entities: list, findings: list) -> int 
         if e.age_boost and e.risk_reason and "old" not in e.risk_reason:
             e.risk_reason += f" · {e.age} old"
         changed += 1
+    from app.models.finding import assign_risk, categorize
     for f in findings:
         # Finding.assign_risk: a protected path stays Protected; otherwise
         # the location decides before the category does.
         if f.risk == "Protected":
             continue
+        # Version 5: classify the saved row again from its path and name, and
+        # keep the answer only when it is the more careful one. (A Docker
+        # project's files are no longer Dev Artifacts at all, so the saved
+        # category cannot be trusted to carry the new rule.)
+        if (f.risk == "Safe" and f.category == "Dev Artifacts") or (
+                f.path.lower().endswith(".sys")):
+            ext = "" if f.is_dir else os.path.splitext(f.name)[1]
+            found = categorize(f.path, f.name, ext, f.is_dir, f.size_bytes)
+            risk, reason = assign_risk(found[0], f.path, f.size_bytes)
+            if risk != f.risk and risk in ("Review", "Protected"):
+                (f.category, f.source_rule, f.semantic_label,
+                 f.owner_confidence) = found
+                f.risk, f.risk_reason = risk, reason
+                changed += 1
+                continue
         verdict = install_location_risk(f.path.replace("\\", "/").lower())
         if verdict is None:
             continue
@@ -4657,7 +4722,14 @@ def _retype_workspaces(ctx: "_DetectionContext", entities: list, log_fn):
 #   4  nothing under Windows, ProgramData, an install root or the global npm
 #      package folder is Safe or Optional (_enforce_install_location_risk).
 #      Version 3 results are migrated on restore (migrate_saved_verdicts).
-CLASSIFIER_VERSION = 4
+#   5  the paging, swap and hibernation files Windows is using are Protected;
+#      site-packages, installed Java and Docker Desktop data are never Safe
+#      file by file; a Python environment is Safe only beside a list of its
+#      packages and outside application data. Versions 3 and 4 are migrated:
+#      all of it is decided by a row's path and saved rule, except the
+#      environment's neighbours, which a saved session does not hold - a
+#      saved Safe environment is therefore held back to Review.
+CLASSIFIER_VERSION = 5
 
 
 # ── Safe needs evidence ───────────────────────────────────────────
@@ -4750,6 +4822,39 @@ def _parent_is_project(ctx: "_DetectionContext", norm_path: str) -> bool:
     return False
 
 
+# What a project keeps to say which Python packages it needs.
+_PYTHON_REQUIREMENT_FILES = frozenset({
+    "requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "pipfile",
+    "pipfile.lock", "poetry.lock", "pdm.lock", "uv.lock", "environment.yml",
+    "environment.yaml",
+})
+
+
+def _has_pyvenv_cfg(ctx: "_DetectionContext", norm: str) -> bool:
+    return any(c.name.lower() == "pyvenv.cfg" for c in ctx.gather_direct(norm))
+
+
+def _parent_lists_requirements(ctx: "_DetectionContext", norm_path: str) -> bool:
+    """True when the folder beside *norm_path* says what Python packages it needs."""
+    parent = norm_path.rsplit("/", 1)[0] if "/" in norm_path else ""
+    if not parent:
+        return False
+    for child in ctx.gather_direct(parent):
+        if child.is_dir:
+            continue
+        name = child.name.lower()
+        if name in _PYTHON_REQUIREMENT_FILES or (
+                name.startswith("requirements") and name.endswith(".txt")):
+            return True
+    return False
+
+
+_VENV_NOT_REBUILDABLE = (
+    "Podbye cannot show this Python environment can be rebuilt — no list of "
+    "its packages beside it, or it belongs to an app — so review it before "
+    "removing it")
+
+
 def _safe_evidence(ctx: "_DetectionContext", e: SmartEntity) -> str:
     """What, beyond its name, shows *e* is disposable - or "" for nothing."""
     norm = e.path.replace("\\", "/").lower().rstrip("/")
@@ -4776,8 +4881,12 @@ def _safe_evidence(ctx: "_DetectionContext", e: SmartEntity) -> str:
     if e.entity_type == "node_modules" or leaf in _SELF_DESCRIBING_DIRS:
         return "self-describing"
     if e.entity_type == "venv":
-        direct = {c.name.lower() for c in ctx.gather_direct(norm)}
-        return "pyvenv.cfg" if "pyvenv.cfg" in direct else ""
+        # pyvenv.cfg shows the folder is an environment, not that anyone can
+        # rebuild it: that takes the list of what was installed, beside it in
+        # the project. One inside application data belongs to an application.
+        if not _has_pyvenv_cfg(ctx, norm) or ancestors & _APP_DATA_SEGMENTS:
+            return ""
+        return "pyvenv.cfg" if _parent_lists_requirements(ctx, norm) else ""
     if e.entity_type in ("build_folder", "dev_artifacts"):
         return "project build" if _parent_is_project(ctx, norm) else ""
     # Caches, temp, logs, shader/game/AI caches.
@@ -4817,7 +4926,9 @@ def _enforce_safe_evidence(ctx: "_DetectionContext", entities: list,
             continue
         norm = e.path.replace("\\", "/").lower().rstrip("/")
         evidence = _safe_evidence(ctx, e)
-        if not evidence:
+        if not evidence and e.entity_type == "venv" and _has_pyvenv_cfg(ctx, norm):
+            reason = Reason(_VENV_NOT_REBUILDABLE)
+        elif not evidence:
             reason = Reason("A name alone does not make this safe to remove "
                             "— review what is inside before removing it")
         elif (evidence not in _STRUCTURAL_EVIDENCE

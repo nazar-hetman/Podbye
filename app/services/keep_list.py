@@ -103,6 +103,11 @@ def _write(paths: list[str]) -> bool:
     return False
 
 
+def cleanup_settings_current() -> bool:
+    with _lock:
+        return _ensure_store().cleanup_settings_current()
+
+
 def kept_paths() -> tuple[str, ...]:
     """Every path the user is keeping, as given, in the order marked."""
     with _lock:

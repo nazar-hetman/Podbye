@@ -11,9 +11,9 @@ from app.state import session_store
 
 
 @pytest.fixture
-def recycler(monkeypatch):
+def recycler(monkeypatch, recording_batch):
     calls = []
-    monkeypatch.setattr(cleanup, "_recycle_one", calls.append)
+    monkeypatch.setattr(cleanup, "_recycle_one", lambda path, *_: calls.append(path))
     monkeypatch.setattr(cleanup, "_refuses_to_recycle", lambda *_: "")
     monkeypatch.setattr(cleanup, "_cloud_roots", lambda: {})
     return calls
@@ -117,7 +117,8 @@ def test_backdated_addition_after_temp_detection_is_left_in_place(qapp, tmp_path
     screen._on_category_found(category)
     screen._on_scan_done()
     screen._on_clean_clicked()
-    wait_for_ui(qapp, screen._worker, lambda: bool(session_store.load_cleanup_records()))
+    wait_for_ui(qapp, screen._scope_worker, lambda: "Scan again" in screen._progress_lbl.full_text())
+    assert screen._worker is None and not session_store.load_cleanup_records()
     assert recycler == []
     assert added.read_bytes() == b"new"
 
@@ -146,7 +147,7 @@ def test_successful_recycling_warns_if_history_write_fails(
     target = tmp_path / "fixture"
     target.write_bytes(b"old")
 
-    def deny_write(*_):
+    def deny_write(*_args, **_kwargs):
         raise PermissionError("fixture storage is unavailable")
     monkeypatch.setattr(session_store, "_write_json_atomic", deny_write)
     if screen_type == "findings":

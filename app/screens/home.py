@@ -712,10 +712,19 @@ class HomeScreen(QWidget):
         # Said here, before Findings opens, so nobody plans a cleanup from
         # results that the cleanup gate will refuse.
         from app.state.result_freshness import (
-            outdated_results_message, saved_results_need_rescan)
-        from app.state.session_store import saved_classifier_version
+            outdated_results_message, saved_results_need_rescan,
+            unchecked_results_message)
+        from app.state.session_store import (
+            saved_classifier_version, saved_results_have_file_checks)
+        message = ""
         if saved_results_need_rescan(saved_classifier_version(s, last_run=True)):
-            note = QLabel(outdated_results_message())
+            message = outdated_results_message()
+        elif (saved_results_have_file_checks(s, last_run=True) is False and not (
+                self._scan_state is not None and self._scan_state.holds_checked_session(
+                    s.get("session_id", "")))):
+            message = unchecked_results_message()
+        if message:
+            note = QLabel(message)
             note.setObjectName("RescanNotice")
             note.setWordWrap(True)
             note.setStyleSheet(f"font-size: 11px; color: {_p.get('review', '#d8b46a')};")

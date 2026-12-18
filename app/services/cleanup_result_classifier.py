@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.i18n import tr
+from app.i18n import tr, tr_count
 
 STATE_SUCCESS = "success"
 STATE_PARTIAL = "partial"
@@ -25,12 +25,16 @@ STATE_FAILED = "failed"
 # codes rather than sentences so the reason survives a session round-trip and
 # is translated here, once, at call time.
 _NOT_RECYCLABLE_HEADLINE = {
+    "batch_capacity": "This selection cannot be recycled as a group. Select fewer files.",
     "policy_unknown": "Recycle Bin settings could not be verified. Nothing was deleted.",
     "too_large": "Too large for the Recycle Bin. Nothing was deleted.",
     "bin_disabled": ("The Recycle Bin is turned off for this drive. "
                      "Nothing was deleted."),
+    "filesystem_unsupported": ("This drive's file system is not supported for "
+                               "cleanup in this version. Nothing was deleted."),
 }
 _NOT_RECYCLABLE_DETAIL = {
+    "batch_capacity": "Kept on disk",
     "policy_unknown": "Open this drive's Recycle Bin Properties, enable recycling and set a custom size, then retry. Podbye leaves files on disk when it cannot verify the policy.",
     "too_large": ("Windows answers a request the bin cannot hold by deleting "
                   "the item permanently and reporting success, so it was left "
@@ -40,11 +44,18 @@ _NOT_RECYCLABLE_DETAIL = {
                      "than to the Recycle Bin, so there would have been no way "
                      "back. Turn the Recycle Bin on for this drive, then try "
                      "again."),
+    "filesystem_unsupported": ("In this beta, Podbye recycles only from NTFS "
+                               "drives, where it can confirm which file Windows "
+                               "moved. This is a temporary limitation, and "
+                               "scanning this drive still works. You can delete "
+                               "these files yourself in File Explorer."),
 }
 _NOT_RECYCLABLE_BREAKDOWN = {
+    "batch_capacity": "Kept on disk",
     "policy_unknown": "Recycle Bin settings unknown",
     "too_large": "too large for the bin",
     "bin_disabled": "Recycle Bin off",
+    "filesystem_unsupported": "file system not supported",
 }
 
 
@@ -165,10 +176,13 @@ def _failure_explanation(failed_count: int, verification_failed: int, retry_labe
             "matched what was confirmed. Nothing unverified was removed.",
             n=verification_failed))
     if windows_failed:
-        parts.append(tr(
+        parts.append(tr_count(
             "Windows reported an unexpected error for {n:,} item(s), so Podbye could not confirm "
             "them as recycled. Check the affected paths and the Recycle Bin before "
-            "retrying.", n=windows_failed))
+            "retrying.", windows_failed, n=windows_failed,
+            singular=("Windows reported an unexpected error for {n:,} item, so Podbye "
+                      "could not confirm it was recycled. Check the affected path and "
+                      "the Recycle Bin before retrying.")))
     actions = [tr("close any app that may be using them, then run {retry} again",
                   retry=retry_label)]
     if verification_failed:
@@ -191,7 +205,10 @@ def assess_cleanup_counts(
     category_label: str | None = None,
     retry_label: str = "Quick Cleanup",
     all_recoverable: bool = True,
+    unverified: bool = False,
+    unattempted_count: int = 0,
     verification_failed_count: int = 0,
+    mismatched_count: int = 0,
     protected_count: int | None = None,
     review_count: int = 0,
 ) -> CleanupAssessment:
@@ -200,6 +217,14 @@ def assess_cleanup_counts(
     ``verification_failed_count`` is how many of ``failed_count`` Podbye left
     in place itself, because a check right before removal did not pass; those
     are not errors from Windows and are not described as such.
+
+    ``mismatched_count`` is how many of those failures had a receipt whose
+    identity differed from the item that was checked — Windows recycled a
+    different file than the one verified. It adds one distinct line explaining
+    that outcome; it is shown only when the count is non-zero. Callers pass
+    ``unverified`` only for uncertain items other than these, so a run whose
+    one uncertain outcome is a mismatch is not also told that Windows could
+    not confirm anything.
 
     ``retry_label`` names the action the user should repeat to finish the
     cleanup (e.g. "Quick Cleanup" or "the cleanup"). It keeps the guidance
@@ -222,10 +247,22 @@ def assess_cleanup_counts(
     # Leaving them out was how a refusal reached the "nothing removable left"
     # branch below: every counter read zero, so a 15 GB folder Podbye had
     # deliberately protected was reported as an empty category.
-    total_skipped = skipped_count + not_recyclable_count
+    total_skipped = skipped_count + not_recyclable_count + unattempted_count
 
     nothing_happened = (succeeded_count == 0 and in_use_count == 0
                         and failed_count == 0)
+
+    if unattempted_count and not failed_count:
+        pending = tr("Not attempted")
+        detail = f"{pending} · {unattempted_count:,}"
+        label = tr("partly cleaned") if succeeded_count else tr("Skipped")
+        return CleanupAssessment(
+            state=STATE_PARTIAL if succeeded_count else STATE_SKIPPED,
+            succeeded_count=succeeded_count, in_use_count=in_use_count, failed_count=0,
+            skipped_count=total_skipped, short_label=label, item_label=detail,
+            breakdown_label=pending if nothing_happened else label,
+            summary_key_label=tr("Status"), summary_value=detail, explanation_text=detail,
+        )
 
     # Said before the generic skip branch, because "nothing was deleted" and
     # *why* is the whole message here: the item is still on disk, it is not
@@ -350,12 +387,38 @@ def assess_cleanup_counts(
         # and every word below still says so: the summary counts the unexpected
         # issues and the explanation is about them. Only the verdict changes.
         state = STATE_PARTIAL if succeeded_count > 0 else STATE_FAILED
+        # A mismatch is its own outcome, not another flavour of "unexpected
+        # issue": Windows did report a move, of a different file than the one
+        # checked, so "could not confirm recovery" would contradict it.
+        # ``unverified`` here means uncertain items *other than* mismatches.
+        others = max(0, failed_count - mismatched_count)
+        if unverified:
+            # The generic line already says the run stopped and to scan again.
+            explanation = tr("Cleanup stopped. Windows could not confirm recovery. Check the original location and the Recycle Bin, then scan again.")
+            if mismatched_count:
+                explanation += "\n\n" + tr(
+                    "Windows moved a different file than the one checked. "
+                    "Check the Recycle Bin before emptying it, and restore "
+                    "anything you need.")
+        elif mismatched_count:
+            explanation = tr(
+                "Cleanup stopped. Windows moved a different file than the one "
+                "checked. Check the Recycle Bin before emptying it, restore "
+                "anything you need, then scan again.")
+            if others:
+                explanation += "\n\n" + _failure_explanation(
+                    others, min(verification_failed_count, others), retry_label)
+        else:
+            explanation = _failure_explanation(
+                failed_count, min(verification_failed_count, failed_count), retry_label)
+        if unattempted_count:
+            explanation += "\n" + tr("Not attempted") + f" · {unattempted_count:,}"
         return CleanupAssessment(
             state=state,
             succeeded_count=succeeded_count,
             in_use_count=in_use_count,
             failed_count=failed_count,
-            skipped_count=skipped_count,
+            skipped_count=total_skipped,
             short_label=(tr("partly cleaned") if succeeded_count
                          else tr("needs attention")),
             item_label=(
@@ -368,8 +431,7 @@ def assess_cleanup_counts(
                              else tr("needs attention")),
             summary_key_label=tr("Failed") if not in_use_count else tr("Status"),
             summary_value=value,
-            explanation_text=_failure_explanation(
-                failed_count, min(verification_failed_count, failed_count), retry_label),
+            explanation_text=explanation,
         )
 
     if in_use_count > 0:

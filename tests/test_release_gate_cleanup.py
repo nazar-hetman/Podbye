@@ -16,7 +16,7 @@ def test_cancel_quick_cleanup_keeps_files_and_history(qapp, tmp_path, monkeypatc
     target = tmp_path / "old.tmp"
     target.write_bytes(b"1234")
     native_calls = []
-    monkeypatch.setattr("app.services.cleanup_engine._recycle_one", native_calls.append)
+    monkeypatch.setattr("app.services.cleanup_engine._recycle_one", lambda p, *_: native_calls.append(p))
     screen = QuickCleanupScreen()
     screen.set_settings_store({"confirm_risky_cleanup": True})
     screen._on_category_found(QuickCleanupCategory("user_temp", "Temp", "", [str(target)], 4, 1))
@@ -55,7 +55,7 @@ def test_quick_cleanup_executes_the_frozen_plan(qapp, tmp_path, monkeypatch, con
     os.utime(selected, (old, old))
     unchecked.write_bytes(b"12")
     native_calls = []
-    monkeypatch.setattr("app.services.cleanup_engine._recycle_one", native_calls.append)
+    monkeypatch.setattr("app.services.cleanup_engine._recycle_one", lambda p, *_: native_calls.append(p))
     monkeypatch.setattr("app.services.cleanup_engine._refuses_to_recycle", lambda *_: "")
     screen = QuickCleanupScreen()
     screen.set_settings_store({"confirm_risky_cleanup": confirm})

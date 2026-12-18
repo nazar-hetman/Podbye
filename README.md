@@ -24,6 +24,8 @@ It runs locally, sends no telemetry and does not require an account or an AI mod
 | [Portable ZIP](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.7/Podbye-1.0.0-beta.7-windows-x64.zip) | Extract the entire folder and run `Podbye.exe`. |
 | [Release notes and checksums](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.7) | Release details, SHA-256 checksums and dependency source archives. |
 
+**Development prerelease: [1.0.0-beta.8 release candidate](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.8).** For testing only. It has not yet completed its checks on real Windows systems (see its release notes); keep using beta.7 for everyday cleanup.
+
 Podbye is free to use for noncommercial purposes under the [PolyForm Noncommercial License 1.0.0](LICENSE).
 
 The Windows builds are unsigned, so SmartScreen may show a warning. Download only from the project's official release page and verify the SHA-256 checksum if you are unsure. The Qt and PySide source archives attached to the release are provided for dependency licensing; they are not needed to run Podbye.
@@ -92,6 +94,8 @@ Cleanup uses the Windows Recycle Bin by default. Selecting the Recycle Bin is no
 
 Windows can permanently delete items that exceed its Recycle Bin quota or reside on a drive where recycling is disabled. Podbye checks the drive's policy, skips targets known not to fit and refuses recycling when the policy is disabled or cannot be verified. It uses Windows' explicit recycle-on-delete API, refuses permanent-delete callbacks and requires a per-item Recycle Bin receipt before reporting success.
 
+**In the beta.8 development prerelease (not in beta.7):** when recycling a folder selection, Podbye recycles each scanned file individually after checking it against the scan, and leaves the folders on disk — even after they become empty. (This applies to recycling; permanent deletion still removes emptied folders.) Windows moves whatever file is at a path when it acts: if another program replaces a file at that moment, a different file can reach the Recycle Bin. Podbye checks the outcome Windows reports for each file: if it detects that Windows moved a different file than the one checked, cleanup stops, the result says so, and that file is not counted as freed space. [Native verification pending: this check has been tested only against simulated Windows responses, so whether it works on real Windows systems is not yet confirmed.] Avoid cleaning folders other programs are writing to, and check the Recycle Bin before emptying it. If Windows cannot confirm an outcome, cleanup stops — check both the original location and the Recycle Bin, then scan again. In this development build, file-level cleanup also leaves in place any file that lacks matching scan identity evidence, including all results saved by beta.7 or earlier; those need a new scan before they can be cleaned file-by-file.
+
 If policy verification is unavailable, open the drive's Recycle Bin Properties, enable recycling and set a custom size before retrying.
 
 When recycling is unavailable for otherwise eligible local targets, the result may offer **Review permanent deletion**. This lists the exact items left on disk and requires a separate, explicit confirmation. Permanent deletion cannot be undone. Cancelling a deletion in progress stops further work; items already permanently deleted cannot be restored. Emptying the Recycle Bin is also a separate, confirmed, irreversible action.
@@ -100,13 +104,15 @@ Cleanup checks protected paths, Keep decisions, the confirmed selection and chan
 
 Podbye requires explicit acknowledgment before recycling items it recognizes as cloud-synced, and refuses their permanent deletion. Cloud detection covers standard provider folder names and OneDrive account/environment locations. Other custom sync locations may go undetected. Removing a synced file can also remove its cloud copy.
 
-History distinguishes successful recycling from permanent deletion. Recycled files can still occupy disk space. Podbye reports the sizes of processed items, not a measurement of actual free space gained.
+History distinguishes successful recycling from permanent deletion. Recycled files can still occupy disk space. Podbye reports the sizes of processed items, not a measurement of actual free space gained. Recycled files are restored from the Windows Recycle Bin; Podbye does not provide its own restore action. In development builds, file-level recycling turns one folder into many separate Recycle Bin entries: in Explorer, sort the Recycle Bin by Original Location and use multi-select to restore the items you need.
 
 ### Saved scans
 
 Scans above 50,000 filesystem items save a compact snapshot. Completed Adaptive scans retain their grouped results; All files snapshots may retain totals only. Interrupted large scans restart from their selected roots when resumed, rather than continuing with missing per-file data. Summary-only snapshots require a rescan before individual files can be reviewed or cleaned.
 
 Beta.7 reclassifies supported saved results from classifier version 3 using the current version 4 rules when they are opened, without a full filesystem rescan. Classifier versions 1 and 2 require a new scan. Other cleanup checks, including checks for changed targets, still apply to restored results.
+
+Before cleanup, results more than a day old trigger a confirmation that recommends scanning again, because files and folders may have changed since the scan. This age check exists in beta.7 and applies to all results, not only restored ones. In the beta.8 development prerelease, file-level cleanup additionally checks every file against its scan identity; files without that evidence are left in place and need a new scan.
 
 ## Startup items
 
@@ -126,6 +132,10 @@ System-wide entries and scheduled tasks remain read-only; manage those in Task M
 ## Support Podbye
 
 If Podbye is useful to you, you can optionally support its continued development on [Ko-fi](https://ko-fi.com/nazarhetman). Testing, feedback and issue reports are also welcome.
+
+## Acknowledgments
+
+Thanks to [@slawa19](https://github.com/slawa19) for [PR #8](https://github.com/nazar-hetman/Podbye/pull/8) and [PR #9](https://github.com/nazar-hetman/Podbye/pull/9). PR #8 proposed checking each cleanup target's Windows file identity from scan to execution, protecting Keep decisions from stale or damaged settings, tying permanent deletion to verified file handles, and leaving folders in place. PR #9 suggested recording Windows error codes for cleanup outcomes and a smoke check of the packaged app. The beta.8 development prerelease implements these ideas independently; neither pull request was merged as code.
 
 ## License
 

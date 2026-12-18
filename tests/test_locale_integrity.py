@@ -57,6 +57,17 @@ def test_translations_keep_every_placeholder(path):
 
 
 @pytest.mark.parametrize("path", _locale_files())
+def test_every_singular_form_belongs_to_a_template(path):
+    """tr_count() looks up the template's own key plus ".__one". A singular
+    filed under any other key is never used: Spanish wrote "Hay 1 elementos"
+    because its entry dropped the template's closing full stop."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    orphans = [k for k in data
+               if k.endswith(".__one") and k[:-len(".__one")] not in data]
+    assert not orphans, f"{path.name}: singular forms with no template: {orphans}"
+
+
+@pytest.mark.parametrize("path", _locale_files())
 def test_translations_are_not_left_empty(path):
     data = json.loads(path.read_text(encoding="utf-8"))
     blank = [k for k, v in data.items()

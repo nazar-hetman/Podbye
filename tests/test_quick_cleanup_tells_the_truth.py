@@ -174,12 +174,39 @@ def test_per_category_bytes_are_what_that_category_moved(qapp):
     assert by_key == {"user_temp": 4_000_000_000, "browser_cache": 1_000_000}
 
 
-def test_history_records_what_each_item_moved(qapp):
-    from app.screens.quick_cleanup import history_items
-    temp = _cat("user_temp", "Temp Files", ["C:/t/a", "C:/t/b"])
-    result = CleanupResult(succeeded=["C:/t/a"], bytes_by_path={"C:/t/a": 1234},
-                           in_use=["C:/t/b"])
+def test_history_stays_compact_and_keeps_every_receipt():
+    from types import SimpleNamespace
+    from app.screens.quick_cleanup import QuickCleanupScreen
+    from app.state import session_store
 
-    items = {i["path"]: i["size"] for i in history_items([temp], result)}
+    temp = _cat("user_temp", "Temp Files", ["C:/t"])
+    cache = _cat("browser_cache", "Browser Cache", ["c:\\t\\browser"])
+    sizes = {f"C:/t/{i}": 2 for i in range(2000)}
+    sizes["C:/T/browser/file"] = 3
+    result = CleanupResult(
+        succeeded=list(sizes), failed=["C:/t/failure"], unattempted=["C:/t/queued"],
+        retained_folders=["C:/t"], bytes_by_path=sizes, total_bytes_freed=4003,
+        errors_by_path={"C:/t/failure": "error"}, cancelled=True)
+    screen = SimpleNamespace(_cleaning_plan=[(None, temp), (None, cache)])
 
-    assert items == {"C:/t/a": 1234, "C:/t/b": 0}
+    assert QuickCleanupScreen._write_history(screen, result)
+
+    [record] = session_store.load_cleanup_records()
+    [path] = session_store.sessions_dir().glob("cleanup_*.json")
+    assert path.stat().st_size < 4096
+    assert record["items"] == [] and "outcomes" not in record
+    assert record["cleaned_categories"] == [
+        {"category": "Temp Files", "count": 2000, "size": 4000},
+        {"category": "Browser Cache", "count": 1, "size": 3},
+    ]
+    totals = session_store.cleanup_totals([record])
+    assert totals["recycled_items"] == 2001
+    assert totals["recycled_bytes"] == 4003
+    detail = session_store.load_cleanup_detail(record)
+    assert detail["items"] == [
+        {"path": "C:/t", "category": "Temp Files"},
+        {"path": "c:\\t\\browser", "category": "Browser Cache"},
+    ]
+    for key in ("succeeded", "failed", "retained_folders", "unattempted",
+                "bytes_by_path", "errors_by_path"):
+        assert detail["outcomes"][key] == getattr(result, key)

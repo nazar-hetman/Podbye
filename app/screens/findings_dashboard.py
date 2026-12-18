@@ -52,7 +52,7 @@ from app.services.keep_list import (is_kept, kept_root_for, keep as keep_path,
                                     display_name as keep_display_name)
 from app.models.path_tree import PathNode, build_tree, collapse_single_child_chains
 from app.widgets.tables import install_header_fit
-from app.i18n import tr
+from app.i18n import tr, tr_count
 from app.widgets.panels import apply_tactical_label, meta_caption
 from app.widgets.controls import (
     ElidedLabel, TacticalCheckBox, TacticalComboBox, ask_ai_button_qss,
@@ -330,13 +330,11 @@ def _duplicate_subtitle(entity: dict) -> str:
     used_by = ""
     if shorts:
         shown = shorts[:2]
-        used_by = " · Used by: " + " · ".join(shown)
+        used_by = " · " + tr("Locations: {locations}", locations=" · ".join(shown))
         if len(shorts) > len(shown):
-            used_by += f" · +{len(shorts) - len(shown)} more"
-    return (
-        f"{copies} copies · {_format_size(reclaimable)} reclaimable"
-        f"{used_by}"
-    )
+            used_by += f" · +{len(shorts) - len(shown)}"
+    return tr("{count} copies · {size} reclaimable",
+              count=copies, size=_format_size(reclaimable)) + used_by
 
 
 def _duplicate_row_meta(entity: dict) -> str:
@@ -350,10 +348,10 @@ def _duplicate_row_meta(entity: dict) -> str:
     shorts = _duplicate_short_parents(entity)
     parts: list[str] = []
     if reclaimable:
-        parts.append(f"{_format_size(reclaimable)} reclaimable")
+        parts.append(tr("{size} reclaimable", size=_format_size(reclaimable)))
     if shorts:
         shown = shorts[:2]
-        where = "in " + ", ".join(shown)
+        where = tr("Locations: {locations}", locations=", ".join(shown))
         if len(shorts) > len(shown):
             where += f" +{len(shorts) - len(shown)}"
         parts.append(where)
@@ -373,24 +371,23 @@ def _duplicate_path_preview(entity: dict) -> str:
 
 
 def _duplicate_recommendation(entity: dict) -> str:
-    return (
-        "Same content hash found in multiple locations. "
-        "Keep the copy used by an installed app or project; remove only obvious extra copies."
-    )
+    return tr("Recommendation: remove only obvious extra copies and keep the copy "
+              "used by an app or active project.")
 
 
 def _duplicate_locations_text(entity: dict) -> str:
     locations = _duplicate_locations(entity)
     if not locations:
-        return "No duplicate locations were captured for this saved group."
+        return tr("No duplicate locations were captured for this saved group.")
     lines = []
     for idx, loc in enumerate(locations, 1):
         # Short, readable path (tail segments) — the full primary path is
         # already shown in the PATH field, so this avoids repeating long roots.
         short = _short_parent(loc.get("path", ""), 3)
+        role = tr(loc.get("role") or "review before removing")
         lines.append(
             f"{idx}. {short}\n"
-            f"   {loc.get('size', '—')} · {loc.get('modified', '—')} · {loc.get('role', 'review')}"
+            f"   {loc.get('size', '—')} · {loc.get('modified', '—')} · {role}"
         )
     return "\n".join(lines)
 
@@ -1294,7 +1291,7 @@ class DonutChartWidget(QWidget):
         # Default: total size + category count (no percentage)
         self._draw_center_text(painter, cx, cy,
             _format_size(self._total_bytes),
-            tr("{n} categories").format(n=self._category_count),
+            tr_count("{n} categories", self._category_count, singular="{n} category", n=self._category_count),
             self._scan_label,
         )
 
@@ -1451,8 +1448,8 @@ class CategoryCardWidget(QFrame):
         row.addWidget(self._size_lbl)
 
         # Percentage label
-        pct = data.get("percentage", 0)
-        self._pct_lbl = QLabel(f"{pct:.1f}%")
+        pct = data.get("percentage")
+        self._pct_lbl = QLabel("—" if pct is None else f"{pct:.1f}%")
         self._pct_lbl.setFixedWidth(self.PCT_W)
         self._pct_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         row.addWidget(self._pct_lbl)
@@ -1749,18 +1746,18 @@ class StorageOverviewWidget(QFrame):
 
     def update_categories(self, category_data: dict):
         """Rebuild from fresh category data dict."""
-        total_bytes = sum(d["size_bytes"] for d in category_data.values() if d["size_bytes"] > 0)
+        # Duplicate groups are a second view of files already counted by
+        # storage category. Keep their card available without adding a share.
+        storage = [(cat, data) for cat, data in category_data.items()
+                   if cat != "Duplicates" and data["size_bytes"] > 0]
+        total_bytes = sum(data["size_bytes"] for _, data in storage)
         self._total_bytes = total_bytes
         self._total_lbl.setText(tr("// {size} total", size=_format_size(total_bytes)))
 
-        if total_bytes == 0:
-            return
-
-        sorted_cats = []
-        for category, data in category_data.items():
-            if data["size_bytes"] > 0:
-                data["percentage"] = 100.0 * data["size_bytes"] / total_bytes
-                sorted_cats.append((category, data))
+        sorted_cats = [
+            (category, dict(data, percentage=100.0 * data["size_bytes"] / total_bytes))
+            for category, data in storage
+        ]
         sorted_cats.sort(key=lambda x: x[1]["size_bytes"], reverse=True)
         self._sorted_cats = sorted_cats
 
@@ -1782,7 +1779,9 @@ class StorageOverviewWidget(QFrame):
             scan_label = ""  # can be extended later
 
         self._donut.set_data(sorted_cats, total_bytes, scan_label)
-        self._rebuild_cards(sorted_cats)
+        duplicates = category_data.get("Duplicates")
+        cards = sorted_cats + [("Duplicates", duplicates)] if duplicates else sorted_cats
+        self._rebuild_cards(cards)
         self._update_summary_metrics(sorted_cats, total_bytes)
 
     def _update_summary_metrics(self, sorted_cats: list, total_bytes: int):
@@ -5339,12 +5338,13 @@ class CategoryDetailView(QFrame):
         self._btn_select_all.setVisible(category in _BULK_SELECT_CATEGORIES)
         self._refresh_select_all_label()
 
-        self._title_lbl.setText(category.upper())
+        self._title_lbl.setText(tr(category).upper())
         self._apply_title_color()
 
         total_size = sum(e.get("size_bytes", 0) for e in entities)
-        self._stats_lbl.setText(tr("// {n} items · {size}",
-                                   n=len(entities), size=_format_size(total_size)))
+        self._stats_lbl.setText(tr_count(
+            "// {n} items · {size}", len(entities), singular="// {n} item · {size}",
+            n=len(entities), size=_format_size(total_size)))
 
         ai_analyzed = sum(1 for e in entities if e.get("ai_status") in ("ready", "done"))
         ai_pending = sum(1 for e in entities if e.get("ai_status") in ("pending", "analyzing", "stopping"))
@@ -5850,9 +5850,8 @@ class CategoryDetailView(QFrame):
         if gate == STALE:
             answer = QMessageBox.question(
                 self, tr("These results are more than a day old"),
-                tr("Files may have changed since this scan, and folders are "
-                   "moved whole. Scanning again is safer. Clean up from these "
-                   "results anyway?"),
+                tr("Files may have changed since this scan. Scanning again is "
+                   "safer. Clean up from these results anyway?"),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer != QMessageBox.Yes:
                 return False
@@ -7174,14 +7173,20 @@ class FindingsDashboard(QWidget):
         notice.setVisible(show)
         outdated = getattr(self, "_outdated_notice", None)
         if outdated is not None:
-            from app.state.result_freshness import outdated_results_message
+            from app.state.result_freshness import (
+                outdated_results_message, unchecked_results_message)
             is_current = getattr(self._scan_state, "classifier_is_current", None)
             stale_rules = bool(showing_results and callable(is_current)
                                and not self._scan_state.is_running
                                and not is_current())
+            unchecked = getattr(self._scan_state, "restored_without_file_checks", None)
+            no_checks = bool(showing_results and not stale_rules
+                             and callable(unchecked) and unchecked())
             if stale_rules:
                 self._outdated_text.setText(outdated_results_message())
-            outdated.setVisible(stale_rules)
+            elif no_checks:
+                self._outdated_text.setText(unchecked_results_message())
+            outdated.setVisible(stale_rules or no_checks)
 
     def _on_view_partial_results(self):
         """Open the ordinary Findings views over what the stopped run found."""
@@ -7439,11 +7444,9 @@ class FindingsDashboard(QWidget):
             return
 
         category_data = self._aggregate_by_category()
-        data_hash = f"{sum(d['size_bytes'] for d in category_data.values())}:{len(category_data)}"
-
-        if self._last_category_data == data_hash:
+        if self._last_category_data == category_data:
             return
-        self._last_category_data = data_hash
+        self._last_category_data = category_data
 
         self._dashboard_view.update_categories(category_data)
 

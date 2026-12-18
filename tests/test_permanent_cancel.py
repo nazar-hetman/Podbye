@@ -28,15 +28,15 @@ def test_cancel_stops_between_files_of_one_folder(tmp_path, monkeypatch):
     assert set(receipt.permanent_candidates) == set(paths)
 
     worker = engine.CleanupWorker.for_permanent_retry(receipt.permanent_candidates)
-    real_unlink, removed = os.unlink, []
+    remove, removed = engine.remove_verified, []
 
-    def unlink(path, *a, **k):
-        real_unlink(path, *a, **k)
+    def remove_then_cancel(path, *a, **k):
+        remove(path, *a, **k)
         removed.append(path)
         if len(removed) == 10:
             worker.cancel()
 
-    monkeypatch.setattr(engine.os, "unlink", unlink)
+    monkeypatch.setattr(engine, "remove_verified", remove_then_cancel)
     result = run(worker)
 
     assert len(removed) == 10

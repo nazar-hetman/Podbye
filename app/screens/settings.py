@@ -882,7 +882,16 @@ class SettingsScreen(QWidget):
     def _apply_language(self):
         if not self._store or not self._lang_dirty:
             return
-        self._store.set_and_save("ui_language", self._lang_combo.currentData())
+        previous = self._store.get("ui_language", "English")
+        if self._store.set_and_save("ui_language",
+                                    self._lang_combo.currentData()) is False:
+            # The choice reached memory but not the disk. Put the stored value
+            # back so the live language never diverges from the persisted one,
+            # and leave the button dirty: the user can retry once the file is
+            # writable again. Same pattern as the theme chip above.
+            self._store.set("ui_language", previous)
+            self._show_persistence_error()
+            return
         self._lang_dirty = False
         self._btn_apply_lang.setEnabled(False)
         self.settings_saved.emit()
@@ -1003,9 +1012,10 @@ class SettingsScreen(QWidget):
         hint_label.setMinimumHeight(0)
         hint_label.setMinimumHeight(hint_label.heightForWidth(hint_label.minimumWidth()))
         connection = hint_label.parentWidget()
-        # Visibility changes on the hidden page can leave the action row's
-        # cached hint in place until it is shown.
-        self._conn_actions_layout.invalidate()
+        # Visibility changes on the hidden page can leave either action
+        # row's cached hint in place until the page is shown.
+        for actions in self._conn_action_layouts:
+            actions.invalidate()
         height = connection.layout().sizeHint().height()
         connection.setMinimumHeight(height)
         connection.parentWidget().setMinimumHeight(height)
@@ -1274,7 +1284,6 @@ class SettingsScreen(QWidget):
         conn_top = QHBoxLayout()
         conn_top.setContentsMargins(0, 0, 0, 0)
         conn_top.setSpacing(8)
-        self._conn_actions_layout = conn_top
         self._conn_status_lbl = QLabel("")
         # Minimum, never fixed. The status line runs to whatever the state has
         # to say. A fixed column would align the button by truncating the
@@ -1312,6 +1321,8 @@ class SettingsScreen(QWidget):
         # download, no installer, no version check. Same guarantee as About's
         # links, and the tooltip shows the address before it is opened.
         self._runtime_links = []
+        runtime_actions = QHBoxLayout()
+        runtime_actions.setSpacing(8)
         for label, url in ((tr("Get Ollama"), OLLAMA_URL),
                            (tr("Get LM Studio"), LM_STUDIO_URL)):
             btn = QPushButton(label)
@@ -1322,11 +1333,14 @@ class SettingsScreen(QWidget):
             btn.setToolTip(url)
             btn.setVisible(False)
             btn.clicked.connect(lambda _=False, u=url: self._open_external(u))
-            conn_top.addWidget(btn)
+            runtime_actions.addWidget(btn)
             self._runtime_links.append(btn)
 
         conn_top.addStretch()
         conn_v.addLayout(conn_top)
+        runtime_actions.addStretch()
+        conn_v.addLayout(runtime_actions)
+        self._conn_action_layouts = (conn_top, runtime_actions)
 
         self._conn_hint_lbl = QLabel("")
         self._conn_hint_lbl.setObjectName("Dim")
@@ -2762,15 +2776,19 @@ class SettingsScreen(QWidget):
             return
 
         if self._store:
-            saved = self._store.reset()
+            if self._store.reset() is False:
+                # Nothing was saved, so nothing changes. Applying the defaults
+                # live anyway switched the UI to English while the saved
+                # preference stayed German, and the rebuild that followed
+                # erased this error.
+                self._show_persistence_error()
+                return
             self._load_from_store()
             self._refresh_kept_paths()
             # Re-apply default theme
             default_theme = self._store.get("theme", "forest")
             if self._theme_callback:
                 self._theme_callback(default_theme)
-            if saved is False:
-                self._show_persistence_error()
             # Resetting a preference must have the same live behavior as
             # changing it normally; in particular, a reset language applies
             # immediately once no work is running.

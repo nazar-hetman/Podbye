@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFrame, QScrollArea, QLineEdit, QSizePolicy, QTextEdit,
+    QFrame, QScrollArea, QLineEdit, QSizePolicy, QTextEdit, QFormLayout,
 )
 from PySide6.QtCore import Qt, Signal, QThread, QTimer
 from PySide6.QtGui import QColor
@@ -738,7 +738,9 @@ class StartupInspectorPanel(QFrame):
         style_container(self, "background: transparent; border: none;")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 10)
+        # The embedded inspector already has a padded sidebar around it.
+        side_padding = 8 if compact else 12
+        layout.setContentsMargins(side_padding, 8, side_padding, 10)
         layout.setSpacing(6)
 
         self._header_row = QWidget()
@@ -835,8 +837,6 @@ class StartupInspectorPanel(QFrame):
         rec_layout.setContentsMargins(0, 6, 0, 0)
         rec_layout.setSpacing(3)
 
-        rec_hdr = QHBoxLayout()
-        rec_hdr.setSpacing(8)
         # Not the model's. _startup_recommendation() reads the entry's risk,
         # whether the publisher could be verified, and whether the role does
         # work at login — rules, every one of them, and they answer whether AI
@@ -846,11 +846,11 @@ class StartupInspectorPanel(QFrame):
         # for this entry".
         rec_title = QLabel(tr("RECOMMENDATION"))
         apply_tactical_label(rec_title, font_size=8, letter_spacing=2)
-        rec_hdr.addWidget(rec_title)
+        rec_layout.addWidget(rec_title)
         self._rec_status_lbl = QLabel(tr("WAITING"))
-        rec_hdr.addWidget(self._rec_status_lbl)
-        rec_hdr.addStretch()
-        rec_layout.addLayout(rec_hdr)
+        # Stacked so translations of the heading and the verdict can each
+        # use the inspector's full width.
+        rec_layout.addWidget(self._rec_status_lbl, alignment=Qt.AlignLeft)
 
         self._rec_text_lbl = QLabel(tr("Select a startup entry to see Podbye's recommendation."))
         self._rec_text_lbl.setWordWrap(True)
@@ -945,27 +945,26 @@ class StartupInspectorPanel(QFrame):
         action_layout.setContentsMargins(0, 6, 0, 0)
         action_layout.setSpacing(5)
 
-        # Three real actions do not fit side by side in the inspector at the
-        # application's minimum width (and translated Task Manager labels are
-        # wider still).  Keep the file actions together and give the Windows
-        # hand-off its own line instead of letting the whole scroll area demand
-        # more width than it has.
-        file_actions = QHBoxLayout()
+        # Give the file actions a shared line when both fit, letting the
+        # second wrap below on narrow sidebars or with longer translations.
+        file_actions = QFormLayout()
+        file_actions.setContentsMargins(0, 0, 0, 0)
         file_actions.setSpacing(6)
+        file_actions.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        file_actions.setFieldGrowthPolicy(QFormLayout.FieldsStayAtSizeHint)
+        file_actions.setLabelAlignment(Qt.AlignLeft)
         self._open_btn = QPushButton(tr("Open in Explorer"))
         self._open_btn.setObjectName("Subtle")
         self._open_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
         self._open_btn.setCursor(Qt.PointingHandCursor)
         self._open_btn.clicked.connect(self._on_open_location)
-        file_actions.addWidget(self._open_btn)
 
         self._copy_btn = QPushButton(tr("Copy path"))
         self._copy_btn.setObjectName("Subtle")
         self._copy_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
         self._copy_btn.setCursor(Qt.PointingHandCursor)
         self._copy_btn.clicked.connect(self._on_copy_path)
-        file_actions.addWidget(self._copy_btn)
-        file_actions.addStretch()
+        file_actions.addRow(self._open_btn, self._copy_btn)
 
         # The one route to an actual change. The row used to carry a
         # Disable button that changed nothing outside Podbye's memory; this

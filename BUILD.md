@@ -31,6 +31,13 @@ or checksum the Qt DLLs in a way that stops them being replaced.
   `.venv\Scripts\python.exe tools/run_tests.py --selection "not qt"`. The Qt
   selection runs in bounded batches to avoid native-resource exhaustion. Do not rely on a
   historical test count; the expected suite changes as the product evolves.
+- Smoke-check the packaged app once per build. First clear any test-only
+  `QT_QPA_PLATFORM=offscreen` override from the environment; offscreen belongs
+  to the test suite and hides the real window, so a launch with it still set
+  does not verify what a user gets. Then launch `dist\Podbye\Podbye.exe` and
+  verify the main window opens, responds and closes normally. If a Podbye
+  process is left running after you close it, check whether it is waiting on an
+  error dialog before killing it — the dialog may say why.
 - pywin32 is required for Windows' recycle-on-delete API. No legacy deletion
   fallback is used when COM is unavailable. The startup detector retains its
   MS-SHLLINK parsing fallback; both shortcut-reading paths are exercised.

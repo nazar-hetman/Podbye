@@ -5,6 +5,7 @@ per test module duplicated boilerplate and previously let a plain
 QCoreApplication clash with a QApplication (a hard crash, exit code 9,
 depending on module collection order). Create exactly one, once, here.
 """
+import gc
 import os
 
 # Must be set before any QApplication is constructed.
@@ -16,6 +17,47 @@ import tempfile
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
+
+
+@pytest.fixture
+def recording_batch(monkeypatch):
+    """Drive the real batch adapter with an intercepted Shell in folder tests."""
+    import pythoncom
+    from win32com.shell import shell
+    from app.services import cleanup_engine as engine
+
+    class Item:
+        def __init__(self, path):
+            self.path = path
+
+        def GetDisplayName(self, _):
+            return self.path
+
+    class Operation:
+        def __init__(self):
+            self.items = []
+
+        def SetOperationFlags(self, flags):
+            assert flags & 0x80000 and flags & 0x100000
+
+        def DeleteItem(self, item, sink):
+            self.items.append((item, sink))
+
+        def PerformOperations(self):
+            for item, sink in self.items:
+                sink.PreDeleteItem(0x282, item)
+                assert engine._recycle_one(item.path) is None
+                # The receipt must carry a real identity (path -> lstat) so
+                # the batch's identity check can confirm it.
+                sink.PostDeleteItem(0x282, item, 0x270008, item)
+
+        def GetAnyOperationsAborted(self):
+            return False
+
+    monkeypatch.setattr(pythoncom, "CoCreateInstance", lambda *_: Operation())
+    monkeypatch.setattr(pythoncom, "WrapObject", lambda sink, *_: sink)
+    monkeypatch.setattr(shell, "SHCreateItemFromParsingName", lambda path, *_: Item(path))
+    monkeypatch.setattr(engine, "_recycle_one", lambda *_: pytest.fail("unexpected file"))
 
 
 # The per-test fixture below redirects the profile only while a test runs.
@@ -75,6 +117,75 @@ def _never_touch_the_real_session_store(tmp_path_factory, monkeypatch):
     reset_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def _fixtures_live_on_a_qualified_filesystem(monkeypatch):
+    """Report NTFS for every path, so cleanup tests do not depend on where
+    pytest's temporary folders happen to live.
+
+    Cleanup refuses volumes whose file system is not qualified (T0). Fixtures
+    sit under the user's temp folder, which can be a ReFS Dev Drive or an
+    exFAT disk; there every cleanup test would fail for a reason it is not
+    about. tests/test_unsupported_filesystem.py overrides this and also
+    exercises the real lookup.
+    """
+    from app.services import recycle_bin
+    monkeypatch.setattr(recycle_bin, "volume_filesystem", lambda _path: "NTFS")
+
+
+def _local_ai_ports():
+    from urllib.parse import urlsplit
+    from app.services.ollama_client import LOCAL_CANDIDATE_ENDPOINTS
+    return frozenset(urlsplit(ep).port for ep in LOCAL_CANDIDATE_ENDPOINTS)
+
+
+def _is_loopback(host) -> bool:
+    host = str(host).strip("[]").lower()
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_local_ai_server():
+    """Refuse connections to the ports real local AI runtimes listen on.
+
+    The Settings screen probes this machine for Ollama, LM Studio and the like
+    as soon as it opens. With LM Studio running on the developer's machine, a
+    language test failed: the probe found it, saved the endpoint, and that save
+    re-applied the stored language. Ports nothing listens on also cost time:
+    on Windows a loopback connection to them can wait for its full timeout.
+
+    Each such connection is refused at once, as if nothing were running.
+    Tests that need a server start their own on a port the OS assigns
+    (ThreadingHTTPServer(("127.0.0.1", 0), ...)), which this never touches;
+    tests that stub the probe (oc._port_is_open, urlopen) are unaffected.
+
+    Session-wide, not per test: the probe runs on daemon threads that can
+    outlive the test that opened the screen, and a per-test patch let them
+    reach the real ports once it was undone.
+    """
+    import errno
+    import socket
+    ports = _local_ai_ports()
+    real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
+
+    def blocked(address):
+        return (isinstance(address, tuple) and len(address) >= 2
+                and address[1] in ports and _is_loopback(address[0]))
+
+    def connect(self, address):
+        if blocked(address):
+            raise ConnectionRefusedError(
+                errno.ECONNREFUSED, "test run: no real local AI server")
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        return errno.ECONNREFUSED if blocked(address) else real_connect_ex(self, address)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket.socket, "connect", connect)
+        patch.setattr(socket.socket, "connect_ex", connect_ex)
+        yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def qapp():
     """One QApplication for the whole test session.
@@ -110,7 +221,7 @@ def qapp():
 
 
 @pytest.fixture(autouse=True)
-def _drain_deferred_deletes(qapp):
+def _drain_deferred_deletes(qapp, request):
     """Actually destroy the widgets each test built.
 
     deleteLater() only *posts* a DeferredDelete event, and Qt holds those back
@@ -140,6 +251,18 @@ def _drain_deferred_deletes(qapp):
                     pass
         qapp.processEvents()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        # Then free what the test left in reference cycles, here rather than
+        # whenever the collector next runs. Tests build their own ScanState
+        # (a QObject with two QTimers, no parent) and connect widgets to it;
+        # collected in the middle of a later test's processEvents(), a timer
+        # was destroyed while being dispatched: an access violation that
+        # took down a whole batch at random. The app makes one ScanState,
+        # owned by its main window for the session, so it never meets this.
+        # Only tests that can build widgets run the event loop; elsewhere a
+        # collection costs time (~50 ms a test) and prevents nothing.
+        if request.node.get_closest_marker("qt") is not None:
+            gc.collect()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qapp.processEvents()
     except Exception:
         # Best-effort cleanup: a widget whose C++ side vanished mid-sweep, or

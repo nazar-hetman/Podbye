@@ -60,7 +60,13 @@ def _restore_reason(ed: dict):
 
 def _finding_from_dict(fd: dict) -> Finding:
     """A saved finding, as a restored session holds it."""
+    saved = fd.get("scan_stamp")
+    try:
+        stamp = bytes.fromhex(saved) if isinstance(saved, str) and len(saved) == 64 else b""
+    except ValueError:
+        stamp = b""
     return Finding(
+        scan_stamp=stamp,
         path=fd["path"],
         name=fd["name"],
         is_dir=fd.get("is_dir", False),
@@ -288,6 +294,9 @@ class ScanState(QObject):
         
         # AI run mode tracking (new, resume, restore)
         self._run_mode: str = "new"
+        # Restored results that hold none of the per-file checks cleanup needs
+        # (saved by an earlier version, or a large scan saved as totals).
+        self._restored_unchecked: bool = False
 
         # Resume: findings count captured after restore_from_session, so that
         # set_running(False) can detect "no new files found" and skip re-detection.
@@ -470,21 +479,18 @@ class ScanState(QObject):
         norm = {p.replace("\\", "/").lower().rstrip("/") for p in paths}
         if not norm:
             return 0
-        # Folders are recycled whole, so everything under a cleaned folder is
-        # gone too. Only the entity's *own* path was being checked, which left
-        # every nested row pointing at a path that no longer exists: recycling
-        # Chrome Data took its cache with it and the cache stayed in the list,
-        # still counted in the category total and the donut, still offering a
-        # delete button for something already in the bin.
-        #
-        # Prefixes only — a plain set membership test cannot express "inside".
-        removed_roots = tuple(r + "/" for r in norm if r)
+        # A permanent receipt can still cover a whole folder. Walk ancestors
+        # instead of comparing every finding with every file receipt.
         def normalized(path):
             return path.replace("\\", "/").lower().rstrip("/")
 
         def cleaned(path):
             path = normalized(path)
-            return path in norm or path.startswith(removed_roots)
+            while path:
+                if path in norm:
+                    return True
+                path = path.rpartition("/")[0]
+            return False
 
         moved_bytes = {normalized(p): size for p, size in (bytes_by_path or {}).items()}
         had_findings = bool(self._findings)
@@ -498,10 +504,8 @@ class ScanState(QObject):
         kept: list = []
         for e in self._entities:
             ep = e.path.replace("\\", "/").lower().rstrip("/")
-            if ep in norm:
-                continue  # the entity's own path was removed
-            if removed_roots and ep.startswith(removed_roots):
-                continue  # it lived inside a folder that was recycled
+            if cleaned(ep):
+                continue
             rfp = [p for p in getattr(e, "removable_file_paths", []) if p]
             changed = False
             if e.entity_type == "duplicate_group" and e.removable_duplicate_paths:
@@ -776,6 +780,7 @@ class ScanState(QObject):
         self._pending_ui = False
         self._known_paths.clear()
         self._resume_baseline_count = 0
+        self._restored_unchecked = False
         self._session_id = str(uuid.uuid4())[:8]
         self._start_time = time.time()
         from app.services.entity_detector import CLASSIFIER_VERSION
@@ -799,6 +804,7 @@ class ScanState(QObject):
         self._is_running = running
         if running:
             self._target = target
+            self._restored_unchecked = False
             self._halted = False
             self._stopped = False
             self._entity_detection_cancelled = False
@@ -1061,6 +1067,25 @@ class ScanState(QObject):
         """True when the results held here came from this build's classifier."""
         from app.services.entity_detector import CLASSIFIER_VERSION
         return self._classifier_version == CLASSIFIER_VERSION
+
+    def restored_without_file_checks(self) -> bool:
+        """True for restored results from which nothing can be cleaned up.
+
+        Cleanup matches each file against the check the scan recorded for it.
+        Results saved by an earlier version, and large scans saved as totals,
+        hold no such checks, so only a new scan can make them cleanable.
+        """
+        return self._restored_unchecked and not self._is_running
+
+    def holds_checked_session(self, session_id: str) -> bool:
+        """True when *session_id* is the session held here, with file checks.
+
+        Opening that session keeps these results instead of reading its saved
+        file, so a note about the saved file would not apply.
+        """
+        return bool(session_id and session_id == self._session_id
+                    and not self._restored_unchecked
+                    and any(f.scan_stamp for f in self._findings))
 
     def results_age_seconds(self, now: float | None = None) -> float:
         """How long ago the scan behind these results started."""
@@ -1628,6 +1653,9 @@ class ScanState(QObject):
         self._run_mode = "restore"
         self.clear()
         self.restore_from_session(data)
+        self._restored_unchecked = bool(
+            self._findings or self._entities or self._omitted_finding_count
+        ) and not any(f.scan_stamp for f in self._findings)
         self._set_phase(phase)
         self.session_restored.emit()
 

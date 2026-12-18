@@ -51,11 +51,11 @@ def bin_accepts_everything(monkeypatch):
 
 
 @pytest.fixture
-def recycled(monkeypatch):
+def recycled(monkeypatch, recording_batch):
     """Record what would have been sent to the bin, and touch nothing."""
     sent = []
     monkeypatch.setattr(cleanup_engine, "_recycle_one",
-                        lambda path: sent.append(_n(path)) or None)
+                        lambda path, *_: sent.append(_n(path)) or None)
     monkeypatch.setattr(cleanup_engine, "_delete_one",
                         lambda path: (_ for _ in ()).throw(
                             AssertionError(f"permanent delete of {path}")))
@@ -80,6 +80,7 @@ def _tree(root, *files):
 
 
 def _run(worker):
+    worker._approved_scope = cleanup_engine.capture_cleanup_scope(worker._paths, worker._exclude_by_path)
     captured = {}
     worker.finished.connect(lambda r: captured.setdefault("result", r))
     worker.run()
@@ -121,7 +122,7 @@ def test_cleaning_a_parent_leaves_the_kept_folder_inside_it(tmp_path, recycled,
     assert _n(photos) not in recycled, "the whole folder, kept child included"
     assert _n(photos / "2019") not in recycled
     assert not any(p.startswith(_n(photos / "2019") + "/") for p in recycled)
-    assert set(recycled) == {_n(photos / "2020"), _n(photos / "loose.jpg")}
+    assert set(recycled) == {_n(photos / "2020/b.jpg"), _n(photos / "loose.jpg")}
     assert result.failed == []
 
 
@@ -147,14 +148,14 @@ def test_keep_and_nested_findings_are_carved_around_together(tmp_path, recycled,
     _run(CleanupWorker(paths=[str(root)],
                        exclude_by_path={str(root): [str(root / "nested")]}))
 
-    assert recycled == [_n(root / "junk")]
+    assert recycled == [_n(root / "junk/c.txt")]
 
 
-def test_a_folder_with_nothing_kept_inside_is_still_one_operation(tmp_path, recycled,
-                                                                  no_cloud, qapp):
+def test_a_folder_selection_submits_only_its_authorized_files(tmp_path, recycled,
+                                                              no_cloud, qapp):
     root = _tree(tmp_path / "cache", "a.bin", "b/c.bin")
     _run(CleanupWorker(paths=[str(root)]))
-    assert recycled == [_n(root)]
+    assert recycled == [_n(root / "a.bin"), _n(root / "b/c.bin")]
 
 
 # ── the cloud acknowledgment ──────────────────────────────────────
@@ -180,7 +181,7 @@ def test_a_cloud_path_is_recycled_once_the_user_acknowledged_it(tmp_path, recycl
 
     result = _run(CleanupWorker(paths=[str(drive / "docs")], allow_cloud=True))
 
-    assert recycled == [_n(drive / "docs")]
+    assert recycled == [_n(drive / "docs/report.docx")]
     assert result.skipped_cloud == []
 
 

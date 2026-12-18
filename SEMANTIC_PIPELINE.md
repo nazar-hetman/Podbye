@@ -775,16 +775,40 @@ for path in paths:
         skipped_protected.append(path)
         continue
     size = _get_size(path)
-    err = _recycle_one(path)             # SHFileOperationW with FOF_ALLOWUNDO
+    err = _recycle_one(path, verify)     # COM IFileOperation, recycle-only
     if err:
         failed.append(path); errors_by_path[path] = err
     else:
         succeeded.append(path); total_bytes_freed += size
 ```
 
-`_recycle_one` uses `SHFileOperationW` with flags:
-- `FOF_ALLOWUNDO` — item goes to Recycle Bin, fully recoverable by the user
-- `FOF_NOCONFIRMATION` + `FOF_SILENT` + `FOF_NOERRORUI` — no shell dialogs
+`_recycle_one` delegates to `app/services/recycle_api.py`, which drives the
+shell's COM `IFileOperation` — not the legacy `SHFileOperationW`:
+
+- Operation flags: silent, no-confirmation, no-error-UI, no-connected-elements,
+  recycle-on-delete, early-failure, add-undo-record — no shell dialogs, and it
+  never requests elevation.
+- **Recycle-only:** each item's progress sink aborts (E_ABORT) in
+  `PreDeleteItem` unless Windows flags the delete as
+  `TSF_DELETE_RECYCLE_IF_POSSIBLE` and the item still passes Podbye's checks.
+- **Receipts:** an item counts as recycled only when the shell's
+  `PostDeleteItem` reports success with a recycled item. A failure after
+  submission is an `UnverifiedRecycle` and stops cleanup; a refusal before the
+  operation started is reported as a refusal.
+- *In development, not released (beta.7 recycles folder targets whole):*
+  folder targets are expanded to their scanned member files and recycled per
+  file, in batches of up to 32; each item is accepted only after the previous
+  item's receipt. Folders themselves are retained.
+- **Known limitation (outcome check implemented; native verification pending):**
+  the shell resolves each item by path after Podbye's checks, so a receipt
+  alone does not prove the recycled object is the verified file. If another
+  program replaces a file at that moment, a different file can be recycled.
+  Podbye compares the recycled item's reported identity with the scanned one:
+  when it detects a mismatch it stops and reports that Windows moved a
+  different file than the one checked; when it cannot verify the outcome it
+  stops and reports it as unconfirmed. Neither case is counted as success.
+  This check has been tested only against simulated shell responses; whether
+  it works on real Windows systems is not yet confirmed.
 
 ### Post-Cleanup
 

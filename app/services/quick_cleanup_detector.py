@@ -28,7 +28,7 @@ from PySide6.QtCore import QThread, Signal
 
 from app.models.finding import _format_size
 from app.services.path_safety import is_link_or_junction, has_link_ancestor
-from app.services.cleanup_engine import cleanup_scope_token
+from app.services.cleanup_engine import observe_cleanup_files
 
 
 # ── Data model ────────────────────────────────────────────────────
@@ -43,6 +43,7 @@ class QuickCleanupCategory:
     file_count: int
     risk: str = "Safe"
     scan_scope: dict = field(default_factory=dict)
+    scan_files: tuple | None = None
 
     @property
     def size_display(self) -> str:
@@ -195,15 +196,17 @@ def _scan_user_temp() -> Optional[QuickCleanupCategory]:
     cutoff = time.time() - TEMP_MIN_AGE_SECONDS
     paths: list = []
     scope = {}
+    observed = []
     total, count = 0, 0
     for d in dirs.values():
         for entry in _enum_top_level(d):
             if _newest_mtime(entry) > cutoff:
                 continue
-            token = cleanup_scope_token(entry)
+            token, files = observe_cleanup_files(entry, _stop_if_cancelled)
             if token is None:
                 continue
-            sz, fc = _measure_path(entry)
+            observed.extend(files)
+            sz, fc = sum(f.size for f in files), len(files)
             paths.append(entry)
             scope[entry] = token
             total += sz
@@ -221,6 +224,7 @@ def _scan_user_temp() -> Optional[QuickCleanupCategory]:
         size_bytes=total,
         file_count=count,
         scan_scope=scope,
+        scan_files=tuple(observed),
     )
 
 
@@ -281,9 +285,12 @@ def _scan_browser_cache() -> Optional[QuickCleanupCategory]:
 
     paths: list = []
     total, count = 0, 0
+    observed = []
     for d in cache_dirs:
-        sz, fc = _measure_dir(d)
+        _, files = observe_cleanup_files(d, _stop_if_cancelled)
+        sz, fc = sum(f.size for f in files), len(files)
         if sz > 0 or fc > 0:
+            observed.extend(files)
             paths.append(d)
             total += sz
             count += fc
@@ -299,6 +306,7 @@ def _scan_browser_cache() -> Optional[QuickCleanupCategory]:
         paths=paths,
         size_bytes=total,
         file_count=count,
+        scan_files=tuple(observed),
     )
 
 

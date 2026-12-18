@@ -60,8 +60,10 @@ def _tr_keys() -> set[str]:
         except SyntaxError:
             continue
         for node in ast.walk(tree):
+            # tr_count() takes its key the same way: its strings were
+            # invisible here, so a missing count template passed.
             if (isinstance(node, ast.Call)
-                    and getattr(node.func, "id", "") == "tr"
+                    and getattr(node.func, "id", "") in ("tr", "tr_count")
                     and node.args
                     and isinstance(node.args[0], ast.Constant)
                     and isinstance(node.args[0].value, str)):
