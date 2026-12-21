@@ -144,6 +144,7 @@ def _entity_from_dict(ed: dict) -> SmartEntity:
         app_version=ed.get("app_version", ""),
         app_publisher=ed.get("app_publisher", ""),
         uninstall_string=ed.get("uninstall_string", ""),
+        uninstall_scope=ed.get("uninstall_scope", "") or "",
         is_self=ed.get("is_self", False),
         origin=ed.get("origin", ""),
     )

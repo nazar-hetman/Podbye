@@ -1376,5 +1376,6 @@
   "{n} items · {size} will be sent to the Recycle Bin": "elementy: {n} · {size} zostaną przeniesione do Kosza",
   "✓  {count} items · {freed} moved to the Recycle Bin": "✓  Elementy: {count} · przeniesiono do Kosza: {freed}",
   "Podbye cannot show this Python environment can be rebuilt — no list of its packages beside it, or it belongs to an app — so review it before removing it": "Podbye nie może wykazać, że to środowisko Pythona da się odtworzyć — obok nie ma listy jego pakietów albo należy do aplikacji — sprawdź je, zanim je usuniesz",
-  "Managed by Windows — its paging, swap or hibernation file. Change it in Windows settings; Podbye does not remove it": "Zarządzany przez Windows — plik stronicowania, wymiany lub hibernacji. Zmień to w ustawieniach Windows; Podbye go nie usuwa"
+  "Managed by Windows — its paging, swap or hibernation file. Change it in Windows settings; Podbye does not remove it": "Zarządzany przez Windows — plik stronicowania, wymiany lub hibernacji. Zmień to w ustawieniach Windows; Podbye go nie usuwa",
+  "Run the official uninstaller for {name}?\n\nThis launches the application's own uninstaller. It was installed for your Windows account only, so Windows asks for permission only if the uninstaller itself requires it.": "Uruchomić oficjalny deinstalator programu {name}?\n\nZostanie uruchomiony własny deinstalator aplikacji. Zainstalowano ją tylko dla Twojego konta Windows, więc Windows poprosi o zgodę tylko wtedy, gdy wymaga tego sam deinstalator."
 }

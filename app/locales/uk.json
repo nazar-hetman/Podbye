@@ -1623,5 +1623,6 @@
   "{n} items · {size} will be sent to the Recycle Bin": "До Кошика буде переміщено елементів: {n} · {size}",
   "✓  {count} items · {freed} moved to the Recycle Bin": "✓  Переміщено до Кошика: {count} · {freed}",
   "Podbye cannot show this Python environment can be rebuilt — no list of its packages beside it, or it belongs to an app — so review it before removing it": "Podbye не може показати, що це середовище Python можна відтворити — поруч немає списку його пакетів, або воно належить застосунку — перегляньте його, перш ніж видаляти",
-  "Managed by Windows — its paging, swap or hibernation file. Change it in Windows settings; Podbye does not remove it": "Керується Windows — файл підкачки, свопу або гібернації. Змініть це в налаштуваннях Windows; Podbye його не видаляє"
+  "Managed by Windows — its paging, swap or hibernation file. Change it in Windows settings; Podbye does not remove it": "Керується Windows — файл підкачки, свопу або гібернації. Змініть це в налаштуваннях Windows; Podbye його не видаляє",
+  "Run the official uninstaller for {name}?\n\nThis launches the application's own uninstaller. It was installed for your Windows account only, so Windows asks for permission only if the uninstaller itself requires it.": "Запустити офіційний деінсталятор для {name}?\n\nБуде запущено власний деінсталятор програми. Її встановлено лише для вашого облікового запису Windows, тож Windows запитає дозвіл, лише якщо цього вимагає сам деінсталятор."
 }

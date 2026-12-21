@@ -112,11 +112,19 @@ def describe_failure(code: int) -> str:
               code=code)
 
 
-def launch_uninstaller(command: str, _executor=None) -> tuple[str, str]:
-    """Run *command* elevated. Returns ``(outcome, message)``.
+def launch_uninstaller(command: str, _executor=None, *,
+                       elevate: bool = True) -> tuple[str, str]:
+    """Run *command*, elevated unless *elevate* is False. Returns ``(outcome, message)``.
+
+    *elevate* False is for programs Windows registered for this account only
+    (HKCU). Forcing "runas" on those asked for an administrator; a standard
+    user who typed an administrator's password then ran the uninstaller as
+    that administrator, against the wrong profile. Without it Windows still
+    asks when the uninstaller's own manifest requires administrator rights.
 
     ``_executor`` is injectable so the decision logic can be tested without
-    actually uninstalling anything.
+    actually uninstalling anything. It is called as ``executor(exe, args)``
+    when elevating and ``executor(exe, args, verb=None)`` when not.
     """
     from app.i18n import tr
 
@@ -129,7 +137,8 @@ def launch_uninstaller(command: str, _executor=None) -> tuple[str, str]:
 
     executor = _executor or _shell_execute
     try:
-        code = executor(executable, args)
+        code = (executor(executable, args) if elevate
+                else executor(executable, args, verb=None))
     except Exception as exc:            # pragma: no cover - platform dependent
         return FAILED, tr("Could not start the uninstaller: {error}",
                           error=str(exc))
@@ -144,8 +153,12 @@ def launch_uninstaller(command: str, _executor=None) -> tuple[str, str]:
     return FAILED, describe_failure(code)
 
 
-def _shell_execute(executable: str, args: str) -> int:     # pragma: no cover
+def _shell_execute(executable: str, args: str,
+                   verb: str | None = "runas") -> int:     # pragma: no cover
     """ShellExecuteEx with the "runas" verb — the only way to raise UAC.
+
+    *verb* None is the default action: no forced elevation. Windows still
+    raises its prompt itself for an executable whose manifest requires it.
 
     Popen/CreateProcess cannot elevate: it fails with ERROR_ELEVATION_REQUIRED
     and, under shell=True, that error is written to a console that does not
@@ -187,7 +200,7 @@ def _shell_execute(executable: str, args: str) -> int:     # pragma: no cover
     info = SHELLEXECUTEINFOW()
     info.cbSize = ctypes.sizeof(info)
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI
-    info.lpVerb = "runas"
+    info.lpVerb = verb
     info.lpFile = executable
     info.lpParameters = args or None
     info.lpDirectory = os.path.dirname(executable) or None

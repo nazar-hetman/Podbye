@@ -107,6 +107,9 @@ def _get_installed_programs(force_refresh: bool = False) -> dict[str, dict]:
         ]
         
         for hkey, path in reg_paths:
+            # HKCU entries were installed for this account only; their
+            # uninstallers run without administrator rights.
+            scope = "user" if hkey == winreg.HKEY_CURRENT_USER else "machine"
             try:
                 with winreg.OpenKey(hkey, path) as key:
                     for i in range(winreg.QueryInfoKey(key)[0]):
@@ -152,6 +155,7 @@ def _get_installed_programs(force_refresh: bool = False) -> dict[str, dict]:
                                             "publisher": publisher,
                                             "path": install_loc,
                                             "uninstall_string": uninstall,
+                                            "uninstall_scope": scope if uninstall else "",
                                         }
                                 except OSError:
                                     pass
@@ -2757,6 +2761,7 @@ def _pass2_installed_apps(ctx: "_DetectionContext"):
                 app_publisher=app_info.get("publisher", ""),
                 install_date=app_info.get("install_date", ""),
                 uninstall_string=app_info.get("uninstall_string", ""),
+                uninstall_scope=app_info.get("uninstall_scope", ""),
             )
             ctx.claim(entity_norm)
             ctx.emit_entity(ent)
@@ -5322,6 +5327,7 @@ def _build_entity(
     app_publisher: str = "",
     install_date: str = "",
     uninstall_string: str = "",
+    uninstall_scope: str = "",
 ) -> SmartEntity:
     """Create a SmartEntity from a path and its children."""
     corrected_type, corrected_reason = _safety_correct_entity_type(path, entity_type)
@@ -5402,6 +5408,7 @@ def _build_entity(
         app_publisher=app_publisher,
         install_date=install_date,
         uninstall_string=uninstall_string,
+        uninstall_scope=uninstall_scope,
         removable_file_paths=removable,
     )
 

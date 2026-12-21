@@ -1627,5 +1627,6 @@
   "✓  {count} items · {freed} moved to the Recycle Bin.__one": "✓  {count} élément · {freed} placé dans la corbeille",
   "// {n} items · {size}.__one": "// {n} élément · {size}",
   "Podbye cannot show this Python environment can be rebuilt — no list of its packages beside it, or it belongs to an app — so review it before removing it": "Podbye ne peut pas montrer que cet environnement Python peut être reconstruit — aucune liste de ses paquets à côté, ou il appartient à une application — vérifiez-le avant de le supprimer",
-  "Managed by Windows — its paging, swap or hibernation file. Change it in Windows settings; Podbye does not remove it": "Géré par Windows — son fichier d'échange, de swap ou de mise en veille prolongée. Modifiez-le dans les paramètres de Windows ; Podbye ne le supprime pas"
+  "Managed by Windows — its paging, swap or hibernation file. Change it in Windows settings; Podbye does not remove it": "Géré par Windows — son fichier d'échange, de swap ou de mise en veille prolongée. Modifiez-le dans les paramètres de Windows ; Podbye ne le supprime pas",
+  "Run the official uninstaller for {name}?\n\nThis launches the application's own uninstaller. It was installed for your Windows account only, so Windows asks for permission only if the uninstaller itself requires it.": "Lancer le programme de désinstallation officiel de {name} ?\n\nCela ouvre le désinstalleur de l’application. Elle a été installée pour votre compte Windows uniquement : Windows ne demande une autorisation que si le désinstalleur l’exige lui-même."
 }

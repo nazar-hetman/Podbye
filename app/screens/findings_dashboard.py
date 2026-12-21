@@ -5934,18 +5934,28 @@ class CategoryDetailView(QFrame):
             )
             return
 
+        # Installed for this account only (HKCU): no administrator needed,
+        # and elevating would run it as whoever approves the prompt.
+        per_user = entity.get("uninstall_scope") == "user"
+        if per_user:
+            question = tr("Run the official uninstaller for {name}?\n\n"
+                          "This launches the application's own uninstaller. It "
+                          "was installed for your Windows account only, so "
+                          "Windows asks for permission only if the uninstaller "
+                          "itself requires it.").format(name=name)
+        else:
+            question = tr("Run the official uninstaller for {name}?\n\n"
+                          "This launches the application's own uninstaller. Windows will "
+                          "ask for permission first, because uninstalling needs "
+                          "administrator rights.").format(name=name)
         reply = QMessageBox.question(
-            self, tr("Run uninstaller"),
-            tr("Run the official uninstaller for {name}?\n\n"
-               "This launches the application's own uninstaller. Windows will "
-               "ask for permission first, because uninstalling needs "
-               "administrator rights.").format(name=name),
+            self, tr("Run uninstaller"), question,
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if reply != QMessageBox.Yes:
             return
 
-        outcome, message = launch_uninstaller(uninstall_cmd)
+        outcome, message = launch_uninstaller(uninstall_cmd, elevate=not per_user)
         if self._scan_state and hasattr(self._scan_state, "log_line"):
             self._scan_state.log_line.emit(f"[uninstall] {name}: {message}")
         if outcome == CANCELLED:

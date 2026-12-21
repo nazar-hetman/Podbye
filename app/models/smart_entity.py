@@ -377,6 +377,10 @@ class SmartEntity:
     app_publisher: str = ""             # Publisher/Developer
     install_date: str = ""              # Installation date if available
     uninstall_string: str = ""          # Registry uninstaller command (Deep Uninstall)
+    # Where Windows registered it: "user" (HKCU, this account only — runs
+    # without administrator rights), "machine" (HKLM), or "" when unknown,
+    # which is every scan saved before beta.9; unknown runs elevated as before.
+    uninstall_scope: str = ""
     
     # Cloud sync
     cloud_sync_provider: str = ""        # "OneDrive" | "Dropbox" | "Google Drive" | "" (none)
@@ -551,6 +555,7 @@ class SmartEntity:
             "app_version": self.app_version,
             "app_publisher": self.app_publisher,
             "uninstall_string": self.uninstall_string,
+            "uninstall_scope": self.uninstall_scope,
             # Age / duplicate fields
             "modified": self.modified,
             "accessed": self.accessed,
