@@ -256,7 +256,7 @@ class ScanState(QObject):
     
     # Internal signal for thread-safe entity results delivery from worker to main thread
     # Carries the entity list directly — emitted by worker, received on main thread
-    _entity_results_internal = Signal(int, list, list)  # (generation, entities, discovered_entities)
+    _entity_results_internal = Signal(int, list)  # (generation, entities)
 
     # Emitted when new skipped/protected entries arrive from ScanWorker
     skipped_entries_updated = Signal()
@@ -1164,13 +1164,6 @@ class ScanState(QObject):
         def progress_fn(phase: str, grouped_files: int, ungrouped_files: int, entities_created: int, coverage_pct: int = 0):
             """Emit progress updates via signal for UI consumption."""
             self.entity_progress.emit(phase, grouped_files, ungrouped_files, entities_created, coverage_pct)
-        
-        # Track entities discovered (for AI queue after grouping complete)
-        discovered_entities: list = []
-        
-        def entity_fn(ent):
-            """Track entity as it's discovered (AI starts only after grouping complete)."""
-            discovered_entities.append(ent)
 
         try:
             t0 = time.time()
@@ -1201,7 +1194,6 @@ class ScanState(QObject):
                         subset, root,
                         log_fn=lambda msg: self.log_line.emit(msg),
                         progress_fn=progress_fn,
-                        entity_fn=entity_fn,
                         extra_monolith_patterns=_extra_monoliths,
                     ))
             else:
@@ -1210,7 +1202,6 @@ class ScanState(QObject):
                     roots[0],
                     log_fn=lambda msg: self.log_line.emit(msg),
                     progress_fn=progress_fn,
-                    entity_fn=entity_fn,
                     extra_monolith_patterns=_extra_monoliths,
                 )
 
@@ -1225,7 +1216,7 @@ class ScanState(QObject):
             # CRITICAL: Deliver results to main thread via signal (NOT QTimer from worker!)
             # QueuedConnection ensures _on_entity_results_delivered runs on main thread
             _log.debug(f"[thread] entity worker finished · emitting results signal · {len(entities)} entities")
-            self._entity_results_internal.emit(generation, entities, discovered_entities)
+            self._entity_results_internal.emit(generation, entities)
             
         except Exception as e:
             self.log_line.emit(f"[smart] entity detection error: {e}")
@@ -1238,8 +1229,7 @@ class ScanState(QObject):
         if generation == self._analysis_generation:
             self.fail_analysis(message)
 
-    def _on_entity_results_delivered(self, generation: int, entities: list,
-                                     discovered_entities: list):
+    def _on_entity_results_delivered(self, generation: int, entities: list):
         """Slot for _entity_results_internal signal — runs on main thread.
         
         This receives entity results from the worker thread via queued signal,
