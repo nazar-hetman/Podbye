@@ -3138,10 +3138,22 @@ def _pass3b_games(ctx: "_DetectionContext"):
         if platform_label:
             children = ctx.sample(norm_path)
             if children:
+                # Windows registers many library games by their own folder
+                # (Steam: "steam://uninstall/<id>"); keep that, so Deep
+                # Uninstall still works. Exact folder only: walking up would
+                # hand a game the uninstaller of the Steam folder around it.
+                app_info = ctx.installed_apps.get(norm_path.rstrip("/")) or {}
                 ent = _build_entity(ctx, f.path, f.name, "game", children,
-                                    f"{platform_label} game installation")
+                                    f"{platform_label} game installation",
+                                    app_version=app_info.get("version", ""),
+                                    app_publisher=app_info.get("publisher", ""),
+                                    install_date=app_info.get("install_date", ""),
+                                    uninstall_string=app_info.get(
+                                        "uninstall_string", ""))
                 fc = ctx.claim(norm_path)
                 ctx.emit_entity(ent, fc)
+                if app_info:
+                    ctx.detected_app_paths[norm_path.rstrip("/")] = app_info
                 pass_entities += 1
 
     # Claim library containers without creating entities for them.
@@ -5032,6 +5044,10 @@ def _postprocess(ctx: "_DetectionContext", t0: float) -> list:
             if entity_type in ("node_modules", "venv", "dev_artifacts",
                                "shader_cache"):
                 return False  # retain cleanup-value sub-entities
+            # A game in the Steam folder's library is its own decision, with
+            # its own uninstaller, not a part of the Steam client.
+            if entity_type == "game" and owner_type != "game":
+                return False
             return True
         if owner_type == "unknown_folder":
             return entity_type in _CONTENT_TYPES
@@ -5292,10 +5308,15 @@ def detect_entities(
     _pass_electron_code_cache(ctx)
     _pass_browser_caches(ctx)
     _pass1_known_dirs(ctx)
+    # Games before installed apps and app markers. Both of those claim a whole
+    # tree: Windows registers Steam games by folder, so pass 2 took them as
+    # plain applications, and steam.exe made pass 2b take the rest of the
+    # Steam folder — the games pass found every library game already claimed,
+    # and the Games category stayed empty on real scans.
+    _pass3b_games(ctx)
     _pass2_installed_apps(ctx)
     _pass2b_app_markers(ctx)
     _pass3_browser_profiles(ctx)
-    _pass3b_games(ctx)
     _pass4_cache_folders(ctx)
     _pass5_protected(ctx)
     _pass6_content_folders(ctx)
