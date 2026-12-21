@@ -95,6 +95,9 @@ def _finding_from_dict(fd: dict) -> Finding:
         ai_model=fd.get("ai_model", ""),
         ai_language=fd.get("ai_language", ""),
         cloud_only=fd.get("cloud_only", False),
+        # Saved only for the few findings that have them (see _build_snapshot).
+        undescended_bytes=int(fd.get("undescended_bytes", 0) or 0),
+        undescended_files=int(fd.get("undescended_files", 0) or 0),
     )
 
 
@@ -206,6 +209,14 @@ def _measure_paths(paths: list, limit: int = 5000) -> int | None:
     return total
 
 
+def _on_disk_bytes(finding) -> int:
+    """What a finding takes on disk: its size, plus the subtree the scanner
+    measured but did not walk (.git). Entity sizes count those bytes, because
+    recycling the folder takes them; a total that left them out came to less
+    than the rows it summarised."""
+    return finding.size_bytes + (getattr(finding, "undescended_bytes", 0) or 0)
+
+
 class ScanState(QObject):
     """Global scan state shared across screens."""
 
@@ -246,7 +257,7 @@ class ScanState(QObject):
     
     # Internal signal for thread-safe entity results delivery from worker to main thread
     # Carries the entity list directly — emitted by worker, received on main thread
-    _entity_results_internal = Signal(int, list, list)  # (generation, entities, discovered_entities)
+    _entity_results_internal = Signal(int, list)  # (generation, entities)
 
     # Emitted when new skipped/protected entries arrive from ScanWorker
     skipped_entries_updated = Signal()
@@ -574,7 +585,7 @@ class ScanState(QObject):
                                            or normalized(f.path).startswith(p)
                                            for p in contained)]
                 if own_removed:
-                    e.size_bytes = max(0, e.size_bytes - sum(f.size_bytes for f in own_removed))
+                    e.size_bytes = max(0, e.size_bytes - sum(_on_disk_bytes(f) for f in own_removed))
                     e.file_count = max(0, e.file_count - sum(not f.is_dir for f in own_removed))
                     e.folder_count = max(0, e.folder_count - sum(f.is_dir for f in own_removed))
                     changed = True
@@ -582,7 +593,7 @@ class ScanState(QObject):
                                   if any(normalized(f.path) == p[:-1]
                                          or normalized(f.path).startswith(p) for p in contained)]
                 if nested_removed:
-                    e.contained_bytes = max(0, e.contained_bytes - sum(f.size_bytes for f in nested_removed))
+                    e.contained_bytes = max(0, e.contained_bytes - sum(_on_disk_bytes(f) for f in nested_removed))
                     e.contained_files = max(0, e.contained_files - sum(not f.is_dir for f in nested_removed))
                 e.contained_paths = [p for p in e.contained_paths if not cleaned(p)]
             if changed:
@@ -598,9 +609,9 @@ class ScanState(QObject):
         ]
         for f in removed_findings:
             self._known_paths.discard(f.path.replace("\\", "/").lower())
-            self._total_size = max(0, self._total_size - f.size_bytes)
+            self._total_size = max(0, self._total_size - _on_disk_bytes(f))
             for counts, key, amount in ((self._cat_counts, f.category, 1),
-                                        (self._cat_sizes, f.category, f.size_bytes),
+                                        (self._cat_sizes, f.category, _on_disk_bytes(f)),
                                         (self._risk_counts, f.risk, 1)):
                 counts[key] = max(0, counts.get(key, 0) - amount)
                 if not counts[key]:
@@ -898,12 +909,12 @@ class ScanState(QObject):
                 continue
             self._known_paths.add(norm)
             self._findings.append(f)
-            self._total_size += f.size_bytes
+            self._total_size += _on_disk_bytes(f)
 
             # Category
             cat = f.category
             self._cat_counts[cat] = self._cat_counts.get(cat, 0) + 1
-            self._cat_sizes[cat] = self._cat_sizes.get(cat, 0) + f.size_bytes
+            self._cat_sizes[cat] = self._cat_sizes.get(cat, 0) + _on_disk_bytes(f)
 
             # Risk
             risk = f.risk
@@ -1154,13 +1165,6 @@ class ScanState(QObject):
         def progress_fn(phase: str, grouped_files: int, ungrouped_files: int, entities_created: int, coverage_pct: int = 0):
             """Emit progress updates via signal for UI consumption."""
             self.entity_progress.emit(phase, grouped_files, ungrouped_files, entities_created, coverage_pct)
-        
-        # Track entities discovered (for AI queue after grouping complete)
-        discovered_entities: list = []
-        
-        def entity_fn(ent):
-            """Track entity as it's discovered (AI starts only after grouping complete)."""
-            discovered_entities.append(ent)
 
         try:
             t0 = time.time()
@@ -1191,7 +1195,6 @@ class ScanState(QObject):
                         subset, root,
                         log_fn=lambda msg: self.log_line.emit(msg),
                         progress_fn=progress_fn,
-                        entity_fn=entity_fn,
                         extra_monolith_patterns=_extra_monoliths,
                     ))
             else:
@@ -1200,7 +1203,6 @@ class ScanState(QObject):
                     roots[0],
                     log_fn=lambda msg: self.log_line.emit(msg),
                     progress_fn=progress_fn,
-                    entity_fn=entity_fn,
                     extra_monolith_patterns=_extra_monoliths,
                 )
 
@@ -1215,7 +1217,7 @@ class ScanState(QObject):
             # CRITICAL: Deliver results to main thread via signal (NOT QTimer from worker!)
             # QueuedConnection ensures _on_entity_results_delivered runs on main thread
             _log.debug(f"[thread] entity worker finished · emitting results signal · {len(entities)} entities")
-            self._entity_results_internal.emit(generation, entities, discovered_entities)
+            self._entity_results_internal.emit(generation, entities)
             
         except Exception as e:
             self.log_line.emit(f"[smart] entity detection error: {e}")
@@ -1228,8 +1230,7 @@ class ScanState(QObject):
         if generation == self._analysis_generation:
             self.fail_analysis(message)
 
-    def _on_entity_results_delivered(self, generation: int, entities: list,
-                                     discovered_entities: list):
+    def _on_entity_results_delivered(self, generation: int, entities: list):
         """Slot for _entity_results_internal signal — runs on main thread.
         
         This receives entity results from the worker thread via queued signal,
@@ -1482,6 +1483,13 @@ class ScanState(QObject):
         # threshold they are omitted and the snapshot says so.
         findings_omitted = len(findings) > _LARGE_SCAN_THRESHOLD
         findings_dicts = [] if findings_omitted else [f.to_dict() for f in findings]
+        # The measured .git subtree is not part of Finding.to_dict; without it
+        # a restored scan's total lost those bytes again. Only the few findings
+        # that have one carry the keys.
+        for f, fd in zip(() if findings_omitted else findings, findings_dicts):
+            if getattr(f, "undescended_bytes", 0):
+                fd["undescended_bytes"] = f.undescended_bytes
+                fd["undescended_files"] = f.undescended_files
 
         # Use entity-based aggregates when semantic entities are available —
         # raw _risk_counts and _cat_counts reflect individual files, not groups.
@@ -1688,11 +1696,11 @@ class ScanState(QObject):
                 norm = f.path.replace("\\", "/").lower()
                 self._known_paths.add(norm)
                 self._findings.append(f)
-                self._total_size += f.size_bytes
+                self._total_size += _on_disk_bytes(f)
 
                 cat = f.category
                 self._cat_counts[cat] = self._cat_counts.get(cat, 0) + 1
-                self._cat_sizes[cat] = self._cat_sizes.get(cat, 0) + f.size_bytes
+                self._cat_sizes[cat] = self._cat_sizes.get(cat, 0) + _on_disk_bytes(f)
                 risk = f.risk
                 self._risk_counts[risk] = self._risk_counts.get(risk, 0) + 1
             except (KeyError, TypeError):

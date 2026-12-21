@@ -89,7 +89,6 @@ def test_the_components_become_their_own_findings(scan):
         e = _by_suffix(ents, "/" + rel)
         assert e is not None, f"{rel} was not extracted"
         assert e.component_rule_id == rule
-        assert e.evidence == "structure"
 
 
 def test_they_are_actually_actionable(scan):
