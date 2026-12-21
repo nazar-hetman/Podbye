@@ -32,6 +32,7 @@ def registry(monkeypatch):
             "publisher": "Valve Corporation",
             "path": f"{COMMON}/SteamVR",
             "uninstall_string": _STEAM_VR_UNINSTALL,
+            "uninstall_scope": "user",
         },
     }
     monkeypatch.setattr(ed, "_get_installed_programs", lambda *a, **k: reg)
@@ -73,6 +74,8 @@ def test_a_registered_game_keeps_its_uninstaller(registry):
     e = _by_path(_entities())[f"{COMMON}/steamvr".lower()]
     assert e.uninstall_string == _STEAM_VR_UNINSTALL
     assert e.app_publisher == "Valve Corporation"
+    # Where Windows registered it decides whether Deep Uninstall elevates.
+    assert e.uninstall_scope == "user"
 
 
 def test_an_unregistered_game_never_borrows_steams_uninstaller(monkeypatch):

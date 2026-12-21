@@ -3152,7 +3152,9 @@ def _pass3b_games(ctx: "_DetectionContext"):
                                     app_publisher=app_info.get("publisher", ""),
                                     install_date=app_info.get("install_date", ""),
                                     uninstall_string=app_info.get(
-                                        "uninstall_string", ""))
+                                        "uninstall_string", ""),
+                                    uninstall_scope=app_info.get(
+                                        "uninstall_scope", ""))
                 fc = ctx.claim(norm_path)
                 ctx.emit_entity(ent, fc)
                 if app_info:
