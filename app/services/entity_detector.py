@@ -197,48 +197,6 @@ def _is_installed_app(path: str, installed_apps: dict[str, dict]) -> Optional[di
     return None
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# GAME PLATFORM DETECTION
-# ═══════════════════════════════════════════════════════════════════════════
-
-def _detect_game_platform(path: str) -> Optional[str]:
-    """Detect which game platform a path belongs to.
-
-    Returns platform name (steam, epic, gog, ubisoft, battlenet, xbox) or None.
-
-    Uses path-SEGMENT matching (not substring) to avoid false positives such as
-    "windoWsTeam" containing "steam" or "SteamCmd" being a game installation.
-    """
-    norm = path.replace("\\", "/").lower()
-    parts = set(norm.split("/"))
-
-    # Steam — exact segment match; "steamcmd" / "steamworks" are tools, not games
-    if "steam" in parts or "steamapps" in parts:
-        return "steam"
-
-    # Epic Games — segment or two-word segment
-    if "epic games" in norm or "epicgames" in parts:
-        return "epic"
-
-    # GOG
-    if "gog games" in norm or "gog galaxy" in norm:
-        return "gog"
-
-    # Ubisoft
-    if "ubisoft" in parts or "uplay" in parts:
-        return "ubisoft"
-
-    # Battle.net
-    if "battle.net" in parts or "battlenet" in parts:
-        return "battlenet"
-
-    # Xbox
-    if "xboxgames" in parts or "microsoft games" in norm:
-        return "xbox"
-
-    return None
-
-
 # ── Known application signatures ──────────────────────────────────
 # Maps (marker_filename_lower) → (entity_type, display_name_template)
 # display_name_template: None means use parent folder name
