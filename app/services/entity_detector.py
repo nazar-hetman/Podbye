@@ -5475,7 +5475,8 @@ def _classify_by_content(children: list[Finding]):
         matched = sum(ext_sizes.get(e, 0) for e in ext_set)
         return matched / total_sz
 
-    # Dominant content type detection (>50% by count OR >70% by size)
+    # Virtual machine storage, creative projects and model stores keep their
+    # priority: each is named by a few specific files, whatever else is there.
 
     # Virtual machine storage — disk/config files are large and high-risk.
     if _ratio(_VM_DISK_EXTS) > 0.2 or _size_ratio(_VM_DISK_EXTS) > 0.4:
@@ -5491,52 +5492,71 @@ def _classify_by_content(children: list[Finding]):
     # high-priority absorber that swallowed the cache entity inside it.
     if model_count / total > 0.2 or model_size / total_sz > 0.4:
         return "ai_models"
-    
-    # Images
-    if _ratio(_IMAGE_EXTS) > 0.5 or _size_ratio(_IMAGE_EXTS) > 0.7:
-        # Check for photogrammetry datasets (mix of images + point clouds)
-        if _ratio(_PHOTOGRAMMETRY_EXTS) > 0.1:
-            return "dataset"
-        return "photo_collection"
-    
-    # Videos
-    if _ratio(_VIDEO_EXTS) > 0.5 or _size_ratio(_VIDEO_EXTS) > 0.7:
-        return "video_collection"
-    
-    # Audio
-    if _ratio(_AUDIO_EXTS) > 0.5 or _size_ratio(_AUDIO_EXTS) > 0.7:
-        return "audio_collection"
-    
-    # Mixed Media (if has both images and videos)
-    if (_ratio(_IMAGE_EXTS) > 0.2 and _ratio(_VIDEO_EXTS) > 0.2) or \
-       (_size_ratio(_IMAGE_EXTS) > 0.3 and _size_ratio(_VIDEO_EXTS) > 0.3):
-        return "media_collection"
-    
-    # Documents
-    if _ratio(_DOC_EXTS) > 0.5 or _size_ratio(_DOC_EXTS) > 0.7:
-        return "document_folder"
-    
-    # Archives
-    if _ratio(_ARCHIVE_EXTS) > 0.5:
-        return "archive_group"
-    
+
+    # Every other kind first has to clear its own bar, by count or by bytes;
+    # of those that do, the one holding the most bytes names the folder. The
+    # order of the questions used to decide it instead: a 4 GB .zip beside a
+    # few small files got no type (archives were never weighed), and nine
+    # 100 MB PDFs beside ten small photos were a photo collection because
+    # images were asked about first.
+    #
+    # Bytes alone do not speak for a source tree: one big archive among a
+    # repository's files once made a folder of repositories an "archive
+    # collection" (see _plurality_content_type). There a kind needs its count.
+    bytes_speak = not _looks_like_source_tree(files)
+
+    def _clears(ext_set: set, count_bar: float, size_bar: float | None) -> bool:
+        if _ratio(ext_set) > count_bar:
+            return True
+        return (size_bar is not None and bytes_speak
+                and _size_ratio(ext_set) > size_bar)
+
     # Installers — counted per file, not per extension: an .exe only counts
     # when its name shows installer intent (_looks_like_installer_file), so a
     # folder of program executables is not read as a pile of installers.
-    installer_like = sum(1 for f in files
-                         if _looks_like_installer_file(f.name, f.extension))
-    if installer_like / total > 0.4:
-        return "installer_group"
-    
-    # Databases
-    if _ratio(_DATABASE_EXTS) > 0.3 or _size_ratio(_DATABASE_EXTS) > 0.5:
-        return "database"
-    
-    # Backups
-    if _ratio(_BACKUP_EXTS) > 0.3:
-        return "backup_group"
-    
-    # Logs
+    installers = [f for f in files
+                  if _looks_like_installer_file(f.name, f.extension)]
+
+    # (type, bytes it holds), in the old order, which still breaks ties.
+    candidates: list[tuple[str, int]] = []
+    photos = _clears(_IMAGE_EXTS, 0.5, 0.7)
+    videos = _clears(_VIDEO_EXTS, 0.5, 0.7)
+    if photos:
+        # Photogrammetry datasets mix images with point clouds.
+        candidates.append(("dataset" if _ratio(_PHOTOGRAMMETRY_EXTS) > 0.1
+                           else "photo_collection",
+                           _size_ratio(_IMAGE_EXTS)))
+    if videos:
+        candidates.append(("video_collection", _size_ratio(_VIDEO_EXTS)))
+    if _clears(_AUDIO_EXTS, 0.5, 0.7):
+        candidates.append(("audio_collection", _size_ratio(_AUDIO_EXTS)))
+    # Mixed media: images and videos together, when neither is enough alone.
+    if not photos and not videos and (
+            (_ratio(_IMAGE_EXTS) > 0.2 and _ratio(_VIDEO_EXTS) > 0.2)
+            or (bytes_speak and _size_ratio(_IMAGE_EXTS) > 0.3
+                and _size_ratio(_VIDEO_EXTS) > 0.3)):
+        candidates.append(("media_collection",
+                           _size_ratio(_IMAGE_EXTS | _VIDEO_EXTS)))
+    if _clears(_DOC_EXTS, 0.5, 0.7):
+        candidates.append(("document_folder", _size_ratio(_DOC_EXTS)))
+    if _clears(_ARCHIVE_EXTS, 0.5, 0.7):
+        candidates.append(("archive_group", _size_ratio(_ARCHIVE_EXTS)))
+    if len(installers) / total > 0.4:
+        candidates.append(("installer_group",
+                           sum(f.size_bytes for f in installers) / total_sz))
+    if _clears(_DATABASE_EXTS, 0.3, 0.5):
+        candidates.append(("database", _size_ratio(_DATABASE_EXTS)))
+    if _clears(_BACKUP_EXTS, 0.3, None):
+        candidates.append(("backup_group", _size_ratio(_BACKUP_EXTS)))
+    if candidates:
+        best_type, best_share = candidates[0]
+        for etype, share in candidates[1:]:
+            if share > best_share:
+                best_type, best_share = etype, share
+        return best_type
+
+    # Logs stay a last resort, as they always were: log_folder can be Safe,
+    # so bytes must never let it win over a kind that cleared its own bar.
     if _ratio(_LOG_EXTS) > 0.5:
         return "log_folder"
     
