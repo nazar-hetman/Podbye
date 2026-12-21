@@ -2226,7 +2226,6 @@ def _emit_proven_components(ctx: "_DetectionContext", root: str) -> int:
 
         ent = _build_entity(ctx, comp.path, comp.label, comp.entity_type,
                             ctx.sample(norm), reason)
-        ent.evidence = "structure"
         ent.component_rule_id = comp.rule_id
         ent.confidence_score = 0.9
         fc = ctx.claim(norm)
@@ -2283,7 +2282,6 @@ def _apply_component_roles(entities: list) -> int:
                 f"over the network when they are next needed. Verified by "
                 f"{comp.evidence}.")
             e.__post_init__()
-            e.evidence = "structure"
             e.component_rule_id = comp.rule_id
             e.confidence_score = 0.9
             changed += 1
