@@ -1701,5 +1701,6 @@
   "{n} items · {size}.__one": "{n} element · {size}",
   "Checking the Recycle Bin…": "Sprawdzanie Kosza…",
   "You can empty the Recycle Bin when the cleanup is finished.": "Kosz można opróżnić po zakończeniu czyszczenia.",
-  "You can empty the Recycle Bin when the analysis is finished.": "Kosz można opróżnić po zakończeniu analizy."
+  "You can empty the Recycle Bin when the analysis is finished.": "Kosz można opróżnić po zakończeniu analizy.",
+  "{count:,} duplicate groups": "grupy duplikatów: {count:,}"
 }

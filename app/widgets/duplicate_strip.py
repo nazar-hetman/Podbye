@@ -1,9 +1,9 @@
 """What the duplicate comparison is reading, and how to stop it.
 
-It runs for minutes after the scan has said it is complete, and used to show
-only a count in the sidebar. A USB drive was read for hours without Podbye
-naming the drive. This strip sits above every screen while files are being
-read, and says afterwards which drives were left out.
+It can run for minutes and used to show only a count in the sidebar. A USB
+drive was read for hours without Podbye naming the drive. On Analyze this sits
+under the stage it belongs to; on the other screens it is a strip on top while
+files are being read. Afterwards it says which drives were left out.
 """
 from __future__ import annotations
 
@@ -65,6 +65,15 @@ def progress_line(progress: Progress | None) -> str:
     return f"{line} · {left}" if left else line
 
 
+def stage_figure(progress: Progress | None) -> str:
+    """The few characters that fit a pipeline stage."""
+    if progress is None:
+        return ""
+    if progress.phase == READING:
+        return f"{drive_name(progress.drive)} {int(100 * share(progress))}%"
+    return f"{progress.files:,}/{progress.total_files:,}"
+
+
 def result_line(result: Result, asked: str, added: int) -> str:
     """What a finished comparison has to say, or "" when there is nothing.
 
@@ -99,10 +108,11 @@ def result_line(result: Result, asked: str, added: int) -> str:
 class DuplicateStrip(QFrame):
     """Reads everything it shows from the Analyze screen, which owns the work."""
 
-    def __init__(self, analyze, parent=None):
+    def __init__(self, analyze, parent=None, stage: bool = False):
         super().__init__(parent)
         self._analyze = analyze
-        self._screen = ""
+        self._stage = stage           # the copy inside Analyze's pipeline
+        self._screen = "Analyze" if stage else ""
         self._dismissed = None        # the result that was closed on Findings
         self._offers: list[QPushButton] = []
         self.setObjectName("PanelAlt")
@@ -111,7 +121,7 @@ class DuplicateStrip(QFrame):
         outer.setSpacing(0)
         body = QWidget()
         row = QHBoxLayout(body)
-        row.setContentsMargins(22, 8, 22, 8)
+        row.setContentsMargins(*((12, 8, 12, 8) if stage else (22, 8, 22, 8)))
         row.setSpacing(8)
         words = QVBoxLayout()
         words.setSpacing(2)
@@ -154,7 +164,7 @@ class DuplicateStrip(QFrame):
             style_button(button, "small")
         self.bar.setStyleSheet(
             f"QProgressBar {{ border: none; background: {palette.get('bg_deep', '#080d0a')}; "
-            f"min-height: 3px; max-height: 3px; }}"
+            f"height: 3px; min-height: 3px; max-height: 3px; }}"
             f"QProgressBar::chunk {{ background: {palette.get('accent', '#7cc596')}; }}")
 
     # ── what to show ──────────────────────────────────────────────
@@ -164,7 +174,9 @@ class DuplicateStrip(QFrame):
         self.refresh()
 
     def refresh(self):
-        if self._analyze.duplicate_activity():
+        if self._screen == "Analyze" and not self._stage:
+            self.hide()               # the pipeline there has its own
+        elif self._analyze.duplicate_activity():
             self._show_running()
         else:
             self._show_result()

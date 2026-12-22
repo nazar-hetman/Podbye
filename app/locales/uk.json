@@ -1949,5 +1949,6 @@
   "{n} items · {size}.__one": "{n} елемент · {size}",
   "Checking the Recycle Bin…": "Перевіряємо Кошик…",
   "You can empty the Recycle Bin when the cleanup is finished.": "Очистити Кошик можна буде після завершення прибирання.",
-  "You can empty the Recycle Bin when the analysis is finished.": "Очистити Кошик можна буде після завершення аналізу."
+  "You can empty the Recycle Bin when the analysis is finished.": "Очистити Кошик можна буде після завершення аналізу.",
+  "{count:,} duplicate groups": "груп дублікатів: {count:,}"
 }

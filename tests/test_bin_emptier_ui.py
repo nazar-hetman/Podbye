@@ -144,13 +144,14 @@ def test_two_requests_during_one_query_ask_windows_once_more(qapp, monkeypatch):
     assert len(calls) == 2 and answers == [(2, 1)]
 
 
-@pytest.mark.parametrize("work", ["checking", "cleaning", "analysis"])
+@pytest.mark.parametrize("work", ["checking", "cleaning", "analysis", "comparing"])
 def test_the_bin_cannot_be_emptied_while_other_work_runs(screen, qapp, monkeypatch, work):
     _measured(qapp)
     assert screen._btn_empty_bin.isEnabled()
     monkeypatch.setattr(QMessageBox, "question",
                         lambda *a, **k: pytest.fail("asked during other work"))
-    state = SimpleNamespace(is_analysis_active=work == "analysis")
+    state = SimpleNamespace(is_analysis_active=work == "analysis",
+                            current_phase="duplicates" if work == "comparing" else "complete")
     screen.set_scan_state(state)
     screen._state = {"checking": _VERIFYING, "cleaning": _CLEANING}.get(work, _READY)
     screen._update_bin_button()
@@ -162,6 +163,7 @@ def test_the_bin_cannot_be_emptied_while_other_work_runs(screen, qapp, monkeypat
 
     # It ends elsewhere, with no signal to this screen.
     state.is_analysis_active, screen._state = False, _READY
+    state.current_phase = "complete"
     assert screen._bin_timer.isActive()
     screen._bin_timer.timeout.emit()
     assert screen._btn_empty_bin.isEnabled() and not screen._bin_timer.isActive()

@@ -972,7 +972,9 @@ class QuickCleanupScreen(QWidget):
         if (self._state in (_VERIFYING, _CLEANING)
                 or self._worker is not None and self._worker.isRunning()):
             return tr("You can empty the Recycle Bin when the cleanup is finished.")
-        if self._scan_state is not None and self._scan_state.is_analysis_active:
+        if self._scan_state is not None and (
+                self._scan_state.is_analysis_active
+                or self._scan_state.current_phase == "duplicates"):
             return tr("You can empty the Recycle Bin when the analysis is finished.")
         return ""
 

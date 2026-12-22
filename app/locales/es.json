@@ -1692,5 +1692,6 @@
   "{n} items · {size}.__one": "{n} elemento · {size}",
   "Checking the Recycle Bin…": "Comprobando la Papelera…",
   "You can empty the Recycle Bin when the cleanup is finished.": "Podrás vaciar la Papelera cuando termine la limpieza.",
-  "You can empty the Recycle Bin when the analysis is finished.": "Podrás vaciar la Papelera cuando termine el análisis."
+  "You can empty the Recycle Bin when the analysis is finished.": "Podrás vaciar la Papelera cuando termine el análisis.",
+  "{count:,} duplicate groups": "{count:,} grupos de duplicados"
 }

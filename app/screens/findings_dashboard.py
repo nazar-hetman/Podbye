@@ -7331,7 +7331,7 @@ class FindingsDashboard(QWidget):
         # Once entities are ready, switch to dashboard even if AI is running
         elif phase in ("filesystem", "entity_detection") or (is_active and not has_entities):
             self._show_loading(phase)
-        elif has_entities or phase in ("ai_classification", "complete"):
+        elif has_entities or phase in ("duplicates", "ai_classification", "complete"):
             self._show_dashboard()
         elif self._scan_state.display_count() > 0:
             # Findings exist but no entities (e.g. restored session) — show dashboard

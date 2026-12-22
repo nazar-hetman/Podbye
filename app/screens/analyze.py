@@ -38,6 +38,7 @@ def _get_stages_smart():
         (tr("Enumerate paths"), "paths"),
         (tr("Scan & categorize"), "scan"),
         (tr("Entity detection"), "entity"),
+        (tr("Duplicate comparison"), "duplicates"),
         (tr("AI explanations"), "ai"),
     ]
 
@@ -225,7 +226,8 @@ class AnalyzeScreen(QWidget):
         self._entity_phase = ""
         
         # Pipeline state tracking for proper button state management
-        # States: idle, scanning_filesystem, grouping_entities, ai_classifying, complete, stopped
+        # States: idle, scanning_filesystem, grouping_entities, comparing_duplicates,
+        # ai_classifying, complete, stopped
         self._pipeline_state = "idle"
         self._filesystem_complete = False
         self._grouping_complete = False
@@ -242,11 +244,14 @@ class AnalyzeScreen(QWidget):
             scan_state.analysis_failed.connect(self._on_analysis_failed)
             scan_state.scan_phase_changed.connect(self._on_shared_phase_changed)
             scan_state.session_restored.connect(self._restore_view_from_state)
+            scan_state.session_restored.connect(self._duplicate_stage.refresh)
         self._restore_view_from_state()
 
     def _on_shared_phase_changed(self, phase, _message):
         if phase == "complete" and self._pipeline_state == "ai_classifying":
             self._on_ai_queue_finished()
+        elif phase == "complete" and self._pipeline_state == "comparing_duplicates":
+            self._finish_without_ai()
 
     def _on_analysis_failed(self, message: str):
         self._stop_scan()
@@ -307,7 +312,8 @@ class AnalyzeScreen(QWidget):
                 metric = str(statuses.count("ready"))
             else:
                 metric = tr("Not run")
-            self._chips[3].set_state("done", metric)
+            self._chips[-1].set_state("done", metric)
+            self._show_duplicate_chip()
             self._scan_bar.setValue(100)
             self._scan_prog_lbl.setText("100%")
             self._ai_prog_lbl.setText(metric)
@@ -634,6 +640,14 @@ class AnalyzeScreen(QWidget):
         self._time_holder = time_holder
 
         pipe_lay.addLayout(self._metrics_grid)
+
+        # Under its stage: what is being read, Pause and Stop, and afterwards
+        # which drives were left out. Other screens show the same strip on top.
+        from app.widgets.duplicate_strip import DuplicateStrip
+        self._duplicate_stage = DuplicateStrip(self, stage=True)
+        self.duplicate_activity_changed.connect(self._duplicate_stage.refresh)
+        self.duplicate_activity_changed.connect(self._show_duplicate_chip)
+        pipe_lay.addWidget(self._duplicate_stage)
         self._pipeline_content = content
         content.installEventFilter(self)
         layout.addWidget(pipe_panel)
@@ -799,7 +813,8 @@ class AnalyzeScreen(QWidget):
         stages_width = sum(widths) + 6 * max(0, len(widths) - 1)
         stacked = (stages_width + self._metrics_row.sizeHint().width()
                    + self._time_holder.width() + 24 > room)
-        columns = 2 if stages_width > room else 4
+        columns = next((n for n in (len(widths), 3) if sum(
+            max(widths[i::n], default=0) for i in range(n)) + 6 * (n - 1) <= room), 2)
         arrangement = (stacked, columns)
         if arrangement == getattr(self, "_pipeline_arrangement", None):
             return
@@ -1214,6 +1229,11 @@ class AnalyzeScreen(QWidget):
     def _stop_scan(self):
         """Full stop: cancel filesystem scan + entity detection + AI queue, preserve partial results."""
         self._feed.add_line("[scan] stop requested")
+        if self._pipeline_state == "comparing_duplicates":
+            # The scan is whole and grouped. Only the extras end here.
+            self._stop_duplicate_detection()
+            self._scan_state.stop_ai_queue()
+            return
         
         # Set pipeline state to stopped
         self._pipeline_state = "stopped"
@@ -1507,6 +1527,26 @@ class AnalyzeScreen(QWidget):
     def stop_duplicates(self):
         self._stop_duplicate_detection()
 
+    def _show_duplicate_chip(self):
+        """The stage's own figure: how far it is, or how it ended."""
+        if "duplicates" not in self._chip_keys:
+            return
+        chip = self._chips[self._chip_keys.index("duplicates")]
+        if self.duplicate_activity():
+            from app.widgets.duplicate_strip import stage_figure
+            worker, progress = self.duplicate_work()
+            chip.set_state("active", tr("Stopping…") if worker.cancel_requested
+                           else tr("Paused") if worker.is_paused else stage_figure(progress))
+            return
+        if self._pipeline_state not in ("complete", "ai_classifying", "stopped"):
+            return
+        from app.services.duplicate_detector import DONE
+        result = self.duplicate_result()[0]
+        groups = sum(e.entity_type == "duplicate_group" for e in self._scan_state.entities)
+        chip.set_state("done", tr("Stopped") if result is not None and result.outcome != DONE
+                       else tr("{count:,} duplicate groups", count=groups)
+                       if result is not None or groups else tr("Not run"))
+
     def compare_drive(self, drive: str):
         """Read *drive* as well, which the automatic comparison left out."""
         result = self.duplicate_result()[0]
@@ -1609,6 +1649,7 @@ class AnalyzeScreen(QWidget):
                 self._chips[2].set_state("active", tr("Grouping results…"))
                 self._set_badge(tr("Scanning"), "running")
                 self._feed.add_line("[scan] filesystem complete · starting entity grouping…")
+                self._scan_state.duplicates_first = True
                 # Switch bar from indeterminate to determinate at 0%
                 # Entity detection will drive it to 100% with real file counts
                 _set_determinate(self._scan_bar, 0, "#7cc596")
@@ -1662,7 +1703,7 @@ class AnalyzeScreen(QWidget):
                 # neither _on_entities_ready nor _on_ai_queue_finished will ever
                 # fire. Finish the pipeline here or the elapsed timer ticks
                 # forever and the state stays stuck in "ai_classifying".
-                self._chips[3].set_state("done", tr("Not run"))
+                self._chips[-1].set_state("done", tr("Not run"))
                 self._mark_ai_skipped()
                 self._ai_complete = True
                 self._pipeline_state = "complete"
@@ -1714,7 +1755,7 @@ class AnalyzeScreen(QWidget):
         """Set up AI progress display when queue starts."""
         if mode is None:
             mode = self._current_scan_mode()
-        self._chips[3].set_state("active")
+        self._chips[-1].set_state("active")
         self._set_badge(tr("AI Active"), "running")
         self._ai_poll.start()
 
@@ -1734,7 +1775,7 @@ class AnalyzeScreen(QWidget):
         stopped = self._scan_state.current_phase == "stopped"
 
         self._grouping_complete = True
-        self._pipeline_state = "stopped" if stopped else "ai_classifying"
+        self._pipeline_state = "stopped" if stopped else "comparing_duplicates"
         self._chips[2].set_state(
             "done", tr("{count:,} grouped results", count=entity_count))
         if not stopped:
@@ -1755,26 +1796,38 @@ class AnalyzeScreen(QWidget):
             self._reset_scan_button()
             return
 
-        ai = self._scan_state.ai_explainer
-        self._wire_ai_signals()
+        self._start_duplicate_detection()
+        if self._dup_worker is None:
+            self._duplicate_stage_over()        # nothing to compare
+        else:
+            self._scan_state.save_results_so_far()
 
+    def _duplicate_stage_over(self):
+        """Compared, stopped or given up: the run goes on to the AI either way."""
+        self._wire_ai_signals()
+        self._scan_state.finish_duplicates()
+        if self._pipeline_state != "comparing_duplicates":
+            return                              # it reported itself complete
+        ai = self._scan_state.ai_explainer
         if ai and ai.is_running:
             self._pipeline_state = "ai_classifying"
             self._activate_ai_ui("smart")
             self._feed.add_line("[ai] AI classification in progress…")
-        elif ai and not ai.is_running:
-            self._ai_complete = True
-            self._pipeline_state = "complete"
-            self._update_findings_title()
-            self._chips[3].set_state("done", tr("Not run"))
-            self._mark_ai_skipped()
-            self._set_badge(tr("Complete"), "completed")
-            self._elapsed_timer.stop()
-            self._feed.add_line(f"[smart] analysis complete · {entity_count} entities")
-            self._reset_scan_button()
-            self._scan_state.save_session_final("completed", background_large=True)
+        else:
+            self._finish_without_ai()
 
-        self._start_duplicate_detection()
+    def _finish_without_ai(self):
+        self._ai_complete = True
+        self._pipeline_state = "complete"
+        self._update_findings_title()
+        self._chips[-1].set_state("done", tr("Not run"))
+        self._mark_ai_skipped()
+        self._set_badge(tr("Complete"), "completed")
+        self._elapsed_timer.stop()
+        self._feed.add_line(
+            f"[smart] analysis complete · {self._scan_state.entity_count} entities")
+        self._reset_scan_button()
+        self._scan_state.save_session_final("completed", background_large=True)
 
     def _start_duplicate_detection(self, include=(), asked: str = ""):
         """Compare large files in the background, after grouping or on request.
@@ -1842,7 +1895,10 @@ class AnalyzeScreen(QWidget):
         self._dup_worker = None
         self._dup_context = self._dup_progress = None
         worker.deleteLater()
-        if not self._scan_active and not getattr(self.window(), "_shutting_down", False):
+        closing = getattr(self.window(), "_shutting_down", False)
+        if self._pipeline_state == "comparing_duplicates" and not closing:
+            self._duplicate_stage_over()
+        if not self._scan_active and not closing:
             self._btn_scan.setEnabled(bool(self._selected_folder))
         self.duplicate_activity_changed.emit()
 
@@ -1859,15 +1915,15 @@ class AnalyzeScreen(QWidget):
             self._refresh_header_meta()
             return
         self._tick_ai_progress()  # final update
-        self._chips[3].set_state("done")
+        self._chips[-1].set_state("done")
         self._ai_bar.setValue(100)
         self._ai_prog_lbl.setText("100%")
         if ai and ai._cancel.is_set():
-            self._chips[3].set_state("done", tr("Stopped"))
+            self._chips[-1].set_state("done", tr("Stopped"))
             self._ai_bar.setValue(int(100 * ai._total_done / max(1, ai._total_queued)))
             self._ai_prog_lbl.setText(tr("Stopped"))
         elif ai and getattr(ai, "_run", None) and not ai._run.completed:
-            self._chips[3].set_state("done", tr("Not run"))
+            self._chips[-1].set_state("done", tr("Not run"))
             self._ai_bar.setValue(0)
             self._ai_prog_lbl.setText(tr("Not run"))
         
@@ -1962,7 +2018,7 @@ class AnalyzeScreen(QWidget):
             if failed > 0:
                 parts.append(tr("{count} unavailable", count=failed))
             self._ai_queue_lbl.setText(" · ".join(parts))
-            self._chips[3].set_state("active", f"{done}/{total}")
+            self._chips[-1].set_state("active", f"{done}/{total}")
             # Show retry button when there are failures and queue is idle
             self._btn_retry_ai.setVisible(failed > 0 and active == 0)
         else:

@@ -618,6 +618,9 @@ class PodbyeWindow(QMainWindow):
         self._sidebar.update_status(status=self._shell_status_text())
         self._topbar.set_right_text(right)
         self._duplicate_strip.refresh()
+        analyze = self._screens.get("Analyze")
+        if analyze is not None:
+            analyze._duplicate_stage.refresh()
         self._sync_tray()
 
     def _sync_tray(self):

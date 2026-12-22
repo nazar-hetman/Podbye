@@ -304,7 +304,12 @@ class ScanState(QObject):
         self._skipped_entries: list[dict] = []  # {path, name, reason, description}
         
         # Scan phase tracking
-        self._current_phase: str = "idle"  # idle, filesystem, entity_detection, ai_classification, complete
+        # idle, filesystem, entity_detection, duplicates, ai_classification, complete
+        self._current_phase: str = "idle"
+        # Set by the screen that will compare duplicates once grouping is done.
+        # The AI queue, or the end of the run, then waits for finish_duplicates().
+        self.duplicates_first = False
+        self._after_duplicates: tuple | None = None
         self._entity_detection_running: bool = False
         self._entity_detection_cancelled: bool = False
         self._entity_threads: set[threading.Thread] = set()
@@ -781,10 +786,42 @@ class ScanState(QObject):
         """Cancel AI explanation queue."""
         if self._ai_explainer:
             self._ai_explainer.stop()
+        if self._after_duplicates is not None:
+            self._after_duplicates = None
+            self._set_phase("complete", "storage analysis complete · AI not started")
         if self._pending_bulk_ai == (self._analysis_generation, self._session_id):
             self._pending_bulk_ai = None
             if self._current_phase == "ai_classification":
                 self._set_phase("complete", "storage analysis complete · AI cancelled before starting")
+
+    def _grouping_done(self, message: str, explain: list | None):
+        """Go on after grouping: duplicates first, then *explain*, then complete."""
+        if self.duplicates_first and self._findings:
+            self._after_duplicates = (self._analysis_generation, self._session_id,
+                                      message, explain)
+            self._set_phase("duplicates", f"{len(self._entities)} entities")
+        elif explain:
+            self._set_phase("ai_classification",
+                            f"{len(self._entities)} entities · AI starting...")
+            self._ai_explainer.enqueue_entities(explain)
+            self._start_bulk_ai_run(self._run_mode)
+        else:
+            self._set_phase("complete", message)
+
+    def finish_duplicates(self):
+        """The comparison ended, however it did. Start what was waiting for it."""
+        waiting, self._after_duplicates = self._after_duplicates, None
+        self.duplicates_first = False
+        if not waiting or waiting[:2] != (self._analysis_generation, self._session_id):
+            return
+        message, explain = waiting[2:]
+        # The user could clean up, or turn explanations off, in the meantime.
+        if explain and self._settings_store.get("ai_findings_enabled", True):
+            here = {id(entity) for entity in self._entities}
+            explain = [entity for entity in explain if id(entity) in here]
+        else:
+            explain = None
+        self._grouping_done(message, explain)
 
     # ── Lifecycle ────────────────────────────────────────────
 
@@ -809,7 +846,7 @@ class ScanState(QObject):
     def clear(self):
         """Clear all findings and caches."""
         self._analysis_generation += 1
-        self._bulk_ai_run = self._pending_bulk_ai = None
+        self._bulk_ai_run = self._pending_bulk_ai = self._after_duplicates = None
         self.stop_ai_queue()
         self._scan_error = ""
         self._findings.clear()
@@ -1251,7 +1288,7 @@ class ScanState(QObject):
         self.log_line.emit(
             f"[smart] resume: no new files found · reusing {n} restored entities"
         )
-        self._set_phase("complete", f"{n} entities · resumed from session")
+        self._grouping_done(f"{n} entities · resumed from session", None)
         self.entities_ready.emit()
 
     def _run_entity_detection(self):
@@ -1503,17 +1540,15 @@ class ScanState(QObject):
                 _log.debug(f"[ai]    Queue size: {len(explainable)} entities")
                 _log.debug(f"[ai]    Model: {model}")
                 _log.debug(f"[ai]    Language: {lang}")
-                self._set_phase("ai_classification", f"{n_entities} entities · AI starting...")
-                # Enqueue entities and start AI queue with run_mode
-                self._ai_explainer.enqueue_entities(explainable)
-                self._start_bulk_ai_run(self._run_mode)
-                _log.debug("[ai] [LIFECYCLE] Step 6b: AI queue started successfully")
+                self._grouping_done(f"{n_entities} entities", explainable)
             else:
                 _log.debug(f"[ai] [LIFECYCLE] Step 6a: AI skipped · {skip_reason}")
                 # Stopped stays stopped. Marking it complete would present a
                 # map built from a walk that never finished as a whole one.
-                self._set_phase("stopped" if cancelled else "complete",
-                                f"{n_entities} entities · {skip_reason}")
+                if cancelled:
+                    self._set_phase("stopped", f"{n_entities} entities · {skip_reason}")
+                else:
+                    self._grouping_done(f"{n_entities} entities · {skip_reason}", None)
             
             # CRITICAL: Emit entities_ready to trigger Findings dashboard refresh
             _log.debug("[smart] [LIFECYCLE] Step 7: Emitting entities_ready signal...")
@@ -1759,6 +1794,13 @@ class ScanState(QObject):
                 break
             t.join(remaining)
         return not any(t.is_alive() for t in pending)
+
+    def save_results_so_far(self):
+        """Put a grouped scan on disk before a stage that can take long.
+
+        Without the History entry, which counts one run each time it is made.
+        """
+        self._save_session_background("completed", lightweight=False)
 
     def save_session_final(self, status: str = "completed",
                            background_large: bool = False):

@@ -1952,5 +1952,6 @@
   "{n} items · {size}.__one": "{n} élément · {size}",
   "Checking the Recycle Bin…": "Vérification de la Corbeille…",
   "You can empty the Recycle Bin when the cleanup is finished.": "Vous pourrez vider la Corbeille une fois le nettoyage terminé.",
-  "You can empty the Recycle Bin when the analysis is finished.": "Vous pourrez vider la Corbeille une fois l’analyse terminée."
+  "You can empty the Recycle Bin when the analysis is finished.": "Vous pourrez vider la Corbeille une fois l’analyse terminée.",
+  "{count:,} duplicate groups": "{count:,} groupes de doublons"
 }

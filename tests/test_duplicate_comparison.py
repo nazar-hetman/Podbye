@@ -399,10 +399,14 @@ def test_a_drive_left_out_is_named_and_offered(strip):
     assert strip._analyze.calls == [("compare_drive", "F:\\")]
     strip.btn_close.click()
     assert strip.isHidden()
-    strip.show_on("Analyze")
-    assert not strip.isHidden(), "closed on Findings, still to be found on Analyze"
-    strip.show_on("Home")
-    assert strip.isHidden()
+    for screen in ("Analyze", "Home"):
+        strip.show_on(screen)
+        assert strip.isHidden()
+    in_pipeline = ds.DuplicateStrip(strip._analyze, stage=True)
+    in_pipeline.refresh()
+    assert not in_pipeline.isHidden(), "closed on Findings, still to be found on Analyze"
+    assert in_pipeline.btn_close.isHidden()
+    in_pipeline.deleteLater()
 
 
 def test_a_lost_drive_is_said_as_that(strip):
