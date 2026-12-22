@@ -50,8 +50,8 @@ from app.models.detail_actions import (
     PRIMARY_NONE, PRIMARY_OPEN_BIN, PRIMARY_SHOW_UNINSTALLER, PRIMARY_RECYCLE,
     PRIMARY_RECYCLE_PARTS, PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
     BinOutlook, bin_outlook, can_look_deeper, generated_parts,
-    parts_to_remove, primary_action, rebuild_confirmed, refusal_text,
-    together_outlook)
+    only_permanently, parts_to_remove, permanent_text, primary_action,
+    rebuild_confirmed, refusal_text, together_outlook)
 from app.models import finding_case
 from app.models.item_key import answer_key, item_key
 from app.models.ai_answers import DETAILED, answers_of
@@ -2351,6 +2351,7 @@ class _PreallocDetailPanel(QWidget):
         self._stance = AGREES
         self._generated: list = []
         self._bin_outlook = BinOutlook()
+        self._for_good = False      # only permanent deletion could remove this
         self._current_path: str = ""
         self._current_entity: dict = {}
         self._current_signature: tuple = ()
@@ -2918,6 +2919,10 @@ class _PreallocDetailPanel(QWidget):
         elif offered:
             self._bin_outlook = bin_outlook(self._as_ticked(entity))
         outlook = self._bin_outlook
+        # What no Recycle Bin can take is offered as what it is.
+        self._for_good = outlook.refused and only_permanently(
+            parts if destructive == "parts" else [self._as_ticked(entity)]
+            if destructive == "recycle" else [])
         self._primary = primary = self._decide_primary(entity)
 
         parts_size = _format_size(sum(deletion_scope_bytes(p) for p in parts))
@@ -2927,6 +2932,7 @@ class _PreallocDetailPanel(QWidget):
             PRIMARY_SHOW_UNINSTALLER: tr("Show its uninstaller"),
             PRIMARY_RECYCLE_PARTS: (
                 tr("Move parts to Recycle Bin") if not parts else
+                tr("Delete permanently…") + f" · {parts_size}" if self._for_good else
                 tr_count("Move {n} ticked parts to Recycle Bin · {size}", len(parts),
                          singular="Move {n} ticked part to Recycle Bin · {size}",
                          n=len(parts), size=parts_size) if chosen else
@@ -2938,7 +2944,7 @@ class _PreallocDetailPanel(QWidget):
                 singular="Review {n} generated part", n=len(self._generated)),
         }.get(primary, "")
         self._btn_primary.setText(label)
-        refused = outlook.refused
+        refused = outlook.refused and not self._for_good
         self._btn_primary.setEnabled(primary != PRIMARY_RECYCLE_PARTS
                                      or bool(parts) and not blocked and not refused)
 
@@ -2946,6 +2952,7 @@ class _PreallocDetailPanel(QWidget):
         if self._there_now[0] and self._there_now[0] == entity.get("path", ""):
             size = min(size, self._there_now[1])
         text = (tr("Remove program folder…") if destructive == "folder"
+                else tr("Delete permanently…") if self._for_good
                 else tr("Move to Recycle Bin"))
         self._btn_recycle.setText(
             f"{text} · {_format_size(size)}" if size > 0 else text)
@@ -2955,7 +2962,7 @@ class _PreallocDetailPanel(QWidget):
         lead = primary == PRIMARY_RECYCLE
         style_button(self._btn_recycle, "main" if lead else "danger")
         style_button(self._btn_primary, "danger" if primary == PRIMARY_RECYCLE_PARTS
-                     and self._stance == MORE_CAREFUL else "main")
+                     and (self._for_good or self._stance == MORE_CAREFUL) else "main")
         self._answers.set_stance(
             tr("More careful than Podbye's own rules, so removing this is not "
                "the suggested step any more.") if self._stance == MORE_CAREFUL else
@@ -2964,7 +2971,7 @@ class _PreallocDetailPanel(QWidget):
         self._bottom_lbl.setText(bottom_line(
             entity, action=_entity_actionability(entity),
             lead=self._rules_lead(entity), blocked=bool(blocked),
-            refused=refused, stance=self._stance) if entity else "")
+            refused=outlook.refused, stance=self._stance) if entity else "")
         self._offer_steps(entity, destructive, blocked, parts, nothing_ticked)
 
         # The card's heading says what the list under it is. What a button does
@@ -2989,9 +2996,12 @@ class _PreallocDetailPanel(QWidget):
                      parts: list, nothing_ticked: bool):
         """Show each button that applies, with its own line under it."""
         primary, outlook = self._primary, self._bin_outlook
-        off = blocked or (refusal_text(outlook) if outlook.refused else "")
-        in_bin = tr("Moves to the Recycle Bin. You can usually restore it from "
-                    "there, but Windows may remove old items when the bin is full.")
+        off = blocked or (refusal_text(outlook)
+                          if outlook.refused and not self._for_good else "")
+        in_bin = permanent_text(outlook) if self._for_good else tr(
+            "Moves to the Recycle Bin. You can usually restore it from "
+            "there, but Windows may remove old items when the bin is full.")
+        warn = "review" if self._for_good else "text_dim"
 
         if primary == PRIMARY_RECYCLE_PARTS:
             choice = self._parts_choice()
@@ -3020,7 +3030,8 @@ class _PreallocDetailPanel(QWidget):
         about_parts = bool(off) and primary == PRIMARY_RECYCLE_PARTS
         self._primary_step.offer(
             bool(self._btn_primary.text()), does,
-            "review" if about_parts else "text_dim", shrink=about_parts)
+            "review" if about_parts else
+            warn if primary == PRIMARY_RECYCLE_PARTS else "text_dim", shrink=about_parts)
 
         self._btn_uninstall.setEnabled(destructive == "uninstall" and not blocked)
         self._uninstall_step.offer(
@@ -3038,7 +3049,7 @@ class _PreallocDetailPanel(QWidget):
             does = tr("Tick the files you want to remove.") if nothing_ticked else in_bin
         self._recycle_step.offer(
             destructive in ("recycle", "folder"), off or does,
-            "review" if off else "text_dim", shrink=bool(off))
+            "review" if off else warn, shrink=bool(off))
 
     def _on_recycle(self):
         if self._current_entity and self._recycle_cb:
@@ -5835,7 +5846,7 @@ class CategoryDetailView(QFrame):
         which fits, push the first ones out of the bin for good.
         """
         outlook = together_outlook(items)
-        if not outlook.refused:
+        if not outlook.refused or only_permanently(items):
             return True
         QMessageBox.information(
             self, tr("Nothing was moved"),
@@ -5934,6 +5945,8 @@ class CategoryDetailView(QFrame):
         if (not self._fits_the_bin(items)
                 or self._scan_state.session_context != context):
             return False
+        if together_outlook(items).refused:
+            return self._delete_for_good(items, context)
         def _log(msg: str):
             if hasattr(self._scan_state, "log_line"):
                 self._scan_state.log_line.emit(msg)
@@ -5953,7 +5966,27 @@ class CategoryDetailView(QFrame):
             parent=self,
         )
         dlg.exec()
-        result = dlg.cleanup_result()
+        return self._show_cleaned(dlg.cleanup_result(), context)
+
+    def _delete_for_good(self, items: list[dict], context) -> bool:
+        """Ask about, and then delete, what no Recycle Bin can take."""
+        from app.screens.permanent_cleanup import PermanentCleanupDialog
+        state = self._scan_state
+        dlg = PermanentCleanupDialog.for_findings(
+            items, session_id=context[0], observations=getattr(state, "findings", None),
+            session_is_current=lambda: (state.session_context == context
+                                        and not getattr(state, "is_running", False)),
+            parent=self)
+        dlg.exec()
+        result = dlg.result
+        dlg.deleteLater()
+        if result and result.succeeded and state.session_context == context:
+            state.remove_entities_by_path(
+                set(result.succeeded), bytes_by_path=result.bytes_by_path)
+        return self._show_cleaned(result, context)
+
+    def _show_cleaned(self, result, context) -> bool:
+        """Take what *result* removed off this view and say how much it was."""
         if result and result.succeeded and self._scan_state.session_context == context:
             # Remove the cleaned rows from THIS category view immediately so the
             # user can't re-click cleanup on items that are already gone.

@@ -237,12 +237,13 @@ def test_a_permanent_cleanup_records_its_targets_not_every_file(qapp):
     # it. No worker runs here: the dialog is handed a finished result.
     from types import SimpleNamespace
     from app.screens.permanent_cleanup import PermanentCleanupDialog
+    from app.services.cleanup_engine import PermanentCandidate
     folder = "T:\\Big\\Cache"
     files = [f"{folder}\\f{i:03d}.bin" for i in range(300)]
     result = CleanupResult(succeeded=files[:-1], bytes_by_path={p: 10 for p in files[:-1]},
                            total_bytes_freed=2_990, failed=files[-1:])
-    targets = {folder: SimpleNamespace(estimated_bytes=3_000),
-               "T:\\Other.tmp": SimpleNamespace(estimated_bytes=5)}
+    targets = {folder: PermanentCandidate(b"", 3_000, False, files=300),
+               "T:\\Other.tmp": PermanentCandidate(b"", 5, False)}
     dialog = PermanentCleanupDialog(targets, session_id="s1")
     dialog._worker = SimpleNamespace(wait=lambda: True)
     try:

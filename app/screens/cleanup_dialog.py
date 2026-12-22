@@ -667,6 +667,14 @@ class CleanupConfirmDialog(QDialog):
         btn_row.setSpacing(10)
         btn_row.addStretch()
 
+        # For what the Recycle Bin could not take. Asks again, separately.
+        self._btn_permanent = QPushButton(tr("Delete permanently…"))
+        self._btn_permanent.setObjectName("Subtle")
+        self._btn_permanent.setAutoDefault(False)
+        self._btn_permanent.hide()
+        self._btn_permanent.clicked.connect(self._review_permanent)
+        btn_row.addWidget(self._btn_permanent)
+
         # Minimum, not fixed: these widths were measured against the English
         # labels, and a fixed width clips every language whose word is longer
         # (Ukrainian "Скасувати" needs 94px in the 90px this used to pin).
@@ -1257,6 +1265,8 @@ class CleanupConfirmDialog(QDialog):
         self._btn_confirm.setText(tr("Close"))
         self._btn_confirm.clicked.disconnect()
         self._btn_confirm.clicked.connect(self.accept)
+        self._btn_permanent.setVisible(bool(getattr(result, "permanent_candidates", {})
+                                            and self._is_session_current()))
 
         # Resize once, now that the dialog is finally in its finished state:
         # the plan is hidden, the result text is set and the issue list exists.
@@ -1379,6 +1389,44 @@ class CleanupConfirmDialog(QDialog):
         # under the result text reads as "still working".
         self._progress_bar.setVisible(False)
         self._progress_path_lbl.setVisible(False)
+
+    def _review_permanent(self):
+        from app.screens.permanent_cleanup import PermanentCleanupDialog, permanent_result_summary
+        from app.services import bin_emptier
+
+        if (not self._result or not self._result.permanent_candidates
+                or not self._is_session_current() or bin_emptier.is_emptying()):
+            return
+        if self._worker is not None:
+            self._worker.wait()
+        dialog = PermanentCleanupDialog(
+            self._result.permanent_candidates, session_id=self._session_id,
+            session_is_current=self._is_session_current, parent=self,
+            follow_up_of=getattr(self, "_record_id", ""),
+        )
+        dialog.exec()
+        retry = dialog.result
+        history_saved = dialog.history_saved
+        dialog.deleteLater()
+        if retry is None:
+            return
+        self._btn_permanent.hide()
+        from app.services.cleanup_engine import merge_permanent_followup
+        self._result = merge_permanent_followup(self._result, retry)
+        self._permanent_followup = retry
+        if self._scan_state and retry.succeeded and self._is_session_current():
+            try:
+                self._scan_state.remove_entities_by_path(
+                    set(retry.succeeded), bytes_by_path=retry.bytes_by_path)
+            except Exception:
+                pass
+        self._show_outcome()
+        note = permanent_result_summary(retry)
+        if not history_saved:
+            note += "\n" + tr("Could not save all cleanup information to History.")
+        self._result_notes.extend(("", note))
+        self._result_lbl.setText("\n".join(self._result_notes))
+        self.adjustSize()
 
     # ── Prevent accidental close during operation ─────────────────
 

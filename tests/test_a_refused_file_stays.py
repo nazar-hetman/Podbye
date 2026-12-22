@@ -1,19 +1,30 @@
-"""Findings: what the Recycle Bin refuses is left alone, with no other offer.
+"""Findings: what no Recycle Bin can take stays until a question of its own.
 
-The dialog used to follow a refusal with "Review permanent deletion". Quick
-Cleanup still does; tests/test_permanent_retry.py covers that one.
+For a while Findings offered nothing at all here, which left a file on a memory
+stick, or one larger than the bin, with no way out. Now it asks as Windows
+does: how many, how much, why the bin cannot take it, and that it is final.
+Cancel is the default, nothing can switch the question off, and what was
+deleted is recorded as deleted.
+
+Who is never asked matters as much, and is decided by the cleanup engine, not
+only by which buttons a screen shows. Real files, all made here; the bin's
+answer is set by the test.
 """
 import time
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QCheckBox, QPushButton
 
+from app.models import detail_actions as da
 from app.screens.cleanup_dialog import CleanupConfirmDialog
+from app.screens.permanent_cleanup import PermanentCleanupDialog, PlanWorker
 from app.services import cleanup_engine as engine
+from app.services.keep_list import keep
 from app.services.workers import stop_worker
-from app.state.session_store import load_cleanup_detail, load_cleanup_records
+from app.state.session_store import (
+    cleanup_totals, load_cleanup_detail, load_cleanup_records)
 
 
 def _until(qapp, done, seconds=20):
@@ -24,47 +35,244 @@ def _until(qapp, done, seconds=20):
         QTest.qWait(10)
 
 
-@pytest.mark.qt
-def test_real_gui_refusal_leaves_the_file_and_offers_nothing_permanent(
-        qapp, tmp_path, monkeypatch):
-    folder = tmp_path / "synthetic-large-folder"
-    folder.mkdir()
-    refused = folder / "payload"
-    refused.write_bytes(b"fixture" * 128)
-    monkeypatch.setattr(engine, "_refuses_to_recycle", lambda *_: "too_large")
+@pytest.fixture
+def refuses(monkeypatch):
+    """The Recycle Bin's answer to everything; nothing may reach it."""
+    def says(why):
+        monkeypatch.setattr(engine, "_refuses_to_recycle", lambda *_: why)
+    monkeypatch.setattr(engine, "_cloud_roots", lambda: {})
     monkeypatch.setattr(engine, "_recycle_one", lambda *_: pytest.fail("unexpected recycle"))
+    monkeypatch.setattr(engine, "recycle_batch", lambda *_: pytest.fail("unexpected recycle"))
+    says("too_large")
+    return says
+
+
+@pytest.fixture
+def big(tmp_path):
+    path = tmp_path / "big.iso"
+    path.write_bytes(b"fixture" * 128)
+    return path
+
+
+def _item(path, **extra):
+    return {"path": str(path), "name": path.name, "risk": "Optional",
+            "is_dir": path.is_dir(), "entity_type": "archive", "size_bytes": 896, **extra}
+
+
+@pytest.fixture
+def ask(qapp):
+    """Open the question for *items* and wait until it is ready."""
+    opened = []
+
+    def show(*items):
+        dialog = PermanentCleanupDialog.for_findings(list(items), session_id="s1")
+        opened.append(dialog)
+        dialog.show()
+        _until(qapp, lambda: dialog._plan is None)
+        return dialog
+
+    yield show
+    for dialog in opened:
+        if dialog._worker is not None:
+            assert stop_worker(dialog._worker, 20000)
+        qapp.processEvents()
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+# ── the question ─────────────────────────────────────────────────
+
+@pytest.mark.qt
+@pytest.mark.parametrize("why,said", [
+    ("too_large", "Too large for the Recycle Bin on"),
+    ("no_recycle_bin", "has no Recycle Bin."),
+    ("bin_disabled", "The Recycle Bin is turned off for"),
+])
+def test_it_says_how_much_why_and_that_it_is_final(big, refuses, ask, why, said):
+    refuses(why)
+    dialog = ask(_item(big))
+    assert dialog._estimate.text() == "1 item · 896 B"
+    assert said in dialog._why.text()
+    assert dialog._warning.text() == "This can't be undone."
+    assert dialog._paths.toPlainText() == str(big)
+    assert big.exists()
+
+
+@pytest.mark.qt
+def test_cancel_is_the_default_and_nothing_can_switch_the_question_off(big, refuses, ask, qapp):
+    dialog = ask(_item(big))
+    assert dialog._cancel.isDefault() and not dialog._delete.isDefault()
+    assert not dialog._delete.autoDefault()
+    assert not dialog.findChildren(QCheckBox)
+    QTest.keyClick(dialog, Qt.Key_Return)
+    qapp.processEvents()
+    assert not dialog.isVisible() and dialog.result is None
+    assert big.exists() and not load_cleanup_records()
+
+
+@pytest.mark.qt
+def test_deleting_is_recorded_and_counted_as_permanent(big, refuses, ask, qapp):
+    dialog = ask(_item(big))
+    QTest.mouseClick(dialog._delete, Qt.LeftButton)
+    _until(qapp, lambda: dialog.result is not None)
+    assert not big.exists()
+    assert dialog.result.not_recycled == [str(big)]
+    [record] = load_cleanup_records()
+    assert record["mode"] == "permanent" and record["total_bytes_freed"] == 896
+    assert load_cleanup_detail(record)["outcomes"]["not_recycled"] == [str(big)]
+    totals = cleanup_totals()
+    assert (totals["permanent_bytes"], totals["permanent_items"]) == (896, 1)
+    assert totals["recycled_bytes"] == 0 and totals["cleanups"] == 1
+
+
+@pytest.mark.qt
+def test_a_file_changed_while_the_question_was_open_is_left(big, refuses, ask, qapp):
+    dialog = ask(_item(big))
+    big.write_bytes(b"something new")
+    QTest.mouseClick(dialog._delete, Qt.LeftButton)
+    _until(qapp, lambda: dialog.result is not None)
+    assert big.read_bytes() == b"something new" and not dialog.result.succeeded
+
+
+# ── after a recycle that took the rest ───────────────────────────
+
+@pytest.mark.qt
+def test_a_refused_file_stays_and_the_dialog_offers_the_separate_question(
+        qapp, big, refuses, monkeypatch):
     monkeypatch.setattr(engine, "_delete_one", lambda *_: pytest.fail("a permanent deletion"))
-    dialog = CleanupConfirmDialog([{
-        "path": str(folder), "name": folder.name, "risk": "Review",
-        "is_dir": True, "size_bytes": 896}])
+    dialog = CleanupConfirmDialog([_item(big)])
     dialog.show()
     try:
         _until(qapp, dialog._btn_confirm.isEnabled)
+        assert dialog._btn_permanent.isHidden(), "offered before anything was refused"
         QTest.mouseClick(dialog._btn_confirm, Qt.LeftButton)
         _until(qapp, lambda: dialog.cleanup_result() is not None)
-
         result = dialog.cleanup_result()
-        assert refused.read_bytes() == b"fixture" * 128
-        assert not result.succeeded and not result.not_recycled
-        assert result.skipped_not_recyclable == {str(folder): "too_large"}
-
-        assert not hasattr(dialog, "_btn_permanent")
-        offered = [b.text() for b in dialog.findChildren(QPushButton)
-                   if b.isVisibleTo(dialog)]
-        assert "Close" in offered
-        assert not any("permanent" in text.lower() or "delete" in text.lower()
-                       for text in offered)
+        assert big.exists() and not result.succeeded and not result.not_recycled
+        assert result.skipped_not_recyclable == {str(big): "too_large"}
+        shown = [b.text() for b in dialog.findChildren(QPushButton) if b.isVisibleTo(dialog)]
+        assert "Close" in shown and "Delete permanently…" in shown
     finally:
-        # A completion delivered after this test would write its record into
-        # the next one's profile.
         assert stop_worker(dialog._scope_worker, 20000)
         assert stop_worker(dialog._worker, 20000)
         qapp.processEvents()
         dialog.close()
         dialog.deleteLater()
         qapp.processEvents()
-
     [record] = load_cleanup_records()
     assert record["mode"] == "recycle_bin"
     assert load_cleanup_detail(record)["outcomes"]["not_recycled"] == []
-    assert refused.exists()
+
+
+# ── never asked ──────────────────────────────────────────────────
+
+def _plan(*items):
+    results = []
+    worker = PlanWorker(list(items))
+    worker.finished.connect(results.append)
+    worker.run()
+    return results[0]
+
+
+def test_control_an_ordinary_file_is_offered(big, refuses):
+    plan = _plan(_item(big))
+    assert list(plan.permanent_candidates) == [str(big)]
+    assert plan.permanent_candidates[str(big)].reason == "too_large"
+    assert big.exists() and not plan.succeeded
+
+
+_COPIES = {"entity_type": "duplicate_group"}
+
+
+@pytest.mark.parametrize("change", [
+    {"risk": "Protected"},
+    {"actionability": "protected"},
+    {"actionability": "kept"},
+    {"entity_type": "application"},
+    {"entity_type": "application", "uninstall_string": "C:/x/unins.exe"},
+    {"entity_type": "portable_app"},
+    {"entity_type": "game"},
+    {"entity_type": "development_environment"},
+    {"entity_type": "dev_workspace"},
+    {"gone": "missing"},
+], ids=lambda c: "-".join(map(str, c.values()))[:40])
+def test_these_are_never_offered(tmp_path, refuses, change):
+    folder = tmp_path / "thing"
+    folder.mkdir()
+    (folder / "file.bin").write_bytes(b"x")
+    item = _item(folder, **{"entity_type": "cache_folder", **change})
+    assert not _plan(item).permanent_candidates
+    assert not da.only_permanently([item])
+
+
+def test_a_kept_item_is_never_offered(big, refuses):
+    assert keep(str(big))
+    assert not _plan(_item(big)).permanent_candidates
+    assert not da.only_permanently([_item(big)])
+
+
+def test_a_protected_place_is_never_offered_whatever_the_finding_says(tmp_path, refuses):
+    folder = tmp_path / ".ssh"
+    folder.mkdir()
+    secret = folder / "id"
+    secret.write_bytes(b"x")
+    plan = _plan(_item(secret))
+    assert plan.skipped_protected == [str(secret)] and not plan.permanent_candidates
+
+
+def _copies(keeper, extra, **more):
+    rows = [{"path": str(p), "size_bytes": 896, "drive": p.drive, "volume": p.anchor}
+            for p in (keeper, extra)]
+    return {"path": str(keeper), "name": "copies", "risk": "Safe",
+            "entity_type": "duplicate_group", "removable_duplicate_paths": [str(extra)],
+            "duplicate_count": 2, "duplicate_locations": rows, "size_bytes": 896, **more}
+
+
+def test_duplicates_shown_for_inspection_are_never_offered(tmp_path, big, refuses):
+    extra = tmp_path / "copy.iso"
+    extra.write_bytes(big.read_bytes())
+    # Control: complete, on one drive, and the kept copy is compared first.
+    assert _plan(_copies(big, extra)).permanent_candidates[str(extra)].keeper == str(big)
+
+    elsewhere = _copies(big, extra)
+    elsewhere["duplicate_locations"][1]["volume"] = "Q:\\"
+    incomplete = _copies(big, extra, duplicate_locations=[])
+    for item in (elsewhere, incomplete):
+        assert not _plan(item).permanent_candidates
+        assert not da.only_permanently([item])
+
+
+@pytest.mark.parametrize("why", ["policy_unknown", "filesystem_unsupported"])
+def test_not_knowing_is_no_reason_to_offer_it(big, refuses, why):
+    refuses(why)
+    plan = _plan(_item(big))
+    assert plan.skipped_not_recyclable == {str(big): why} and not plan.permanent_candidates
+
+
+def test_a_folder_whose_files_fit_in_turns_is_not_offered(tmp_path, monkeypatch, refuses):
+    folder = tmp_path / "many"
+    folder.mkdir()
+    for name in "ab":
+        (folder / name).write_bytes(b"x" * 10)
+    monkeypatch.setattr(engine, "_refuses_to_recycle",
+                        lambda _path, size: "too_large" if size > 15 else "")
+    plan = _plan(_item(folder, entity_type="cache_folder"))
+    assert plan.skipped_not_recyclable == {str(folder): "batch_capacity"}
+    assert not plan.permanent_candidates
+
+
+def test_making_the_plan_removes_nothing_even_when_the_bin_has_room(big, refuses):
+    refuses("")
+    plan = _plan(_item(big))
+    assert plan.failed == [str(big)] and big.exists()
+    assert plan.errors_by_path[str(big)] == engine.BIN_TAKES_IT
+
+
+def test_the_program_folder_question_never_turns_into_deletion(monkeypatch):
+    """"Remove program folder…" ends at the bin's refusal."""
+    monkeypatch.setattr(da, "_drive_refusal", lambda _p: "no_recycle_bin")
+    program = {"path": "E:/Tools/Thing", "name": "Thing", "entity_type": "portable_app",
+               "risk": "Review", "size_bytes": 5}
+    assert da.together_outlook([program]).refused
+    assert not da.only_permanently([program])

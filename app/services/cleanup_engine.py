@@ -464,6 +464,14 @@ class PermanentCandidate:
     is_temp: bool
     # For an extra duplicate copy: the copy that stays, re-checked before deletion.
     keeper: str = ""
+    reason: str = ""        # why the Recycle Bin cannot take it, one of NEVER_FITS
+    files: int = 1
+
+
+# The refusals that leave permanent deletion as the only way: the drive has no
+# bin, its bin is off, or the item is larger than the bin. Settings Podbye could
+# not read are not among them, since Windows may well have room.
+NEVER_FITS = frozenset({"no_recycle_bin", "bin_disabled", "too_large"})
 
 
 # Why an extra duplicate copy was left in place. English source text,
@@ -488,6 +496,7 @@ DUPLICATE_REASONS = {
 TEMP_CHANGED = "Temp contents changed since detection. Scan again."
 TEMP_RECENT = "Temp contents are recent or unreadable. Scan again."
 NO_PERMANENT_APPROVAL = "No verified permanent deletion approval for this path"
+BIN_TAKES_IT = "The Recycle Bin can take this now. Nothing was removed."
 CLOUD_UNVERIFIED = "Cloud-sync locations could not be verified."
 SETTINGS_UNVERIFIED = "Cleanup settings changed or could not be verified. Check your Keep list and restart Podbye."
 # A permanent deletion the user cancelled while it was inside a folder.
@@ -526,7 +535,7 @@ def member_refusal_reason(code: str) -> str:
 def verification_messages() -> set:
     return (set(SCOPE_REASONS.values()) | set(DUPLICATE_REASONS.values())
             | set(MEMBER_REFUSAL_REASONS.values()) | {MEMBER_REFUSAL_UNKNOWN}
-            | {TEMP_CHANGED, TEMP_RECENT, NO_PERMANENT_APPROVAL, CLOUD_UNVERIFIED, SETTINGS_UNVERIFIED,
+            | {TEMP_CHANGED, TEMP_RECENT, NO_PERMANENT_APPROVAL, BIN_TAKES_IT, CLOUD_UNVERIFIED, SETTINGS_UNVERIFIED,
                # Earlier wording, still stored in older History records.
                "Cleanup scope changed or could not be verified. "
                "Scan again or select a smaller scope.",
@@ -1039,8 +1048,12 @@ class CleanupWorker(QThread):
                  session_is_current=None,
                  approved_scope: dict | None = None,
                  temp_paths=(), temp_scan_scope: dict | None = None,
-                 permanent_plan: dict[str, PermanentCandidate] | None = None):
+                 permanent_plan: dict[str, PermanentCandidate] | None = None,
+                 plan_only: bool = False):
         super().__init__(parent)
+        # Make every check and report what only permanent deletion could
+        # remove. Nothing is handed to Windows.
+        self._plan_only = plan_only
         self._paths = list(paths)
         self._mode = mode
         # The old settings flag cannot authorize an irreversible operation.
@@ -1096,6 +1109,20 @@ class CleanupWorker(QThread):
                 continue  # a selected file replaced by a directory is not consent
             return True
         return False
+
+    def _may_go_for_good(self, path: str) -> bool:
+        """Whether permanent deletion of *path* may be offered at all.
+
+        Asked here and not only on the screens: no program, nothing protected
+        or kept, no folder of several projects, and no duplicate group that is
+        shown for inspection only.
+        """
+        if self._selection_scopes is None:
+            return True         # Quick Cleanup's own categories
+        from app.models.deletion_scope import covers
+        from app.models.finding_case import can_tick
+        scopes = [scope for scope in self._selection_scopes if covers(scope, path)]
+        return bool(scopes) and all(map(can_tick, scopes))
 
     def _expanded_paths(self, result: CleanupResult | None = None) -> list:
         """Replace each folder that holds another finding, or something the
@@ -1458,6 +1485,9 @@ class CleanupWorker(QThread):
                     break
                 if self._cancel:
                     break
+                if self._plan_only and not refusal:
+                    self._scope_failure(result, path, BIN_TAKES_IT)
+                    continue
                 if not permanent and (folder or os.path.isdir(path)):
                     if (not folder or members is None or any(
                             not f.path.startswith(key + os.sep) or _scope_key(f.path) != f.path
@@ -1485,11 +1515,13 @@ class CleanupWorker(QThread):
                         continue
                 if refusal:
                     result.skipped_not_recyclable[path] = refusal
-                    if (refusal in {"too_large", "bin_disabled", "policy_unknown"}
+                    if (refusal in NEVER_FITS and members and not omitted
                             and self._approved_scope is not None and live is not None
-                            and not provider and _local_delete_path(path)):
+                            and not provider and _local_delete_path(path)
+                            and self._may_go_for_good(path)):
                         result.permanent_candidates[path] = PermanentCandidate(
-                            live, size, path in self._temp_targets, keeper or "")
+                            live, size, path in self._temp_targets, keeper or "",
+                            refusal, len(members))
                     self.log_line.emit(
                         f"[cleanup] kept on disk: {path}; Recycle Bin policy refused it. "
                         "Permanent deletion requires separate approval.")

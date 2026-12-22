@@ -103,6 +103,10 @@ BIN_UNKNOWN = "bin_unknown"             # its settings could not be read
 NO_BIN = "no_bin"                       # Windows keeps none on this drive
 UNSUPPORTED = "unsupported"             # a move there could not be confirmed
 
+# Where permanent deletion is the only way to remove an item. A folder or a
+# selection that is too large is not here: its files fit in turns.
+ONLY_PERMANENT = frozenset({TOO_LARGE, BIN_OFF, NO_BIN})
+
 
 @dataclass(frozen=True)
 class BinOutlook:
@@ -111,11 +115,7 @@ class BinOutlook:
 
     @property
     def refused(self) -> bool:
-        """True for everything except a confirmed fit.
-
-        Nothing in this flow deletes permanently, so an item that cannot go to
-        the Recycle Bin stays where it is.
-        """
+        """True for everything except a confirmed fit."""
         return bool(self.fit)
 
 
@@ -167,10 +167,9 @@ def bin_outlook(entity: dict) -> BinOutlook:
     path = entity.get("path", "")
     if not path or entity.get("is_group"):
         return BinOutlook()
-    paths = file_paths_of(entity)
-    single_file = entity.get("is_dir") is False or (
-        len(paths) == 1 and os.path.normcase(os.path.normpath(paths[0]))
-        == os.path.normcase(os.path.normpath(path)))
+    paths = (entity.get("removable_duplicate_paths") or []
+             if entity.get("entity_type") == "duplicate_group" else file_paths_of(entity))
+    single_file = entity.get("is_dir") is False or len(paths) == 1
     listed = not single_file and (
         bool(paths) or "cleanup_selected_paths" in entity
         or entity.get("entity_type") == "duplicate_group")
@@ -217,6 +216,30 @@ def together_outlook(items: list) -> BinOutlook:
         if total > limit:
             return BinOutlook(TOGETHER_TOO_LARGE, limit)
     return BinOutlook()
+
+
+def only_permanently(items: list) -> bool:
+    """True when no Recycle Bin could take any of *items*, now or in turns.
+
+    Never for what may not be ticked: a program, something kept or protected,
+    a folder of projects, or copies that are only shown.
+    """
+    from app.models.finding_case import can_tick
+    return bool(items) and all(
+        can_tick(item) and bin_outlook(item).fit in ONLY_PERMANENT for item in items)
+
+
+def permanent_text(outlook: BinOutlook) -> str:
+    """Why this can only be deleted for good. Shown under that button."""
+    from app.i18n import tr
+    from app.models.finding import _format_size
+    why = {
+        TOO_LARGE: tr("Larger than this drive's Recycle Bin can hold ({limit}).",
+                      limit=_format_size(outlook.limit_bytes)),
+        BIN_OFF: tr("The Recycle Bin is turned off for this drive."),
+        NO_BIN: tr("This drive has no Recycle Bin."),
+    }.get(outlook.fit, "")
+    return why + " " + tr("Podbye asks first. A permanent deletion can't be undone.")
 
 
 def refusal_text(outlook: BinOutlook) -> str:

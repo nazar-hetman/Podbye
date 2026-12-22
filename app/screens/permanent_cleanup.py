@@ -1,13 +1,25 @@
-"""Explicit second confirmation for the concrete targets recycling refused."""
+"""Permanent deletion: one question of its own, for what no Recycle Bin can take.
+
+Reached from a refused recycle (Quick Cleanup, the cleanup dialog) or directly
+from Findings, where the plan is made first. Either way it lists concrete
+targets the engine has checked, says why they cannot be recycled, and starts
+nothing unless the button is pressed. Cancel is the default, and there is
+deliberately no way to stop it from asking.
+"""
 from __future__ import annotations
+
+import os
+from copy import deepcopy
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
-from app.i18n import tr
+from app.i18n import tr, tr_count
 from app.models.finding import _format_size
 from app.services import bin_emptier
-from app.services.cleanup_engine import CleanupWorker
+from app.services.cleanup_engine import CleanupWorker, ScopeCapture, capture_cleanup_scope
+from app.themes.theme_manager import get_palette
+from app.widgets.detail import style_button
 
 
 def permanent_result_summary(result):
@@ -20,51 +32,147 @@ def permanent_result_summary(result):
     )
 
 
+def _reasons(targets: dict) -> list[str]:
+    """One line for each reason and drive among *targets*."""
+    lines = []
+    for path, target in targets.items():
+        drive = os.path.splitdrive(path)[0]
+        line = {
+            "no_recycle_bin": tr("{drive} has no Recycle Bin.", drive=drive),
+            "bin_disabled": tr("The Recycle Bin is turned off for {drive}.", drive=drive),
+            "too_large": tr("Too large for the Recycle Bin on {drive}.", drive=drive),
+        }.get(target.reason, tr("These items could not be recycled."))
+        if line not in lines:
+            lines.append(line)
+    return lines
+
+
+class PlanWorker(CleanupWorker):
+    """Checks findings as cleanup would and reports what only permanent
+    deletion could remove. Removes nothing."""
+
+    def __init__(self, items: list, *, observations=None, session_is_current=None, parent=None):
+        from app.screens.cleanup_dialog import _cleanup_targets_for_item
+        items = deepcopy(items)
+        targets = [target for item in items
+                   for target in _cleanup_targets_for_item(item, measure=False)]
+        super().__init__(
+            [target["path"] for target in targets],
+            exclude_by_path={target["path"]: list(target["cleanup_exclude_paths"])
+                             for target in targets if target.get("cleanup_exclude_paths")},
+            approved_scope=ScopeCapture(), selection_scopes=items,
+            session_is_current=session_is_current, plan_only=True, parent=parent)
+        self._observations = observations
+
+    def run(self):
+        self._approved_scope = capture_cleanup_scope(
+            self._paths, self._exclude_by_path, should_stop=lambda: self._cancel,
+            observations=self._observations).snapshot()
+        super().run()
+
+
 class PermanentCleanupDialog(QDialog):
     def __init__(self, candidates, *, session_id, session_is_current=None, parent=None,
-                 follow_up_of: str = ""):
+                 follow_up_of: str = "", plan: PlanWorker | None = None):
         super().__init__(parent)
         self._targets = dict(candidates)
         self._session_id = session_id
         self._follow_up_of = follow_up_of
         self._session_is_current = session_is_current
         self._worker = None
+        self._plan = plan
         self.result = None
         self.history_saved = None
-        self.setWindowTitle(tr("Confirm permanent deletion"))
+        self.setWindowTitle(tr("Delete permanently?"))
         self.resize(640, 370)
 
         layout = QVBoxLayout(self)
-        self._warning = QLabel(tr(
-            "These items could not be recycled. Permanent deletion bypasses the Recycle Bin "
-            "and cannot be undone. Listed folders include all their verified contents."
-        ))
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(10)
+        self._estimate = QLabel("")
+        self._estimate.setWordWrap(True)
+        self._estimate.setStyleSheet("font-size: 15px; font-weight: 600;")
+        layout.addWidget(self._estimate)
+        self._why = QLabel("")
+        self._why.setWordWrap(True)
+        layout.addWidget(self._why)
+        self._warning = QLabel("")
+        self._warning.setTextFormat(Qt.PlainText)
         self._warning.setWordWrap(True)
         layout.addWidget(self._warning)
-        self._estimate = QLabel(tr(
-            "Estimated recoverable space: {size}. Actual space recovered may differ.",
-            size=_format_size(sum(target.estimated_bytes for target in self._targets.values())),
-        ))
-        self._estimate.setWordWrap(True)
-        layout.addWidget(self._estimate)
         self._paths = QPlainTextEdit()
         self._paths.setReadOnly(True)
-        self._paths.setPlainText("\n".join(self._targets))
+        self._paths.setLineWrapMode(QPlainTextEdit.NoWrap)
         layout.addWidget(self._paths)
 
         actions = QHBoxLayout()
+        actions.setSpacing(10)
         actions.addStretch()
         self._cancel = QPushButton(tr("Cancel"))
         self._cancel.setDefault(True)
         self._cancel.clicked.connect(self.reject)
         actions.addWidget(self._cancel)
-        self._delete = QPushButton(tr("Permanently delete listed items"))
+        self._delete = QPushButton(tr("Delete permanently"))
+        style_button(self._delete, "danger")
         self._delete.setAutoDefault(False)
-        self._delete.setEnabled(bool(self._targets))
         self._delete.clicked.connect(self._start)
         actions.addWidget(self._delete)
         layout.addLayout(actions)
+        if plan is None:
+            self._ask()
+        else:
+            plan.setParent(self)
+            self._delete.setEnabled(False)
+            self._estimate.setText(tr("Checking what would be deleted…"))
+            plan.finished.connect(self._planned)
+            plan.start()
         self._cancel.setFocus()
+
+    @classmethod
+    def for_findings(cls, items: list, *, session_id, observations=None,
+                     session_is_current=None, parent=None):
+        return cls({}, session_id=session_id, session_is_current=session_is_current,
+                   parent=parent, plan=PlanWorker(
+                       items, observations=observations,
+                       session_is_current=session_is_current))
+
+    def _ask(self, left_out: int = 0):
+        """Say what would go, why it cannot be recycled, and that it is final."""
+        count, files = len(self._targets), sum(t.files for t in self._targets.values())
+        size = _format_size(sum(t.estimated_bytes for t in self._targets.values()))
+        text = tr_count("{n} items · {size}", count, singular="{n} item · {size}",
+                        n=f"{count:,}", size=size)
+        if files > count:
+            text += " · " + tr("{n} files in all", n=f"{files:,}")
+        self._estimate.setText(text)
+        self._why.setText("\n".join(_reasons(self._targets)))
+        self._warning.setText(tr("This can't be undone.") + (
+            "\n" + tr("{n} selected item(s) are left out: they changed since the scan "
+                      "or may not be deleted.", n=left_out) if left_out else ""))
+        self._warning.setStyleSheet(f"color: {get_palette().get('risk', '#d68a78')};")
+        self._paths.setPlainText("\n".join(self._targets))
+        self._delete.setEnabled(bool(self._targets))
+
+    def _planned(self, result):
+        self._plan.wait()
+        self._plan = None
+        if result.cancelled or result.session_changed:
+            super().reject()
+            return
+        self._targets = dict(result.permanent_candidates)
+        left_out = len(set(result.failed) | set(result.skipped_kept) | set(result.skipped_cloud)
+                       | set(result.skipped_protected)
+                       | set(result.skipped_not_recyclable) - set(self._targets))
+        if self._targets:
+            self._ask(left_out)
+            return
+        self.setWindowTitle(tr("Nothing was deleted"))
+        self._estimate.setText(tr("Nothing here can be deleted."))
+        self._why.hide()
+        self._warning.setText(tr("The list below gives the reason for each item."))
+        self._list_outcome(result)
+        self._delete.hide()
+        self._cancel.setText(tr("Close"))
 
     def _start(self):
         if not self._targets or self._worker is not None or bin_emptier.is_emptying():
@@ -73,6 +181,7 @@ class PermanentCleanupDialog(QDialog):
             self.reject()
             return
         self._delete.setEnabled(False)
+        self._why.hide()
         self._warning.setText(tr("Permanently deleting verified items…") + "\n"
                               + tr("Cancel stops after the file being deleted now. "
                                    "Anything already deleted cannot be restored."))
@@ -83,15 +192,16 @@ class PermanentCleanupDialog(QDialog):
         self._worker.start()
 
     def reject(self):
-        if self._worker is not None and self.result is None:
-            self._worker.cancel()
+        busy = self._plan or (self._worker if self.result is None else None)
+        if busy is not None:
+            busy.cancel()
             self._cancel.setEnabled(False)
             self._warning.setText(tr("Cancelling…"))
             return
         super().reject()
 
     def closeEvent(self, event):
-        if self._worker is not None and self.result is None:
+        if self._plan is not None or self._worker is not None and self.result is None:
             self.reject()
             event.ignore()
         else:
@@ -118,24 +228,30 @@ class PermanentCleanupDialog(QDialog):
             summary = tr("Cleanup cancelled") + "\n" + summary
         if not saved:
             summary += "\n" + tr("Could not save all cleanup information to History.")
-        self._warning.setTextFormat(Qt.PlainText)
+        self.setWindowTitle(tr("Permanent deletion"))
+        self._warning.setStyleSheet("")
         self._warning.setText(summary)
+        self._estimate.setStyleSheet("")
         self._estimate.setText(tr(
             "Permanently deleted: {size}. Podbye does not re-measure the drive, so the "
             "free space Windows reports may differ.",
             size=_format_size(result.total_bytes_freed),
         ))
+        self._list_outcome(result)
+        self._delete.hide()
+        self._cancel.setText(tr("Close"))
+        self._cancel.setEnabled(True)
+        self._cancel.setFocus()
+
+    def _list_outcome(self, result):
         lines = [f"{tr('Deleted permanently')}  {p}" for p in result.succeeded]
         for label, paths in (
             (tr("In use"), result.in_use), (tr("Failed"), result.failed),
             (tr("Protected"), result.skipped_protected), (tr("Keep"), result.skipped_kept),
             (tr("Cloud-synced"), result.skipped_cloud), (tr("Not attempted"), result.unattempted),
+            (tr("Kept on disk"), result.skipped_not_recyclable),
         ):
             for path in paths:
                 reason = result.errors_by_path.get(path, "")
                 lines.append(f"{label}  {path}" + (f"  —  {tr(reason)}" if reason else ""))
         self._paths.setPlainText("\n".join(lines))
-        self._delete.hide()
-        self._cancel.setText(tr("Close"))
-        self._cancel.setEnabled(True)
-        self._cancel.setFocus()

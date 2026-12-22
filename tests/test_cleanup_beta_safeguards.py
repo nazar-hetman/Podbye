@@ -153,8 +153,14 @@ def test_keeper_problem_codes(tmp_path):
 
 
 def dup_worker(keeper, extra):
+    # Every copy accounted for, on one drive. A group that is not is shown for
+    # inspection only, and nothing of it may go: test_a_refused_file_stays.py.
+    drive = os.path.splitdrive(keeper)[0] + "\\"
     scopes = [{"entity_type": "duplicate_group", "path": keeper, "risk": "Optional",
-               "removable_duplicate_paths": [extra]}]
+               "removable_duplicate_paths": [extra], "duplicate_count": 2,
+               "duplicate_locations": [
+                   {"path": path, "volume": drive, "size_bytes": 10}
+                   for path in (keeper, extra)]}]
     return engine.CleanupWorker([extra], selection_scopes=scopes,
                                 approved_scope=engine.capture_cleanup_scope([extra]))
 

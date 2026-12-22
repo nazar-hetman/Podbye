@@ -207,13 +207,15 @@ BIG_FILE = _entity(path="C:/none/big.iso", name="big.iso", is_dir=False,
                    size_bytes=5 * GB)
 
 
-def test_an_oversized_file_stays_and_the_bin_is_offered(panel, small_bin, qapp):
-    """Nothing in this flow deletes for good, however large the item is."""
+def test_an_oversized_file_is_offered_for_what_it_is(panel, small_bin, qapp):
+    """No bin can take it, so the button says so. Making room still leads."""
     panel.populate(BIG_FILE)
     qapp.processEvents()
-    assert panel._btn_recycle.text().startswith("Move to Recycle Bin")
-    assert not panel._btn_recycle.isEnabled()
-    assert "will not move it" in panel._recycle_step.note.text()
+    assert panel._btn_recycle.text() == "Delete permanently… · 5.0 GB"
+    assert panel._btn_recycle.isEnabled()
+    note = panel._recycle_step.note.text()
+    assert "Larger than" in note and "can't be undone" in note
+    assert "restore it from" not in note
     assert _above(panel, panel._btn_recycle, panel._recycle_step.note), (
         "the reason sits on the button it is about")
     assert panel._primary == da.PRIMARY_OPEN_BIN
@@ -226,13 +228,21 @@ def test_an_oversized_folder_is_refused_not_destroyed(panel, small_bin):
     assert "will not move it in one go" in panel._recycle_step.note.text()
 
 
-@pytest.mark.parametrize("refusal", ["bin_disabled", "policy_unknown"])
-def test_a_bin_that_is_off_or_unreadable_moves_nothing(panel, monkeypatch, refusal):
+def test_settings_that_cannot_be_read_move_nothing(panel, monkeypatch):
     monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
-        max_bytes=None, refuses=lambda _size: refusal))
+        max_bytes=None, refuses=lambda _size: "policy_unknown"))
     panel.populate(_entity(size_bytes=5))
     assert not panel._btn_recycle.isEnabled()
     assert "Properties" in panel._recycle_step.note.text()
+    assert "ermanent" not in panel._btn_recycle.text()
+
+
+def test_a_bin_that_is_off_leaves_only_deletion_for_good(panel, monkeypatch):
+    monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
+        max_bytes=None, refuses=lambda _size: "bin_disabled"))
+    panel.populate(_entity(size_bytes=5))
+    assert panel._btn_recycle.text().startswith("Delete permanently…")
+    assert "turned off" in panel._recycle_step.note.text()
     assert "restore it from" not in panel._recycle_step.note.text()
 
 
@@ -307,10 +317,16 @@ def test_items_too_large_together_are_refused_whichever_button_was_pressed(
     assert real_run.opened == [items[:1]] and len(real_run.told) == 1
 
 
-def test_the_cleanup_dialog_offers_no_permanent_deletion():
-    from app.screens.cleanup_dialog import CleanupConfirmDialog
-    assert not hasattr(CleanupConfirmDialog, "_review_permanent")
-    assert not hasattr(fd.CategoryDetailView, "_confirm_permanent")
+def test_what_no_bin_can_take_goes_to_its_own_question_not_to_cleanup(
+        real_run, small_bin, monkeypatch):
+    """The ordinary cleanup dialog is never the one that deletes for good."""
+    asked = []
+    monkeypatch.setattr(fd.CategoryDetailView, "_delete_for_good",
+                        lambda _self, items, _context: asked.append(items))
+    big = real_run.item(path="C:/none/big.iso", is_dir=False, size_bytes=5 * GB)
+    real_run._run_cleanup([big])
+    assert asked == [[big]]
+    assert real_run.opened == [] and real_run.told == []
 
 
 # ── opening the generated parts ───────────────────────────────────

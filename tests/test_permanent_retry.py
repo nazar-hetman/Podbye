@@ -192,7 +192,7 @@ def _drain(qapp, screen):
     qapp.processEvents()
 
 
-# Quick Cleanup only. Findings never deletes permanently:
+# Quick Cleanup's way there. Findings has its own:
 # tests/test_a_refused_file_stays.py.
 def test_real_gui_refusal_cancel_then_separate_permanent_delete(
         qapp, tmp_path, monkeypatch):
@@ -251,7 +251,7 @@ def _refuse_cancel_then_delete(qapp, screen, folder, selected, sibling):
         QTimer.singleShot(0, screen, with_modal)
         QTest.mouseClick(screen._btn_permanent, Qt.LeftButton)
         assert observed[0] == str(folder)
-        assert "cannot be undone" in observed[1]
+        assert "can't be undone" in observed[1]
         assert observed[2] is True
         return observed
 

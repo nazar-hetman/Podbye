@@ -683,7 +683,7 @@ class QuickCleanupScreen(QWidget):
         self._progress_lbl.setVisible(False)
         right_lay.addWidget(self._progress_lbl)
         self._permanent_candidates = {}
-        self._btn_permanent = QPushButton(tr("Review permanent deletion…"))
+        self._btn_permanent = QPushButton(tr("Delete permanently…"))
         self._btn_permanent.setObjectName("Subtle")
         self._btn_permanent.hide()
         self._btn_permanent.clicked.connect(self._review_permanent)

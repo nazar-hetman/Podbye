@@ -141,6 +141,10 @@ class _Screen:
     def _fits_the_bin(_items):
         return True
 
+    @staticmethod
+    def _show_cleaned(_result, _context):
+        return False
+
 
 ITEM = [{"path": "D:/Temp", "risk": "Safe", "entity_type": "temp_folder",
          "_session_context": ("test", 1)}]

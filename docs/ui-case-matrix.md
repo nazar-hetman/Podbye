@@ -92,9 +92,14 @@ The reason is the line directly under that button.
 | Larger than the Recycle Bin, bin off, or bin settings unreadable | Any file, folder or set of parts it applies to (a dev project, 62.3 GB against 49.7 GB) |
 | Nothing ticked | Groups with no Safe part; file lists |
 
-Nothing here is ever deleted for good. Podbye says that it moved nothing and
-suggests something smaller or the bin's settings. Parts that fit one by one but
-not together are refused too, because Windows would push out the first ones. A
+When no Recycle Bin can ever take an item (the drive has none, its bin is off, or
+one file is larger than the bin holds), the button reads "Delete permanently…"
+and opens a question of its own: how many, how much, why, "This can't be undone",
+with Cancel as the default. That is never offered for protected or kept items,
+programs, workspaces, duplicates shown for inspection only, or when the bin's
+settings cannot be read. A folder or a set of parts that is only too large in one
+go is still refused, because Windows would push out the first ones: Podbye says
+that it moved nothing and suggests something smaller. A
 button that is off for one of these reasons shrinks to its text, so it is not the
 widest thing on the panel.
 
@@ -328,6 +333,16 @@ Times are single runs on an idle PC with qwen4-35b, so treat them as a guide.
   answer stays and one line says why.
 - Findings keep both answers with the saved scan. Startups keep them until the
   app closes; the startup list is not saved anywhere.
+
+## Beta.9: what no Recycle Bin can take
+
+Round 4 removed permanent deletion from Findings altogether. That left files on
+drives without a Recycle Bin, and files larger than the bin, with no way out.
+"Delete permanently…" is back for exactly those, behind its own question (see
+"When a button is off"). Case 4 below still holds for settings Podbye cannot read
+and for protected items; an oversized single file and a bin that is off now lead to
+that question instead of a refusal. exFAT, FAT32 and ReFS drives are no longer
+refused: Windows keeps a Recycle Bin on every fixed drive.
 
 ## The review's eight cases
 
