@@ -1658,5 +1658,10 @@
   "This task was set up to run it. A task can do other things as well, and Podbye shows only the first program it names.": "Esta tarea se creó para ejecutarlo. Una tarea puede hacer otras cosas, y Podbye solo muestra el primer programa que indica.",
   "This entry was set up to start it. Usually that is what a program leaves behind when it is uninstalled or moved.": "Esta entrada se creó para iniciarlo. Suele ser lo que deja un programa al desinstalarlo o moverlo.",
   "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "El programa que ejecuta esta tarea ya no está. Revisa la tarea en el Programador de tareas antes de cambiarla.",
-  "Podbye could not read everything this shortcut starts.": "Podbye no pudo leer todo lo que inicia este acceso directo."
+  "Podbye could not read everything this shortcut starts.": "Podbye no pudo leer todo lo que inicia este acceso directo.",
+  "These results do not say where every copy is, so Podbye suggests removing none. Scan again to compare them.": "Estos resultados no dicen dónde está cada copia, así que Podbye no propone quitar ninguna. Vuelve a analizar para compararlas.",
+  "Not every copy's place is recorded": "No consta la ubicación de todas las copias",
+  "Without that, Podbye cannot tell which copy would stay, or whether one is a backup on another drive.": "Sin eso, Podbye no puede saber qué copia quedaría ni si alguna es un respaldo en otra unidad.",
+  "The saved results do not say where every copy is, so Podbye proposes nothing here": "Los resultados guardados no dicen dónde está cada copia, así que Podbye no propone nada aquí",
+  "details were not saved": "no se guardaron los detalles"
 }

@@ -1918,5 +1918,10 @@
   "This task was set up to run it. A task can do other things as well, and Podbye shows only the first program it names.": "Cette tâche a été créée pour l'exécuter. Une tâche peut faire autre chose, et Podbye n'affiche que le premier programme qu'elle indique.",
   "This entry was set up to start it. Usually that is what a program leaves behind when it is uninstalled or moved.": "Cette entrée a été créée pour le lancer. C'est en général ce que laisse un programme désinstallé ou déplacé.",
   "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "Le programme lancé par cette tâche n'est plus là. Regardez la tâche dans le Planificateur de tâches avant de la modifier.",
-  "Podbye could not read everything this shortcut starts.": "Podbye n'a pas pu lire tout ce que lance ce raccourci."
+  "Podbye could not read everything this shortcut starts.": "Podbye n'a pas pu lire tout ce que lance ce raccourci.",
+  "These results do not say where every copy is, so Podbye suggests removing none. Scan again to compare them.": "Ces résultats ne disent pas où se trouve chaque copie, donc Podbye ne propose d'en supprimer aucune. Relancez l'analyse pour les comparer.",
+  "Not every copy's place is recorded": "L'emplacement de certaines copies n'est pas enregistré",
+  "Without that, Podbye cannot tell which copy would stay, or whether one is a backup on another drive.": "Sans cela, Podbye ne peut pas savoir quelle copie resterait, ni si l'une est une sauvegarde sur un autre lecteur.",
+  "The saved results do not say where every copy is, so Podbye proposes nothing here": "Les résultats enregistrés ne disent pas où se trouve chaque copie, donc Podbye ne propose rien ici",
+  "details were not saved": "détails non enregistrés"
 }

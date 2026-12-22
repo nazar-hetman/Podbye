@@ -17,7 +17,7 @@ from app.models.detail_actions import (
     PRIMARY_OPEN_BIN, PRIMARY_RECYCLE, PRIMARY_RECYCLE_PARTS,
     PRIMARY_REVIEW_PARTS, PRIMARY_SHOW_UNINSTALLER, PRIMARY_UNINSTALL,
     PRIMARY_WINDOWS_APPS)
-from app.models.duplicate_copies import spans_volumes
+from app.models.duplicate_copies import incomplete, inspection_only, spans_volumes
 from app.models.risk import normalize_risk
 from app.services.ai_answer import KEEP, PARTS, REMOVE, UNINSTALL
 from app.services.still_there import KEEPER_GONE, LAST_COPY, OFFLINE
@@ -52,7 +52,7 @@ def disagreement(entity: dict, lead: str, action: str = "") -> str:
     if lead == PRIMARY_REVIEW_PARTS and advice == UNINSTALL:
         return MORE_CAREFUL
     if advice == REMOVE and (
-            action in ("protected", "kept") or spans_volumes(entity) or lead in (
+            action in ("protected", "kept") or inspection_only(entity) or lead in (
                 PRIMARY_REVIEW_PARTS, PRIMARY_UNINSTALL, PRIMARY_WINDOWS_APPS,
                 PRIMARY_SHOW_UNINSTALLER)):
         return LESS_CAREFUL
@@ -104,6 +104,9 @@ def _advice(entity: dict, lead: str, refused: bool) -> tuple[str, bool]:
     if spans_volumes(entity):
         return tr("The same file on different drives. One copy may be your backup, "
                   "so Podbye suggests removing none of them."), False
+    if incomplete(entity):
+        return tr("These results do not say where every copy is, so Podbye suggests "
+                  "removing none. Scan again to compare them."), False
     if lead == PRIMARY_UNINSTALL:
         return tr("Installed software. If you don't need it, run its uninstaller."), True
     if lead == PRIMARY_WINDOWS_APPS:

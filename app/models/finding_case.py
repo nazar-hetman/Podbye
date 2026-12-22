@@ -16,7 +16,7 @@ import os
 import re
 
 from app.i18n import tr
-from app.models.duplicate_copies import spans_volumes
+from app.models.duplicate_copies import inspection_only
 from app.models.reasons import translate_reason
 from app.models.risk import normalize_risk
 from app.models.smart_entity import ENTITY_TYPES, actionability_for_type
@@ -576,6 +576,6 @@ def can_tick(entity: dict, kept: bool | None = None) -> bool:
     if (entity.get("gone") or action in ("protected", "kept") or kept
             or _is_protected(entity)
             or entity.get("entity_type") == "dev_workspace"
-            or spans_volumes(entity) or goes_alone(entity)):
+            or inspection_only(entity) or goes_alone(entity)):
         return False
     return kept is False or not is_kept(entity.get("path", ""))

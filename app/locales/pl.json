@@ -1667,5 +1667,10 @@
   "This task was set up to run it. A task can do other things as well, and Podbye shows only the first program it names.": "To zadanie utworzono, aby go uruchamiać. Zadanie może robić też inne rzeczy, a Podbye pokazuje tylko pierwszy program, który wskazuje.",
   "This entry was set up to start it. Usually that is what a program leaves behind when it is uninstalled or moved.": "Ten wpis utworzono, aby go uruchamiać. Zwykle zostaje on po odinstalowaniu lub przeniesieniu programu.",
   "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "Programu, który uruchamia to zadanie, już nie ma. Sprawdź zadanie w Harmonogramie zadań, zanim je zmienisz.",
-  "Podbye could not read everything this shortcut starts.": "Podbye nie mógł odczytać wszystkiego, co uruchamia ten skrót."
+  "Podbye could not read everything this shortcut starts.": "Podbye nie mógł odczytać wszystkiego, co uruchamia ten skrót.",
+  "These results do not say where every copy is, so Podbye suggests removing none. Scan again to compare them.": "Te wyniki nie mówią, gdzie jest każda kopia, więc Podbye nie proponuje usunięcia żadnej. Przeskanuj ponownie, aby je porównać.",
+  "Not every copy's place is recorded": "Nie zapisano położenia wszystkich kopii",
+  "Without that, Podbye cannot tell which copy would stay, or whether one is a backup on another drive.": "Bez tego Podbye nie wie, która kopia by została ani czy któraś jest kopią zapasową na innym dysku.",
+  "The saved results do not say where every copy is, so Podbye proposes nothing here": "Zapisane wyniki nie mówią, gdzie jest każda kopia, więc Podbye nic tu nie proponuje",
+  "details were not saved": "szczegółów nie zapisano"
 }

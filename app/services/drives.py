@@ -134,19 +134,24 @@ _REMOVABLE, _FIXED, _REMOTE, _OPTICAL = 2, 3, 4, 5      # GetDriveTypeW
 _BUS_KIND = {4: "usb", 7: "usb", 9: "network", 12: "card", 13: "card"}
 
 
-def volume_root(path: str) -> str:
-    """The root of the volume holding *path*: "F:\\", a share, or the folder a
-    drive is mounted in."""
-    drive = os.path.splitdrive(os.path.abspath(path))[0]
-    plain = drive + os.sep
+def confirmed_volume(path: str) -> str:
+    """The root of the volume holding *path* as Windows gives it, or "" when it
+    does not say: the drive is not there, or the path names none."""
     try:
         import ctypes
         buffer = ctypes.create_unicode_buffer(1024)
         if ctypes.windll.kernel32.GetVolumePathNameW(path, buffer, len(buffer)):
-            return buffer.value or plain
+            return buffer.value
     except (AttributeError, OSError, ValueError):
         pass
-    return plain
+    return ""
+
+
+def volume_root(path: str) -> str:
+    """The root of the volume holding *path*: "F:\\", a share, or the folder a
+    drive is mounted in."""
+    return (confirmed_volume(path)
+            or os.path.splitdrive(os.path.abspath(path))[0] + os.sep)
 
 
 def _bus_type(root: str) -> int | None:

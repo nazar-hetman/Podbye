@@ -1915,5 +1915,10 @@
   "This task was set up to run it. A task can do other things as well, and Podbye shows only the first program it names.": "Це завдання було створено, щоб його запускати. Завдання може робити й інше, а Podbye показує лише першу програму в ньому.",
   "This entry was set up to start it. Usually that is what a program leaves behind when it is uninstalled or moved.": "Цей запис було створено, щоб його запускати. Зазвичай таке залишається після вилучення або переміщення програми.",
   "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "Програми, яку запускає це завдання, вже немає. Перегляньте завдання в Планувальнику завдань, перш ніж змінювати його.",
-  "Podbye could not read everything this shortcut starts.": "Podbye не вдалося прочитати все, що запускає цей ярлик."
+  "Podbye could not read everything this shortcut starts.": "Podbye не вдалося прочитати все, що запускає цей ярлик.",
+  "These results do not say where every copy is, so Podbye suggests removing none. Scan again to compare them.": "Ці результати не показують, де кожна копія, тож Podbye не пропонує вилучати жодної. Проскануйте знову, щоб їх порівняти.",
+  "Not every copy's place is recorded": "Записано розташування не всіх копій",
+  "Without that, Podbye cannot tell which copy would stay, or whether one is a backup on another drive.": "Без цього Podbye не може визначити, яка копія залишиться і чи не є одна з них резервною на іншому диску.",
+  "The saved results do not say where every copy is, so Podbye proposes nothing here": "Збережені результати не показують, де кожна копія, тож Podbye тут нічого не пропонує",
+  "details were not saved": "подробиці не збережено"
 }

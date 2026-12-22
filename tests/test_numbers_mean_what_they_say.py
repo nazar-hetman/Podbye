@@ -40,8 +40,8 @@ def _duplicate_group():
         entity_type="duplicate_group", size_bytes=6 * GB, file_count=3,
         risk="Optional", dup_reclaimable=4 * GB,
         removable_duplicate_paths=["D:/b/movie.mkv", "D:/c/movie.mkv"],
-        duplicate_locations=[{"path": "D:/b/movie.mkv", "size_bytes": 2 * GB},
-                             {"path": "D:/c/movie.mkv", "size_bytes": 2 * GB}])
+        duplicate_locations=[{"path": f"D:/{n}/movie.mkv", "volume": "D:\\",
+                              "size_bytes": 2 * GB} for n in "abc"])
 
 
 # ── 1. the number beside the button is the number that goes ───────

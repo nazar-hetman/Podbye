@@ -66,6 +66,7 @@ def test_to_dict_why_explains_type_reason_and_removal_impact():
 def test_duplicate_group_why_explains_identical_copies():
     d = _entity(
         "duplicate_group",
+        path="C:/keeper/report.pdf",
         size_bytes=3000,
         dup_reclaimable=2000,
         risk="Optional",
@@ -90,9 +91,11 @@ def test_safe_entity_is_fully_reclaimable():
 def test_duplicate_group_displays_reclaimable_size():
     d = _entity(
         "duplicate_group",
+        path="C:/dup/kept.bin",
         size_bytes=3000,
         dup_reclaimable=2000,
         risk="Optional",
+        duplicate_locations=[{"path": "C:/dup/kept.bin"}, {"path": "C:/dup/extra.bin"}],
         removable_duplicate_paths=["C:/dup/extra.bin"],
     ).to_dict()
 
@@ -104,6 +107,7 @@ def test_duplicate_group_displays_reclaimable_size():
 def test_duplicate_title_uses_representative_filename_and_copy_count():
     item = _entity(
         "duplicate_group",
+        path="C:/keeper/report.pdf",
         name="Duplicate Files",
         file_count=3,
         duplicate_locations=[

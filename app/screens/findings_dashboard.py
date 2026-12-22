@@ -44,7 +44,8 @@ from app.models.risk import (
 )
 from app.models.smart_entity import actionability_for_type
 from app.models.deletion_scope import deletion_scope_bytes, own_bytes
-from app.models.duplicate_copies import drive_label, drives_of, spans_volumes
+from app.models.duplicate_copies import (
+    drive_label, drives_of, incomplete, inspection_only, spans_volumes)
 from app.models.detail_actions import (
     PRIMARY_NONE, PRIMARY_OPEN_BIN, PRIMARY_SHOW_UNINSTALLER, PRIMARY_RECYCLE,
     PRIMARY_RECYCLE_PARTS, PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
@@ -347,6 +348,8 @@ def _duplicate_subtitle(entity: dict) -> str:
     if spans_volumes(entity):
         return tr("{count} copies on different drives: {drives}", count=copies,
                   drives=", ".join(drives_of(entity)))
+    if incomplete(entity):
+        return tr("Not every copy's place is recorded")
     reclaimable = entity.get("dup_reclaimable", 0) or entity.get("reclaimable_bytes", 0)
     shorts = _duplicate_short_parents(entity)
     used_by = ""
@@ -429,7 +432,7 @@ def _duplicate_is_per_app_binary(entity: dict) -> bool:
     Combines the file kind (library/executable) with the detector's ownership
     verdict (Review/Protected = lives inside an app, runtime, or Windows tree).
     """
-    if spans_volumes(entity) or _duplicate_extension(entity) not in _BINARY_DUP_EXTS:
+    if inspection_only(entity) or _duplicate_extension(entity) not in _BINARY_DUP_EXTS:
         return False
     return normalize_risk(entity.get("risk", "Review")) in ("Review", "Protected")
 
@@ -451,6 +454,9 @@ def _duplicate_explanation(entity: dict) -> str:
         return tr("Nothing in identical files says which one is the original and "
                   "which the backup. Compare the places below, and remove a copy "
                   "yourself only if you are sure you don't need it there.")
+    if incomplete(entity):
+        return tr("Without that, Podbye cannot tell which copy would stay, or "
+                  "whether one is a backup on another drive.")
     if _duplicate_is_per_app_binary(entity):
         return tr(
             "{count} identical copies of this file exist, each inside a separate "
@@ -3492,8 +3498,8 @@ class _PreallocDetailPanel(QWidget):
         # A folder of several projects is not one thing to delete.
         if entity.get("entity_type") == "dev_workspace" or self._recycle_cb is None:
             return ""
-        # Copies on different drives are shown, not offered.
-        if spans_volumes(entity):
+        # Copies on different drives, or not all accounted for: shown only.
+        if inspection_only(entity):
             return ""
         # Nor is an installed program: without its folder it is broken, not
         # gone. Where nothing else can remove it, the folder still may, after a

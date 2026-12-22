@@ -97,10 +97,100 @@ def test_a_restored_group_without_its_locations_loses_it_too():
 
 
 def test_a_restored_group_is_asked_about_mounted_drives(monkeypatch):
-    monkeypatch.setattr("app.services.drives.volume_root",
+    monkeypatch.setattr("app.services.drives.confirmed_volume",
                         lambda path: "C:\\usb\\" if "usb" in path else "C:\\")
     _proposes_nothing(ss._entity_from_dict(_saved("C:\\usb\\a.iso", "C:\\a.iso")))
     assert ss._entity_from_dict(_saved("C:\\b\\a.iso", "C:\\a.iso")).dup_reclaimable
+
+
+# ── saved rows that do not tell the whole story ───────────────────
+
+def _row(path, **over):
+    return {"path": path, "size_bytes": 11 * MB, "modified": 5, **over}
+
+
+def _incomplete(shown):
+    _proposes_nothing_dict(shown)
+    assert shown["copies_incomplete"]
+
+
+def _proposes_nothing_dict(shown):
+    assert _cleanup_targets_for_item(shown, measure=False) == []
+    assert deletion_scope_bytes(shown) == 0 and not finding_case.can_tick(shown)
+
+
+@pytest.mark.parametrize("rows", [[], [_row(HERE)]], ids=["no rows", "only the extra"])
+def test_a_keeper_missing_from_the_rows_is_not_overlooked(rows):
+    """The review's two fixtures: kept on F:, offered on E:."""
+    group = ss._entity_from_dict(_saved(BACKUP, HERE, duplicate_locations=rows))
+    shown = _proposes_nothing(group)
+    assert shown["copies_incomplete"] and shown["spans_volumes"]
+    assert {r["path"] for r in shown["duplicate_locations"]} == {HERE, BACKUP}
+    # Nor by a planner handed the saved dict as it was written.
+    _proposes_nothing_dict(_saved(BACKUP, HERE, duplicate_locations=rows))
+
+
+ONE, TWO = "C:\\a\\x.iso", "C:\\b\\x.iso"
+
+
+@pytest.mark.parametrize("over", [
+    dict(duplicate_locations=[]),
+    dict(duplicate_locations=[_row(TWO)]),
+    dict(duplicate_locations=[_row(ONE)]),
+    dict(file_count=3),
+    dict(path=""),
+    dict(path=TWO),
+    dict(duplicate_locations=[_row(ONE), TWO]),
+    dict(duplicate_locations=[_row(ONE), _row(TWO), {"size_bytes": 1}]),
+    dict(duplicate_locations=[_row(ONE), _row(TWO, volume="F:\\")]),
+], ids=["no rows", "no keeper", "no extra", "one more was counted", "no keeper named",
+        "the keeper is the extra", "a bare path", "a row without a path",
+        "a volume that is not the path's"])
+def test_an_incomplete_group_on_one_drive_is_only_shown(over):
+    shown = _proposes_nothing(ss._entity_from_dict(_saved(ONE, TWO, **over)))
+    assert shown["copies_incomplete"]
+
+
+def test_a_drive_that_cannot_be_confirmed_is_not_assumed(monkeypatch):
+    monkeypatch.setattr("app.services.drives.confirmed_volume", lambda _path: "")
+    shown = _proposes_nothing(ss._entity_from_dict(_saved("Q:\\a\\x", "Q:\\b\\x")))
+    assert shown["copies_incomplete"] and not shown["spans_volumes"]
+    # What the comparison itself recorded needs no second look.
+    rows = [_row(p, volume="Q:\\") for p in ("Q:\\a\\x", "Q:\\b\\x")]
+    assert ss._entity_from_dict(_saved("Q:\\a\\x", "Q:\\b\\x",
+                                       duplicate_locations=rows)).dup_reclaimable
+
+
+def test_windows_does_not_confirm_a_drive_that_is_not_there():
+    from app.services import drives
+    free = next(f"{letter}:\\" for letter in "QWYZXVUTSR"
+                if not drives.os.path.exists(f"{letter}:\\"))
+    assert drives.confirmed_volume(free + "a\\b") == ""
+    assert drives.confirmed_volume("C:\\a\\b") == "C:\\"
+
+
+def test_saving_it_again_does_not_make_it_whole():
+    group = ss._entity_from_dict(_saved(ONE, TWO, duplicate_locations=[_row(TWO)]))
+    saved = group.to_dict()
+    # As a version that kept offering would have left it.
+    saved.update(risk="Optional", removable_duplicate_paths=[TWO], dup_reclaimable=11 * MB)
+    _incomplete(_proposes_nothing(ss._entity_from_dict(saved)))
+
+
+def test_a_whole_group_on_one_drive_keeps_its_offer():
+    group = ss._entity_from_dict(_saved(ONE, TWO))
+    shown = finding_case.prepare(group.to_dict())
+    assert not shown["copies_incomplete"] and group.dup_reclaimable == 11 * MB
+    assert [t["path"] for t in _cleanup_targets_for_item(shown, measure=False)] == [TWO]
+
+
+def test_an_incomplete_group_is_not_down_to_its_last_copy():
+    """One row left of an unknown number."""
+    from app.services.still_there import Presence, overlay
+    shown = ss._entity_from_dict(_saved(ONE, TWO, file_count=3)).to_dict()
+    left = overlay(shown, Presence(gone=frozenset({TWO}), left_bytes=11 * MB))
+    assert not left.get("gone") and left["dup_reclaimable"] == 0
+    _proposes_nothing_dict(left)
 
 
 def test_it_stays_so_when_only_one_drive_still_has_its_copies(tmp_path):
@@ -129,6 +219,26 @@ def test_the_panel_names_every_copy_and_offers_nothing(qapp):
         said = " ".join((panel._bottom_lbl.text(), panel._rec_text_lbl.text(),
                          panel._rec_evidence_lbl.text(), text))
         assert "extra" not in said and "reclaim" not in said
+    finally:
+        panel.stop_background_work()
+        panel.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.qt
+def test_the_panel_says_what_is_missing(qapp):
+    panel = fd._PreallocDetailPanel(lambda *_: None, lambda *_: None,
+                                    recycle_cb=lambda *_: None)
+    try:
+        group = ss._entity_from_dict(_saved(ONE, TWO, duplicate_locations=[_row(TWO)]))
+        panel.populate(finding_case.prepare(group.to_dict()))
+        text = panel._dup_text.toPlainText()
+        assert "C: · details were not saved" in text and "C:/a/x.iso" in text
+        assert "0 B" not in text
+        assert "do not say where every copy is" in panel._bottom_lbl.text()
+        assert panel._rec_text_lbl.text() == "Not every copy's place is recorded"
+        assert panel._destructive_action(panel._current_entity) == ""
+        assert not panel._btn_recycle.isVisibleTo(panel) and not panel._tickable
     finally:
         panel.stop_background_work()
         panel.deleteLater()

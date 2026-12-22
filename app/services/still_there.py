@@ -100,13 +100,15 @@ def _copies_left(entity: dict, found: Presence) -> dict:
     spare = sum(int(c.get("size_bytes", 0) or 0) for c in extra)
     changed = dict(entity, gone_files=len(found.gone), duplicate_locations=stay,
                    file_count=len(stay), size_bytes=size)
-    apart = duplicate_copies.spans_volumes(entity)
+    apart = duplicate_copies.inspection_only(entity)
+    unsure = duplicate_copies.incomplete(entity)
     if apart:
-        state = KEEPER_GONE if len(duplicate_copies.drives_of(changed)) < 2 else THERE
+        state = (KEEPER_GONE if duplicate_copies.spans_volumes(entity)
+                 and len(duplicate_copies.drives_of(changed)) < 2 else THERE)
     else:
         state = (OFFLINE if found.offline else
                  KEEPER_GONE if extra and len(extra) == len(stay) else THERE)
-    if len(stay) == 1:
+    if len(stay) == 1 and not unsure:       # else there may be more, unlisted
         state = LAST_COPY
     if state or apart:
         # "Extra copy candidate" was said beside a copy that is not there now.
