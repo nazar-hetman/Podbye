@@ -86,6 +86,41 @@ def pytest_unconfigure(config):
         shutil.rmtree(_session_profile_root, ignore_errors=True)
 
 
+# pytest keeps the temporary folders of the last three runs, and of every run
+# that was killed. A scan of the developer's disk found 60 "installed games" in
+# them, all from tests/test_entity_contents.py. A passing test now takes its
+# folder with it, and a run without failures takes everything.
+#
+# Not pytest's own "tmp_path_retention_policy = failed": that deletes while the
+# test's monkeypatches are still in place, and two tests replace os.scandir and
+# os.lstat.
+_PASSED = pytest.StashKey[bool]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.when == "call":
+        item.stash[_PASSED] = report.passed
+    return report
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item):
+    folder = (getattr(item, "funcargs", None) or {}).get("tmp_path")
+    result = yield
+    if folder is not None and item.stash.get(_PASSED, False):
+        shutil.rmtree(folder, ignore_errors=True)
+    return result
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _a_clean_run_leaves_nothing(request, tmp_path_factory):
+    yield
+    if not request.session.testsfailed and not request.config.option.basetemp:
+        shutil.rmtree(tmp_path_factory.getbasetemp(), ignore_errors=True)
+
+
 @pytest.fixture(autouse=True)
 def _never_touch_the_real_session_store(tmp_path_factory, monkeypatch):
     """Every test gets its own empty %APPDATA%.

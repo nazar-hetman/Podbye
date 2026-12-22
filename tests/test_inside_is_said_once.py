@@ -24,9 +24,7 @@ its real numbers. Dropping the repeated rows individually was rejected - they
 are usually the biggest thing in the folder, and a breakdown that omits 400 of
 405 MB is not shorter, it is wrong.
 """
-import tempfile
 import time
-from pathlib import Path
 
 import pytest
 
@@ -115,9 +113,9 @@ def _view(qapp, root, entities):
 
 
 @pytest.fixture
-def shallow(qapp):
+def shallow(qapp, tmp_path):
     """A container whose children sit directly inside it."""
-    root = Path(tempfile.mkdtemp()) / "VendorApp"
+    root = tmp_path / "VendorApp"
     for name, size in (("ProjectA", 4000), ("ProjectB", 2500)):
         (root / name / "src").mkdir(parents=True)
         (root / name / "src" / "big.bin").write_bytes(b"x" * size)
@@ -134,9 +132,9 @@ def shallow(qapp):
 
 
 @pytest.fixture
-def deep(qapp):
+def deep(qapp, tmp_path):
     """A container whose child entities are buried several levels down."""
-    root = Path(tempfile.mkdtemp()) / "Nsight"
+    root = tmp_path / "Nsight"
     for host in ("target-windows-x64", "host-windows-x64"):
         d = root / host / "python" / "Lib" / "venv"
         d.mkdir(parents=True)
