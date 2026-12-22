@@ -70,7 +70,7 @@ from app.widgets.panels import (
     apply_section_header, apply_tactical_label, meta_caption)
 from app.widgets.detail import (
     ACTION_GAP, BLOCK_GAP, LINE_GAP, PANEL_MARGINS, ActionStep, AnswerBox,
-    DetailCard, FlowRow, VerdictLine, style_button, text_qss)
+    PANEL_MAX_WIDTH, DetailCard, FactsRow, FlowRow, VerdictLine, style_button, text_qss)
 from app.widgets.controls import (
     ElidedLabel, TacticalCheckBox, TacticalComboBox, ask_ai_button_qss,
     restyle_needed, style_container)
@@ -919,17 +919,6 @@ def _finding_rgba(hex_color: str, alpha: int) -> str:
     return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
 
 
-# What Podbye recommends *doing*, per actionability. Deliberately free of any
-# hedging: the uncertainty belongs to the detection, and is shown there.
-_REMOVAL_METHODS = {
-    "uninstall": "Use the application's own uninstaller",
-    "recycle": "Move to the Recycle Bin",
-    "review_only": "Review the contents before removing anything",
-    "protected": "Podbye will not remove this",
-    "kept": "You are keeping this",
-}
-
-
 def _detected_as_text(entity: dict) -> str:
     """What Podbye believes this is — the type, in the user's language.
 
@@ -958,23 +947,6 @@ def _detection_confidence_text(entity: dict) -> str:
     return tr(label).upper() if label else ""
 
 
-def _removal_method_text(entity: dict) -> str:
-    """How Podbye recommends removing it.
-
-    Actionability decides the method, with one exception: when the detection
-    behind it is graded Uncertain, an instruction like "move to the Recycle
-    Bin" asserts a confidence the classifier does not have. The button stays
-    — the user may know perfectly well what the folder is — but the sentence
-    stops pretending Podbye does.
-    """
-    action = _entity_actionability(entity)
-    if (action in ("recycle", "uninstall")
-            and (entity.get("confidence_label") or "").lower() == "uncertain"):
-        return tr("Check what this is before removing it")
-    method = _REMOVAL_METHODS.get(action)
-    return tr(method) if method else tr("Review before removing")
-
-
 def _gone_lines(entity: dict) -> tuple[str, str]:
     """What the Why block says about something that is not there any more."""
     state = entity.get("gone")
@@ -997,9 +969,9 @@ def _gone_lines(entity: dict) -> tuple[str, str]:
 def _why_lines(entity: dict) -> tuple[str, str]:
     """``(first line, second line)`` of the Why block.
 
-    What the thing is, then what removing it means. When Podbye is not sure
-    what it is looking at, or will not touch it, that leads, because it changes
-    how the rest should be read.
+    What Podbye found out, then what removing it means. Never the type, the
+    verdict or the advice: the label, the badge and the line under the name have
+    said those already.
     """
     if entity.get("gone"):
         return _gone_lines(entity)
@@ -1017,21 +989,22 @@ def _why_lines(entity: dict) -> tuple[str, str]:
     what, meaning = finding_case.describe(entity)
     action = _entity_actionability(entity)
     if action == "protected":
-        return _removal_method_text(entity), (
-            finding_case.stored_reason(entity)
-            or tr("A protection rule covers this location or this kind of item."))
-    if action == "kept":
-        return _removal_method_text(entity), what
+        return (finding_case.stored_reason(entity)
+                or tr("A protection rule covers this location or this kind of item.")), ""
     if (action == "recycle"
             and (entity.get("confidence_label") or "").lower() == "uncertain"):
         # Said only where the rest would read as a go-ahead. The badge line
         # says "uncertain" for the others, and their text already says to look.
-        return tr("Check what this is before removing it"), what
+        return tr("Podbye has little to go by here."), what
     return what, meaning
 
 
 def _verdict_caption(entity: dict) -> str:
-    """The words beside the badge: how sure Podbye is of what this is."""
+    """The words beside the badge: how sure Podbye is of what this is.
+
+    Named as that, with what it goes by. "Confidence: verified" beside REVIEW
+    read as being sure of the verdict.
+    """
     if entity.get("gone"):
         return ""
     if entity.get("is_group"):
@@ -1054,7 +1027,11 @@ def _verdict_caption(entity: dict) -> str:
     if finding_case.not_identified(entity):
         return ""            # the line under the name says so in words
     grade = _detection_confidence_text(entity)
-    return tr("Confidence: {level}", level=grade.lower()) if grade else ""
+    if not grade:
+        return ""
+    return " · ".join(filter(None, (
+        tr("Identified: {level}", level=grade.lower()),
+        finding_case.identified_by(entity))))
 
 
 def _finding_recommendation(entity: dict) -> tuple[str, str, str, str]:
@@ -2372,6 +2349,9 @@ class _PreallocDetailPanel(QWidget):
         self._deep_walk_for = ""
         self._contents_shutting_down = False
         self._measuring_more = False
+        # Two lists, what goes and what stays: the one listing that is itself
+        # the result of the action.
+        self._shows_split = False
         self._contents_file_paths: list = []
         self._contents_exclude: list = []
         self._activity_lbl_text = ""
@@ -2434,14 +2414,16 @@ class _PreallocDetailPanel(QWidget):
         self._bottom_lbl = QLabel("")
         self._bottom_lbl.setWordWrap(True)
         facts.addWidget(self._bottom_lbl)
-        self._kind_lbl = ElidedLabel("")
-        facts.addWidget(self._kind_lbl)
+        # The type is one small label among the facts. On a line of its own it
+        # sat under "Installed software" and said the same again.
+        self._facts_row = FactsRow()
+        self._kind_lbl = self._facts_row.kind
+        self._scale_lbl = self._facts_row.figures
+        facts.addWidget(self._facts_row)
         # Elided in the middle so the drive and the leaf both survive; the
         # whole path is the tooltip.
         self._path_lbl = ElidedLabel("", mode=Qt.ElideMiddle)
         facts.addWidget(self._path_lbl)
-        self._scale_lbl = ElidedLabel("")
-        facts.addWidget(self._scale_lbl)
         root.addLayout(facts)
 
         # ── Is it safe? One verdict, said once ────────────────
@@ -2528,7 +2510,6 @@ class _PreallocDetailPanel(QWidget):
         self._consequence_lbl.setWordWrap(True)
         self._consequence_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 11px;")
-        contents_l.addWidget(self._consequence_lbl)
         self._contents_section.setVisible(False)
 
         # ── Parts: what this thing is made of, each its own decision ──
@@ -2594,8 +2575,6 @@ class _PreallocDetailPanel(QWidget):
 
         dup_hdr = QHBoxLayout()
         dup_hdr.setSpacing(8)
-        self._dup_title = QLabel(tr("DUPLICATE COPIES"))
-        dup_hdr.addWidget(self._dup_title)
         self._dup_meta = QLabel()
         self._dup_meta.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
         dup_hdr.addWidget(self._dup_meta)
@@ -2716,6 +2695,9 @@ class _PreallocDetailPanel(QWidget):
         self._scope_lbl.setWordWrap(True)
         self._scope_lbl.setVisible(False)
         removal.addWidget(self._scope_lbl)
+        # What else removing it does: a cloud account, files that go while
+        # their folder stays. It stood among the contents, above the button.
+        removal.addWidget(self._consequence_lbl)
 
         # ── Everything that does not depend on the verdict ────────────
         self._btn_open = QPushButton(tr("Open in Explorer"))
@@ -2956,8 +2938,8 @@ class _PreallocDetailPanel(QWidget):
             refused=refused, stance=self._stance) if entity else "")
         self._offer_steps(entity, destructive, blocked, parts, nothing_ticked)
 
-        # The card's heading. "What will happen" is only true once something
-        # would; over a plain listing it says what is inside.
+        # The card's heading says what the list under it is. What a button does
+        # is said under that button.
         previewing = not all(section.isHidden() for section in (
             self._parts_section, self._contents_section, self._dup_section))
         # What stays, for a group: its folder usually holds more than its parts.
@@ -2965,9 +2947,11 @@ class _PreallocDetailPanel(QWidget):
             self._scope_lbl.setText(tr(
                 "Only these parts are removed. Everything else in the folder stays."))
             self._scope_lbl.setVisible(True)
-        will_happen = not blocked and (lead or destructive == "uninstall")
+        copies = not self._dup_section.isHidden()
         self._preview_title.setText(
-            tr("WHAT'S INSIDE") if previewing and not will_happen
+            tr("DUPLICATE COPIES") if copies else
+            tr("WHAT'S INSIDE") if previewing and not (self._shows_split and lead
+                                                       and not blocked)
             else tr("WHAT WILL HAPPEN"))
         self._action_card.setVisible(previewing or not all(
             step.isHidden() for step in self._steps()))
@@ -3435,6 +3419,7 @@ class _PreallocDetailPanel(QWidget):
         none is exactly that sequence.
         """
         self._contents = None
+        self._shows_split = False
         # _contents_inputs_seen is deliberately kept. It records what is being
         # *measured*, not what is on screen, and _render_contents calls this
         # whenever the provisional summary has nothing worth showing yet — so
@@ -3627,6 +3612,7 @@ class _PreallocDetailPanel(QWidget):
             hidden=max(0, len(rows) - REMAIN_ROWS_SHOWN)))
 
     def _render_contents(self):
+        from app.models.deletion_scope import keeps_something_inside
         from app.models.entity_contents import (
             MODE_FILES, MODE_ITEMS, ContentRow, removal_consequence,
         )
@@ -3662,8 +3648,13 @@ class _PreallocDetailPanel(QWidget):
         # Never over FINDINGS INSIDE. Those rows are separate findings that
         # this cleanup leaves alone — they are the *remain* side — so naming
         # the action above them would say the exact opposite of what happens.
-        action_header = ("" if is_items or (is_files and self._file_selection_active) else
-                         self._action_header(action) if action else "")
+        # And only where the list is that result: something named in a second
+        # list stays behind. Everywhere else it is what is inside, whatever
+        # button is under it, and the button's own line says what that does.
+        self._shows_split = bool(action and split is not None
+                                 and split.remain.rows
+                                 and keeps_something_inside(entity))
+        action_header = self._action_header(action) if self._shows_split else ""
         self._contents_title.setText(
             action_header if action_header else
             tr("POTENTIALLY RECLAIMABLE") if is_items and self._generated else
@@ -3678,7 +3669,7 @@ class _PreallocDetailPanel(QWidget):
         # folder they are in stays, so a root row would say the opposite of
         # what happens. removal_consequence() says as much in words.
         root_row = None
-        if action and not is_files and not is_items and entity.get("path"):
+        if self._shows_split and entity.get("path"):
             root_row = ContentRow(
                 label=entity.get("name") or os.path.basename(
                     str(entity.get("path", "")).rstrip("/\\")),
@@ -3758,9 +3749,10 @@ class _PreallocDetailPanel(QWidget):
             # is the size of. Repeating it here said one number twice and
             # still left the reader to work out what it was the size *of*.
             #
-            # The "Measuring more details…" line that used to live here is
-            # gone: the placeholder row below sits exactly where the
-            # breakdown will appear and says the same thing once.
+            meta = []
+        elif measuring:
+            # The placeholder row sits exactly where the breakdown will
+            # appear and says it once.
             meta = []
         elif contents.truncated and known > 0:
             meta = [tr("{measured} of {total} measured so far",
@@ -3833,9 +3825,7 @@ class _PreallocDetailPanel(QWidget):
         # The card's own heading already says "What will happen" or "What's
         # inside". This one speaks only where it adds something: which list
         # this is, or which of two branches.
-        self._contents_title.setVisible(
-            is_items or is_files
-            or bool(action_header) and not self._remain_hdr_host.isHidden())
+        self._contents_title.setVisible(is_items or is_files or bool(action_header))
 
         self._btn_contents_more.setVisible(bool(hidden) or self._contents_expanded)
         self._btn_contents_more.setText(
@@ -3996,7 +3986,7 @@ class _PreallocDetailPanel(QWidget):
                 (self._rec_text_lbl, "reason"), (self._rec_evidence_lbl, "advice"),
                 (self._scope_lbl, "note"),
                 (self._contents_title, "sub"), (self._remain_title, "sub"),
-                (self._parts_title, "sub"), (self._dup_title, "sub"),
+                (self._parts_title, "sub"),
                 (self._parts_meta, "sub"), (self._remain_meta, "sub"),
                 (self._dup_meta, "sub"), (self._why_author, "caption")):
             label.setStyleSheet(text_qss(role))
@@ -4111,7 +4101,9 @@ class _PreallocDetailPanel(QWidget):
             _norm_path(_duplicate_path_preview(entity)) if is_duplicate
             else (_norm_path(path) if path else "—"))
 
-        self._scale_lbl.setText(_entity_scale_text(entity))
+        scale = _entity_scale_text(entity)
+        self._scale_lbl.setText(scale)
+        self._scale_lbl.setVisible(bool(scale))
 
         caption = _verdict_caption(entity)
         self._rec_status_lbl.setText(caption)
@@ -4126,7 +4118,6 @@ class _PreallocDetailPanel(QWidget):
         self._show_answers()
 
         if is_duplicate:
-            self._dup_title.setText(tr("DUPLICATE COPIES"))
             locations = _duplicate_locations(entity)
             self._dup_meta.setText(tr("// {n} copies",
                                       n=len(locations) or _duplicate_copy_count(entity)))
@@ -4997,7 +4988,8 @@ class CategoryDetailView(QFrame):
         ai_bar = QHBoxLayout()
         ai_bar.setSpacing(16)
 
-        self._ai_summary_lbl = QLabel(tr("AI queue idle"))
+        self._ai_summary_lbl = QLabel("")
+        self._ai_summary_lbl.setVisible(False)
         self._ai_summary_lbl.setStyleSheet(
             f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_faint', '#57685e')};"
         )
@@ -5203,6 +5195,8 @@ class CategoryDetailView(QFrame):
         self._detail_widget.part_toggled.connect(self._set_checked_state)
         self._detail_widget.parts_select_all.connect(self._select_all_parts)
         self._detail_widget.file_selection_changed.connect(self._on_file_selection_changed)
+        # The panel has its share up to a readable width; the list has the rest.
+        self._right_sidebar.setMaximumWidth(PANEL_MAX_WIDTH)
         results_shell_layout.addWidget(self._right_sidebar, stretch=7)
 
         soft_line = QColor(get_palette().get("border", "#213028"))
@@ -5300,8 +5294,9 @@ class CategoryDetailView(QFrame):
         elif ai_analyzed:
             msg = tr("AI reviewed {count} item(s)", count=ai_analyzed)
         else:
-            msg = tr("AI queue idle")
+            msg = ""        # nothing asked, nothing running: nothing to say
         self._ai_summary_lbl.setText(msg)
+        self._ai_summary_lbl.setVisible(bool(msg))
 
         self._no_box_lbl.setStyleSheet(text_qss("note"))
         self._no_box_lbl.setVisible(any(

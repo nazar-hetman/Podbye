@@ -247,9 +247,9 @@ def test_the_remain_header_keeps_its_total(panel):
     assert p._remain_meta.text() == "1.7 GB"
 
 
-def test_a_finding_with_nothing_preserved_still_names_the_action(panel):
-    """Consequence, not contents — but with no second branch, because
-    nothing is preserved."""
+def test_a_finding_with_nothing_preserved_is_shown_as_contents(panel):
+    """Nothing stays behind, so the list is simply what is inside. What
+    happens to it is said under the button that does it."""
     entity = _entity(int(5.58 * GB))
     contents = _walk([("Emulator", int(3.17 * GB)), ("dist", int(2.41 * GB))],
                      total=int(5.58 * GB))
@@ -257,8 +257,8 @@ def test_a_finding_with_nothing_preserved_still_names_the_action(panel):
     p = panel(entity, contents, [entity])
     rows = [w for w in p._content_row_pool if w.isVisibleTo(p)]
 
-    assert p._contents_title.text() == "WILL BE MOVED TO RECYCLE BIN"
-    assert rows[0]._size.text() == "5.6 GB"
+    assert p._contents_title.text() == "CONTENTS"
+    assert [w._name.full_text() for w in rows] == ["Emulator", "dist"]
     assert not p._remain_hdr_host.isVisibleTo(p)
     assert not p._remain_rows_host.isVisibleTo(p)
 
@@ -275,8 +275,8 @@ def test_an_insignificant_preserved_amount_draws_no_second_branch(panel):
 
 
 def test_a_truncated_walk_without_a_split_still_accounts_for_itself(panel):
-    """The regression this unification exists to prevent: a 24.3 GB root over
-    7.0 GB of children, with 17 GB left for the reader to notice."""
+    """24.3 GB in the facts over 7.0 GB of rows, with 17 GB left for the
+    reader to notice: the heading says how far the measurement got."""
     entity = _entity(int(24.3 * GB), 27 * KB, ["C:/m/n0"])
     world = [entity, _nested("C:/m/n0", 27 * KB)]
     contents = _walk([("pkgs", int(7.0 * GB))], total=int(7.0 * GB), truncated=True)
@@ -285,7 +285,7 @@ def test_a_truncated_walk_without_a_split_still_accounts_for_itself(panel):
     rows = [w for w in p._content_row_pool if w.isVisibleTo(p)]
     labels = [w._name.full_text() for w in rows]
 
-    assert rows[0]._size.text() == "24.3 GB"
+    assert p._contents_meta.full_text() == "7.0 GB of 24.3 GB measured so far"
     assert any("not itemised" in l for l in labels), labels
 
 
@@ -301,9 +301,9 @@ def test_a_file_list_is_never_split(panel):
     p = panel(entity, contents, [entity, _nested(kept[0], int(1.7 * GB))])
     rows = [w for w in p._content_row_pool if w.isVisibleTo(p)]
 
-    # The action is named, because the files really are being recycled.
-    assert p._contents_title.text() == "WILL BE MOVED TO RECYCLE BIN"
-    # But no root row: a bucket removes the files it lists and the folder
+    # The button's own line says they are recycled.
+    assert p._contents_title.text() == "FILES"
+    # No root row: a bucket removes the files it lists and the folder
     # they are in stays, so a root would say the opposite of what happens.
     assert [w._name.full_text() for w in rows] == ["a.zip"]
     assert not p._remain_hdr_host.isVisibleTo(p)

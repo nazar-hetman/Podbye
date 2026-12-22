@@ -11,8 +11,8 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QScrollArea, QLineEdit, QSizePolicy, QTextEdit,
 )
-from PySide6.QtCore import Qt, Signal, QThread, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QRectF, QSize, Qt, Signal, QThread, QTimer
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 from app.models.risk import RISK_ORDER
 
@@ -26,8 +26,9 @@ from app.models.ai_answers import DETAILED, QUICK, land, stand_in
 from app.models.startup_entry import StartupEntry
 from app.widgets.controls import (ElidedLabel, ToggleSwitch,
                                   restyle_needed, style_container)
-from app.widgets.detail import (BLOCK_GAP, LINE_GAP, PANEL_MARGINS, AnswerBox, DetailCard,
-                                FlowRow, VerdictLine, style_button, text_qss)
+from app.widgets.detail import (BLOCK_GAP, LINE_GAP, PANEL_MARGINS, PANEL_MAX_WIDTH,
+                                AnswerBox, DetailCard, FactsRow, FlowRow, VerdictLine,
+                                style_button, text_qss)
 from app.widgets.panels import (Panel, apply_section_header,
                                 apply_tactical_label, meta_caption)
 from app.widgets.pills import Badge
@@ -102,17 +103,49 @@ def _separator() -> QFrame:
 
 
 def _verdict_basis(entry: StartupEntry) -> str:
-    """What the verdict rests on: the two facts Podbye has about a program.
+    """Whether Podbye knows what the program is, and from what.
 
     Not a grade. Nothing measures how sure a startup verdict is, and a meter
-    here would be an invented number.
+    here would be an invented number. The publisher itself is in the facts above.
     """
-    publisher = (tr("No publisher named") if _startup_unknown_publisher(entry)
-                 else tr("Publisher named in the file"))
-    role = (tr("purpose not recognised")
+    return (tr("Not identified")
             if (entry.impact or "Startup item") == "Startup item"
-            else tr("known kind of program"))
-    return f"{publisher} · {role}"
+            else tr("Identified by name, path or publisher"))
+
+
+def _why_title(entry: StartupEntry) -> str:
+    """What Podbye found, without the advice the stored reason ends in.
+
+    The line under the name gives the advice. "Useful convenience startup — can
+    be opened manually when needed" said it a second time.
+    """
+    from app.services.startup_detector import (
+        REMOTE_ACCESS_REASON, REMOTE_EVIDENCE_REASON)
+    reason = entry.risk_reason or ""
+    return {
+        "Windows system component — leave managed by Windows":
+            tr("A Microsoft program that runs from the Windows folder."),
+        "Windows security component — leaving it enabled is recommended":
+            tr("Its name belongs to Windows' own protection."),
+        "Security component — disabling can reduce active protection":
+            tr("Its name belongs to a security program."),
+        "Hardware-sensitive utility — manages device or driver features":
+            tr("It manages a device or its driver."),
+        "Starts from an unusual location — verify before changing it":
+            tr("It starts from a folder where programs are not usually installed."),
+        REMOTE_ACCESS_REASON: tr("It matches a remote-access program Podbye knows."),
+        REMOTE_EVIDENCE_REASON: tr(
+            "Its name, path or command points to remote access or a VPN."),
+        "No publisher is named in the program file — review before changing it":
+            tr("The program file does not say who made it."),
+        "Useful convenience startup — can be opened manually when needed":
+            tr("A convenience, not something Windows needs."),
+        "Convenience utility — disabling only affects automatic launch":
+            tr("A small utility, not something Windows needs."),
+        "Purpose is not fully clear — review before changing it":
+            tr("Its name and path match no kind of program Podbye knows."),
+    }.get(reason) or tr(reason) or tr(
+        "Podbye does not have enough confidence to mark this as safe.")
 
 
 def _program_folder(entry: StartupEntry | None) -> str:
@@ -237,8 +270,8 @@ def _bottom_line(entry: StartupEntry) -> str:
                 tr("This belongs to Windows or your hardware, and it is off. Turn "
                    "it back on if something stopped working."))
     if entry.impact == "Remote access service":
-        return (tr("Leave this on if you or anyone else connects to this PC from "
-                   "somewhere else.") if entry.enabled else
+        return (tr("Turn this off only if you never connect to this PC remotely.")
+                if entry.enabled else
                 tr("This is off. Turn it on if you need to reach this PC from "
                    "somewhere else."))
     if not entry.enabled:
@@ -508,23 +541,45 @@ class StartupAIWorker(QThread):
                            else "[startups] AI analysis complete")
 
 
+def _state_pixmap(on: bool) -> QPixmap:
+    """A filled dot for on, a ring for off. Not green: that is Safe's colour."""
+    p = get_palette()
+    ratio = 3                       # drawn large, so it is round on any display
+    pixmap = QPixmap(10 * ratio, 10 * ratio)
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    colour = QColor(p.get("text", "#d6e2da") if on else p.get("text_dim", "#8a9b8f"))
+    painter.setPen(QPen(colour, 1.5))
+    painter.setBrush(colour if on else Qt.NoBrush)
+    painter.drawEllipse(QRectF(1.5, 1.5, 7, 7))
+    painter.end()
+    return pixmap
+
+
+class StateDot(QLabel):
+    """Whether an entry starts with Windows, beside its name.
+
+    The shape carries it, not the colour, and the filter chips above the list
+    show the same two dots with their words.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(10, 10)
+        self.on = None
+
+    def set_on(self, on: bool):
+        self.on = bool(on)
+        said = tr("Starts with Windows: on") if on else tr("Starts with Windows: off")
+        self.setToolTip(said)
+        self.setAccessibleName(said)
+        self.setPixmap(_state_pixmap(self.on))
+
+
 class StartupListRow(QFrame):
     clicked = Signal(str)
-
-    # “Optional at startup” describes the assessment, rather than a startup
-    # mechanism.  Its localized forms are deliberately longer than the old
-    # one-word label (Ukrainian needs 223px including badge chrome). Keep a
-    # single, locale-safe badge column instead of truncating a product state.
-    _BADGE_W = 230
-    # The column now holds the ON/OFF state badge, which needs far less. The
-    # width is kept because it is what aligns the badge column down the list,
-    # and because of what it was sized for: a Disable button needed 62px in
-    # English, 74 in Ukrainian and 80 in French once border and padding were
-    # counted. At 54 the styled button could not shrink to fit, so it
-    # overflowed its column and squeezed the name and meta labels beside it
-    # into ellipses - the button clipped, and took the row's text with it.
-    # German "Deaktivieren" requires more room than the English action label.
-    _ACTION_W = 100
 
     def __init__(self, entry: StartupEntry, parent=None):
         super().__init__(parent)
@@ -534,15 +589,7 @@ class StartupListRow(QFrame):
         self.setObjectName("StartupListRow")
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        # Wide enough for the longest label each column can hold, so the
-        # columns never resize with the content. "PROTECTED" is Findings'
-        # word; Startups tops out at "REVIEW" but shares the Badge.
-        # Two stacked lines on each side. The height was set when this column
-        # held a styled button whose padding made it taller than its
-        # unpolished sizeHint suggested — at 52 the rail text was drawn through
-        # it. The badge that replaced it is shorter, but the two-line rail
-        # still needs the room.
-        self.setMinimumHeight(64)
+        self.setMinimumHeight(56)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 14, 8)
@@ -559,22 +606,15 @@ class StartupListRow(QFrame):
         self._name_lbl = ElidedLabel("")
         self._name_lbl.setStyleSheet("font-size: 14px; font-weight: 760;")
         self._name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        center.addWidget(self._name_lbl)
+        # On or off is a fact about the entry, so it is beside the name.
+        self._state_dot = StateDot()
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        name_row.addWidget(self._state_dot, alignment=Qt.AlignVCenter)
+        name_row.addWidget(self._name_lbl, stretch=1)
+        center.addLayout(name_row)
 
         self._risk_badge = Badge("", "info")
-        # A statement, not a control. This was a Disable/Enable button whose
-        # handler set entry.enabled in memory and repainted: the row flipped
-        # to "Enable" and Windows was untouched. Podbye contains no registry
-        # write of any kind, so it cannot change a startup entry — and a
-        # button that reports a change it did not make is the worst thing a
-        # tool like this can do.
-        #
-        # "status" is the borderless Badge variant, added for exactly this:
-        # every other variant draws a border and reads as something you can
-        # press. Changing the entry is offered where the user is deciding —
-        # the inspector's "Open Task Manager" — not on every row.
-        self._state_badge = Badge("", "status")
-
         # Elides rather than clips. "Microsoft Corporation - System startup
         # registry (64-bit)" is longer than any row is wide, and an Ignored
         # size policy on a plain QLabel lets the layout squeeze it without the
@@ -590,28 +630,11 @@ class StartupListRow(QFrame):
         center.addWidget(self._meta_lbl)
         layout.addLayout(center, stretch=1)
 
-        # Fixed, stacked columns. This used to put the assessment and state
-        # side by side. That made the wide localized assessment compete with
-        # the state at the minimum window width. Stacking them retains the
-        # aligned rail while leaving every locale enough room for its full
-        # user-facing assessment.
-        right = QVBoxLayout()
-        right.setSpacing(2)
-        right.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
-        self._risk_badge.setFixedWidth(self._BADGE_W)
-        self._state_badge.setFixedWidth(self._ACTION_W)
-        right.addWidget(self._risk_badge, alignment=Qt.AlignRight)
-        right.addWidget(self._state_badge, alignment=Qt.AlignRight)
-        # Second line of the rail, mirroring the Findings rows' size/last-active
-        # column. A startup entry has no size, so it carries what it does have:
-        # the role it plays at login, and how old the binary behind it is.
-        #
-        # Nothing else goes in this column. It held the target date, then only
-        # a stale date, then AI status — three attempts at putting prose under
-        # a button, each of which read as a caption for the button. The row now
-        # has two places and one rule: prose on the left, controls on the
-        # right, and a status is prose.
-        layout.addLayout(right)
+        # The recommendation and nothing else. ON/OFF stood under it and read as
+        # part of the verdict: "REVIEW ON". As wide as its word, like the badges
+        # in Findings and in the panel: the 230px column that Ukrainian's longest
+        # label needs took the source and the kind away from every other row.
+        layout.addWidget(self._risk_badge, alignment=Qt.AlignVCenter)
 
         self.update_entry(entry)
         self._apply_style()
@@ -623,11 +646,7 @@ class StartupListRow(QFrame):
     def update_entry(self, entry: StartupEntry):
         self._entry = entry
         self._name_lbl.setText(entry.name)
-        # Its own keys. "Enabled"/"Disabled" are the state *filter* chips and
-        # read as plurals in several languages ("Увімкнені" = the enabled
-        # ones); this states one entry's state and has a 66px column.
-        self._state_badge.set_badge(
-            tr("On") if entry.enabled else tr("Off"), "status")
+        self._state_dot.set_on(entry.enabled)
         self._risk_badge.set_badge(_startup_risk_label(entry.risk),
                                    _RISK_VARIANT.get(entry.risk, "info"))
         parts = [entry.publisher_display, _startup_source_text(entry.source_label), tr(entry.impact)]
@@ -702,8 +721,8 @@ class StartupListRow(QFrame):
         #
         # bg is the step between. Measured against the list's own surface:
         # forest 1.148, amber 1.145, mono 1.188, paper 1.076 — visible on all
-        # four, a hole on none. The dimmed name, the dimmed meta and the button
-        # reading "Enable" rather than "Disable" carry the rest of the signal.
+        # four, a hole on none. The name, the meta, the badge and the hollow dot
+        # carry the rest of the signal, all by the same step.
         idle_bg = "transparent" if self._entry.enabled else p.get("bg", "#0c1511")
         if self._selected:
             accent = p.get("accent", "#7cc596")
@@ -752,7 +771,9 @@ class StartupListRow(QFrame):
         self._meta_lbl.setStyleSheet(
             f"font-family: 'JetBrains Mono'; font-size: 10px; color: {secondary};"
         )
-        self._state_badge.refresh_style()
+        self._risk_badge.set_muted(not self._entry.enabled)
+        self._state_dot.set_on(self._entry.enabled)     # in this theme's colours
+
 
 class StartupInspectorPanel(QFrame):
     # Emitted when the user asks for the place the change is actually made.
@@ -806,9 +827,11 @@ class StartupInspectorPanel(QFrame):
         self._bottom_lbl.setWordWrap(True)
         facts.addWidget(self._bottom_lbl)
 
-        self._impact_lbl = QLabel("")
-        self._impact_lbl.setWordWrap(True)
-        facts.addWidget(self._impact_lbl)
+        # The kind as one small label among the facts, as in Findings.
+        self._facts_row = FactsRow()
+        self._impact_lbl = self._facts_row.kind
+        self._meta_lbl = self._facts_row.figures
+        facts.addWidget(self._facts_row)
 
         self._publisher_lbl = QLabel(tr("Choose an entry on the left to inspect impact and recommendation."))
         self._publisher_lbl.setWordWrap(True)
@@ -827,9 +850,6 @@ class StartupInspectorPanel(QFrame):
         # minimum width — measured at 1056px against a ~500px sidebar.
         self._path_lbl = ElidedLabel("—", mode=Qt.ElideMiddle)
         facts.addWidget(self._path_lbl)
-
-        self._meta_lbl = ElidedLabel("")
-        facts.addWidget(self._meta_lbl)
 
         # ── On or off: the most important fact on this screen ─────
         #
@@ -1016,10 +1036,10 @@ class StartupInspectorPanel(QFrame):
                 else tr("Disable at startup"))
             self._change_note.setText(
                 tr("Turning it off only stops it opening at sign-in. Nothing "
-                   "is uninstalled, and turning it back on restores the entry "
-                   "exactly.") if entry.enabled else
-                tr("It opens only when you start it. Turning it on restores "
-                   "the entry exactly as it was."))
+                   "is uninstalled, and you can turn it on again here.")
+                if entry.enabled else
+                tr("It opens only when you start it. Turn it on to let Windows "
+                   "open it at sign-in again."))
         else:
             self._change_note.setText(
                 tr(sc.describe_unsupported(entry.source)) + " "
@@ -1062,7 +1082,7 @@ class StartupInspectorPanel(QFrame):
             card.restyle()
         for label, role in (
                 (self._name_lbl, "title"), (self._bottom_lbl, "bottom"), (self._impact_lbl, "kind"),
-                (self._publisher_lbl, "kind"), (self._path_lbl, "path"),
+                (self._publisher_lbl, "caption"), (self._path_lbl, "path"),
                 (self._meta_lbl, "caption"), (self._state_caption, "note"),
                 (self._switch_caption, "prose"), (self._change_note, "note"),
                 (self._why_author, "caption"), (self._rec_text_lbl, "reason"),
@@ -1149,6 +1169,7 @@ class StartupInspectorPanel(QFrame):
             # full and broken at once. A section with no subject is not shown.
             self._selection_lbl.setText(tr("// inspection"))
             self._name_lbl.setText(tr("Select a startup entry"))
+            self._publisher_lbl.setVisible(True)
             self._publisher_lbl.setText(tr("Choose an entry on the left to inspect impact and recommendation."))
             self._state_lbl.setText("")
             self._bottom_lbl.setText("")
@@ -1156,14 +1177,14 @@ class StartupInspectorPanel(QFrame):
             self._impact_lbl.setText("")
             self._meta_lbl.setText("")
             self._path_lbl.setText("")
-            for section in (self._impact_lbl, self._state_frame,
+            for section in (self._facts_row, self._state_frame,
                             self._control_frame, self._verdict_line,
                             self._explanation_host, self._action_frame):
                 section.setVisible(False)
             return
 
         self._selection_lbl.setText("")
-        for section in (self._state_frame, self._verdict_line,
+        for section in (self._facts_row, self._state_frame, self._verdict_line,
                         self._explanation_host):
             section.setVisible(True)
         # Actions operate on the launch path, so they only make sense once
@@ -1171,7 +1192,7 @@ class StartupInspectorPanel(QFrame):
         self._action_frame.setVisible(bool(entry.path or entry.command))
         self._sync_change_controls(entry)
         self._name_lbl.setText(entry.name)
-        self._publisher_lbl.setText(entry.publisher_display)
+        self._publisher_lbl.setVisible(False)       # only the empty panel's line
         self._state_lbl.setText(
             (tr("On") if entry.enabled else tr("Off")).upper())
         # The list's own label, so one entry never carries two words for one
@@ -1179,12 +1200,13 @@ class StartupInspectorPanel(QFrame):
         self._risk_badge.set_badge(_startup_risk_label(entry.risk),
                                    _RISK_VARIANT.get(entry.risk, "info"))
         self._rec_status_lbl.setText(_verdict_basis(entry))
+        self._rec_status_lbl.setToolTip(tr(
+            "The publisher is what the program file names. Podbye does not check "
+            "its signature."))
         self._risk_badge.setToolTip(_risk_help(entry.risk))
         self._bottom_lbl.setText(_bottom_line(entry))
         self._bottom_lbl.setVisible(True)
-        self._rec_text_lbl.setText(
-            tr(entry.risk_reason)
-            or tr("Podbye does not have enough confidence to mark this as safe."))
+        self._rec_text_lbl.setText(_why_title(entry))
         self._apply_state_style()
         # What the program does at sign-in, until a model has said it better.
         explanation = "" if entry.ai_explanation else entry.explanation_fallback
@@ -1192,10 +1214,10 @@ class StartupInspectorPanel(QFrame):
         self._explanation_lbl.setPlainText(explanation)
         self._explanation_lbl.setVisible(bool(explanation))
         self._show_answers(entry)
-        # Where it is registered and how old the binary is: the two facts that
-        # were a property row and a rail column, now one quiet line under the
-        # path, the way Findings states size, count and last-updated together.
-        meta = [_startup_source_text(entry.source_label)]
+        # Where it is registered, who made it and how old the binary is, on one
+        # quiet line, the way Findings states size, count and last-updated.
+        # In the order of what must survive when the line is cut.
+        meta = [_startup_source_text(entry.source_label), entry.publisher_display]
         if entry.target_modified_display:
             meta.append(tr("updated {date}", date=entry.target_modified_display))
         self._meta_lbl.setText(" · ".join(m for m in meta if m))
@@ -1544,7 +1566,7 @@ class StartupsScreen(QWidget):
         left_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         left_layout = left_panel.with_layout(vertical=True, margins=(0, 0, 0, 0), spacing=0)
         self._build_left_panel(left_layout)
-        body_layout.addWidget(left_panel, stretch=7)
+        body_layout.addWidget(left_panel, stretch=3)
 
         self._right_sidebar = StartupRightSidebar(ask_ai_cb=self._on_ask_ai_startup)
         self._right_sidebar.detail_widget.toggle_requested.connect(
@@ -1554,7 +1576,10 @@ class StartupsScreen(QWidget):
         self._right_sidebar.detail_widget.task_scheduler_requested.connect(
             self._open_task_scheduler)
         self._detail_widget = self._right_sidebar.detail_widget
-        body_layout.addWidget(self._right_sidebar, stretch=3)
+        # The same limit as in Findings. The share is larger than the 3/10 it
+        # was, which cut paths short beside a list that was mostly empty.
+        self._right_sidebar.setMaximumWidth(PANEL_MAX_WIDTH)
+        body_layout.addWidget(self._right_sidebar, stretch=2)
         self._apply_detail_widget_style()
 
         layout.addWidget(body, stretch=1)
@@ -1659,6 +1684,8 @@ class StartupsScreen(QWidget):
         bottom.addWidget(status_lbl)
         for key, display in [("Enabled", tr("Enabled")), ("Disabled", tr("Disabled"))]:
             btn = self._filter_btn(display, self._status_filter == key)
+            btn.setIcon(QIcon(_state_pixmap(key == "Enabled")))
+            btn.setIconSize(QSize(10, 10))
             btn.clicked.connect(lambda _=False, k=key: self._set_status_filter(k))
             self._status_btns[key] = btn
             bottom.addWidget(btn)

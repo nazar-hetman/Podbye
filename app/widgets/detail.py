@@ -17,11 +17,14 @@ from PySide6.QtWidgets import (
 from app.i18n import tr
 from app.models.ai_answers import DETAILED, IN_PROGRESS, QUICK
 from app.themes.theme_manager import get_palette
-from app.widgets.controls import ask_ai_button_qss
+from app.widgets.controls import ElidedLabel, ask_ai_button_qss
 from app.widgets.pills import Badge
 
 # Space around a panel, between its blocks, and between lines of one block.
 PANEL_MARGINS = (12, 10, 12, 12)
+# As wide as either panel gets: about 95 characters of its body text. Findings
+# gave its panel 7/11 of any window, which is 1,470px of mostly nothing at 1440p.
+PANEL_MAX_WIDTH = 680
 BLOCK_GAP = 12
 LINE_GAP = 5
 # Between one button with its line and the next. Wider than the gap inside such
@@ -36,7 +39,7 @@ _BODY = "font-family: 'Inter'; "
 _TEXT = {
     "title":   (_BODY + "font-size: 16px; font-weight: 700;", "text"),
     "bottom":  (_BODY + "font-size: 13px; font-weight: 500;", "text"),
-    "kind":    (_MONO + "font-size: 11px;", "text_dim"),
+    "kind":    (_MONO + "font-size: 11px;", "text"),
     "path":    (_MONO + "font-size: 11px;", "text_faint"),
     "caption": (_MONO + "font-size: 11px;", "text_dim"),
     "sub":     (_MONO + "font-size: 10px; letter-spacing: 1px;", "text_dim"),
@@ -211,6 +214,20 @@ class FlowRow(QWidget):
     def add(self, *widgets):
         for widget in widgets:
             self.flow.addWidget(widget)
+
+
+class FactsRow(FlowRow):
+    """The type as one small label, then the figures, wrapping when narrow."""
+
+    def __init__(self, parent=None):
+        super().__init__(10, parent)
+        self.kind = ElidedLabel("")
+        self.figures = ElidedLabel("")
+        for label in (self.kind, self.figures):
+            # Ignored, their own policy, counts as no width at all in a row
+            # that asks each item how wide it wants to be.
+            label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.add(self.kind, self.figures)
 
 
 class VerdictLine(FlowRow):

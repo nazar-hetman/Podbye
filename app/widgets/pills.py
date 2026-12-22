@@ -2,6 +2,7 @@
 
 from PySide6.QtWidgets import QLabel, QPushButton
 from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor
 
 
 # Semantic color key → palette key
@@ -50,6 +51,7 @@ class Badge(QLabel):
     def __init__(self, text: str, variant: str = "info", parent=None):
         super().__init__(text.upper(), parent)
         self._variant = variant
+        self._muted = False
         # Fixed height + centered text → every badge sits on the same
         # baseline regardless of variant or text length.
         self.setFixedHeight(22)
@@ -68,9 +70,18 @@ class Badge(QLabel):
         below the word it exists to show."""
         return QSize(self._text_width(), 22)
 
+    def set_muted(self, muted: bool):
+        """Quieter, in the same colour: for a row that is itself dimmed."""
+        if muted != self._muted:
+            self._muted = muted
+            self.refresh_style()
+
     def refresh_style(self):
         fg = self._resolve_fg()
         bg = self._resolve_bg()
+        if self._muted:
+            c = QColor(fg)
+            fg, bg = f"rgba({c.red()}, {c.green()}, {c.blue()}, 165)", "transparent"
         border = "none" if self._variant in _BORDERLESS else f"1px solid {fg}"
         self.setStyleSheet(
             f"color: {fg}; padding: 0px 9px; "

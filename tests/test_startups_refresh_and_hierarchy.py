@@ -215,25 +215,29 @@ def test_re_analyze_is_still_the_full_run(screen, monkeypatch):
 # -- the state is a statement -------------------------------------
 
 @pytest.mark.parametrize("theme", _THEMES)
-@pytest.mark.parametrize("enabled", [True, False])
-def test_the_state_never_reads_as_a_control(qapp, theme, enabled):
-    """The inverse of what this asserted before, for the reason the button
-    was removed: it is not a control, so it must not offer itself as one in
-    any theme."""
+def test_on_and_off_differ_in_shape_and_not_only_in_colour(qapp, theme):
     tm._current_theme_key = theme
     qapp.setStyleSheet(build_qss(theme))
-    row = st.StartupListRow(_entry("X", enabled=enabled))
-    qss = row._state_badge.styleSheet()
 
-    assert "border: none" in qss, theme + ": a border makes it look pressable"
-    assert "hover" not in qss, theme + ": a hover affordance implies an action"
+    def middle(enabled):
+        row = st.StartupListRow(_entry("X", enabled=enabled))
+        image = row._state_dot.pixmap().toImage()
+        return image.pixelColor(image.width() // 2, image.height() // 2).alpha()
+
+    assert middle(True) == 255, "filled"
+    assert middle(False) == 0, "hollow"
 
 
-def test_the_row_states_what_is_true_rather_than_what_it_would_do(qapp):
-    """It said "Disable"/"Enable" and its handler changed nothing outside
-    Podbye's memory. It now reports the entry's actual state."""
-    assert st.StartupListRow(_entry("On", enabled=True))._state_badge.text() == "ON"
-    assert st.StartupListRow(_entry("Off", enabled=False))._state_badge.text() == "OFF"
+def test_a_disabled_row_is_dimmed_as_a_whole(qapp):
+    """The badge kept its full colour on a dimmed row and was the first thing seen."""
+    tm._current_theme_key = "amber"
+    qapp.setStyleSheet(build_qss("amber"))
+    on = st.StartupListRow(_entry("On", risk="Review"))
+    off = st.StartupListRow(_entry("Off", risk="Review", enabled=False))
+
+    assert on._risk_badge.text() == off._risk_badge.text() == "REVIEW"
+    for part in ("_name_lbl", "_meta_lbl", "_risk_badge"):
+        assert getattr(on, part).styleSheet() != getattr(off, part).styleSheet(), part
 
 
 # -- disabled and selected are visible states ---------------------

@@ -145,7 +145,8 @@ def test_a_folder_with_no_program_left_can_be_ticked(program_files):
     assert fc.is_leftover(shown) and fc.can_tick(shown, kept=False)
     assert shown["entity_type_label"] == "Program Leftovers"
     assert shown["risk"] == "Review", "it may hold a database; never pre-selected"
-    assert "No program is left" in fc.describe(shown)[0]
+    # The label says there is no program in it; the Why adds what Windows knows.
+    assert fc.describe(shown)[0] == "Windows lists no program for this folder either."
 
 
 @pytest.mark.parametrize("name", ["tool.exe", "helper.dll", "start.bat", "main.py", "app.jar"])

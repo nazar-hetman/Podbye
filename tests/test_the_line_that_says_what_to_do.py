@@ -290,7 +290,7 @@ def _startup(**over):
     ({"impact": "Update helper"}, "You can turn this off. Its updates then wait"),
     ({"system_managed": True, "risk": "Review"}, "Leave this on. Windows"),
     ({"system_managed": True, "enabled": False}, "This belongs to Windows"),
-    ({"impact": "Remote access service", "risk": "Review"}, "Leave this on if you"),
+    ({"impact": "Remote access service", "risk": "Review"}, "Turn this off only if you never"),
     ({"publisher": "", "risk": "Review"}, "Podbye cannot tell who made this."),
     ({"impact": "Startup item", "risk": "Review"}, "Podbye is not sure what this is for."),
 ])

@@ -15,6 +15,10 @@ Updated again the same day for [round 5](#round-5-installed-software), from a
 fresh scan of C: (9,648 findings): installed software cannot be ticked or
 recycled, and every button has its own line.
 
+Updated in [round 7](#round-7-saying-things-once) from the scan of C: of 22
+December, 20:08: each fact is said once, the grade is named as identification,
+and both panels stop growing at 680 px.
+
 ## The short version
 
 1. **Real cause of the mess: the panel had no notion of a case.** Text and
@@ -32,8 +36,8 @@ recycled, and every button has its own line.
 
 ## The matrix: Findings
 
-Every panel has the same order: name, the plain line, type, path, facts, verdict, Why, action,
-then the small row (Open in Explorer, Copy path, Keep). Open in Explorer is
+Every panel has the same order: name, the plain line, type and figures on one
+line, path, verdict, Why, action, then the small row (Open in Explorer, Copy path, Keep). Open in Explorer is
 always in the small row and never anywhere else.
 
 | Case | Real examples | The line under the name | Leading button | Also offered |
@@ -103,6 +107,9 @@ widest thing on the panel.
    "Content analysis".
 3. The second line says what removing it means, always from the type.
 
+The first line never repeats the type or the plain line. It adds what Podbye
+found: "In Windows' app list with its uninstaller, as “MEmu”."
+
 ### Which totals
 
 | Number | Meaning |
@@ -117,7 +124,7 @@ widest thing on the panel.
 |---|---|---|---|
 | Known app, yours to change | Teams, Grammarly | Optional | Switch at the top |
 | Unclear, or no publisher | Flameshot, Ollama | Review | Switch under Why |
-| Remote access or VPN | Tailscale, OpenVPN | Review: disable only if you never connect to this PC remotely | Switch under Why, or Task Manager when shared |
+| Remote access or VPN | Tailscale, OpenVPN | Review: turn this off only if you never connect to this PC remotely | Switch under Why, or Task Manager when shared |
 | Hardware or Windows component | ASUS, SecurityHealth | Review | Change in Task Manager; no Ask AI |
 | Its program is gone | none on this PC, tests only | Unchanged | As for its source; the line says it does nothing |
 | Scheduled task | Office Automatic Updates | By program | Change in Task Scheduler |
@@ -238,6 +245,45 @@ It stops where the next level says less:
 Each consequence is under its own button and nearer to it than to the next one.
 The same goes for the reason a button is off.
 
+## Round 7: saying things once
+
+| Fact | Where it is said, once |
+|---|---|
+| What to do | The plain line under the name |
+| Type | A small label at the start of the figures |
+| How sure Podbye is of the type, and from what | Beside the badge: "Identified: verified · Windows app list" |
+| What Podbye found | First line of Why |
+| What a button does | Under that button |
+
+- **The grade.** "Confidence: verified" beside REVIEW read as being sure of the
+  verdict. It names its evidence now: Windows app list, .git folder, the marker
+  file, folder name, files inside, its location. Where the scan recorded none,
+  only the grade is shown.
+- **A matching folder name is "likely", not "verified".** `LLaMA-Factory/docker`
+  was verified as Docker because of its name.
+- **Heading of the list.** "What's inside", unless removal leads and something
+  in the folder stays behind. Then the two lists are the result, and the heading
+  is "What will happen". A card with only a button keeps "What will happen" too.
+- **Unfinished measurements show again.** The old heading hid that Miniconda's
+  list covered 10.2 of 25.4 GB.
+- **Startups list.** A filled or hollow dot before the name says whether the
+  entry starts with Windows. The badge is only the recommendation. A disabled
+  row is dimmed as a whole, badge included. The filter chips carry the same dots
+  and serve as the legend.
+- **Startups panel.** No grade, because nothing measures one: "Identified by
+  name, path or publisher" or "Not identified". Turning an entry back on is not
+  called an exact restore; Podbye only changes the flag Windows reads.
+- **Width.** Both panels stop at 680 px, about 95 characters a line. The list
+  gets the rest.
+
+| Panel width | 1080p before | 1080p now | 1440p before | 1440p now |
+|---|---|---|---|---|
+| Findings | 1,063 px | 680 px | 1,470 px | 680 px |
+| Startups | 500 px | 667 px | 692 px | 680 px |
+
+The price is a wide list at 1440p: name and badge are far apart, joined by the
+row highlight.
+
 ## AI analysis: quick and detailed
 
 | | Quick | Detailed |
@@ -310,3 +356,7 @@ files and recorded buttons, unless it says otherwise.
 - **Large scans reopen as "Rescan required"**, so removal is off after a restart.
   That is the cleanup safety rule, not the panel.
 - **Quick Cleanup** still says items "can be restored from there".
+- **Some scanner reasons are English in every language**, about 27 on this scan:
+  "codex appears to be installed (found in PATH) — keep this data", "Shared
+  support folder — not tied to a single application". They never had
+  translations.

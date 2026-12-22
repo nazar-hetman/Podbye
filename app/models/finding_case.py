@@ -244,6 +244,11 @@ def apply_rules(entity: dict) -> dict:
             and in_install_root(entity.get("path", ""))):
         # Discord lives in AppData/Local. An installer put it there.
         return dict(entity, entity_type_label=ENTITY_TYPES["application"])
+    if (is_program(entity) and entity.get("confidence_label") == "Verified"
+            and _reason_key(entity).startswith("Known monolith distribution:")):
+        # Only the folder's name matched. LLaMA-Factory/docker holds two config
+        # files and was a "verified" Docker. Windows' list can still verify it.
+        entity = dict(entity, confidence_label="Likely")
     if (entity.get("entity_type") == "application"
             and entity.get("confidence_label") == "Uncertain"
             and in_install_root(entity.get("path", ""))):
@@ -296,7 +301,7 @@ _JARGON = (
     "Development project file", "Project/workspace folder name",
     "Source code and configuration files", "Project/application marker:",
     "Contains .git directory", "Known monolith distribution:",
-    "Browser profile path:", "Portable application marker:",
+    "Browser profile path:", "Database file:", "Portable application marker:",
     "Installed application", "Development environment", "Downloaded item",
     "Sandboxed app data for", "Application data stored in",
     "System or protected path detected", "name suggested media",
@@ -304,10 +309,49 @@ _JARGON = (
 )
 
 
+def _reason_key(entity: dict) -> str:
+    return (entity.get("reason_key") or entity.get("risk_reason") or "").strip()
+
+
+def identified_by(entity: dict) -> str:
+    """What a finding was recognised by, in a few words, or "" when the scan did
+    not record it. Shown with the grade, so it is read as being about that."""
+    if is_leftover(entity):
+        return tr("files inside")
+    if is_program(entity) and (entity.get("uninstall_string")
+                               or entity.get("programs_inside")):
+        return tr("Windows app list")
+    key = _reason_key(entity)
+    if key.startswith("Contains .git"):
+        return tr(".git folder")
+    if key.startswith("Project/application marker:"):
+        # A file name, the same in every language.
+        marker = (entity.get("reason_args") or {}).get("name") or key.partition(":")[2]
+        return str(marker).partition("·")[0].strip()
+    if key.endswith("game installation"):
+        return tr("its location")
+    for starts, said in (
+            (("Known directory:", "Cache folder", "Log/diagnostic folder name",
+              "Name suggests build artifacts", "Project/workspace folder name",
+              "Known monolith distribution:"), tr("folder name")),
+            (("Content analysis", "Source code and configuration files",
+              "Development project folder structure", "Development project file"),
+             tr("files inside")),
+            (("Portable application marker:",), tr("program file inside")),
+            (("Database file:",), tr("file type")),
+            (("Installed application", "Application support data path",
+              "Application data stored in", "Sandboxed app data for",
+              "Browser profile path:", "Downloaded item"),
+             tr("its location"))):
+        if key.startswith(starts):
+            return said
+    return ""
+
+
 def stored_reason(entity: dict) -> str:
     """The detector's reason, or "" when it only names a rule."""
-    key = (entity.get("reason_key") or entity.get("risk_reason") or "").strip()
-    if not key or key.startswith(_JARGON):
+    key = _reason_key(entity)
+    if not key or key.startswith(_JARGON) or key.endswith("game installation"):
         return ""
     return translate_reason(entity)
 
@@ -318,18 +362,23 @@ def single_file(entity: dict) -> bool:
     return len(paths) == 1 and _norm(paths[0]) == _norm(entity.get("path", ""))
 
 
-def _personal(what: str) -> tuple[str, str]:
-    return what, tr("These may be your only copies, so look before removing anything.")
+def _personal() -> tuple[str, str]:
+    return (tr("No program can make these files again."),
+            tr("These may be your only copies, so look before removing anything."))
 
 
 def _type_text(entity: dict) -> tuple[str, str]:
-    """(what it is, what removing it means) for the type alone."""
+    """(why the verdict, what removing it means) for the type alone.
+
+    Never the type itself: it is the small label under the name, and "Documents."
+    beneath "Documents Folder" told nobody anything.
+    """
     kind = entity.get("entity_type", "")
-    key = (entity.get("reason_key") or entity.get("risk_reason") or "").strip()
+    key = _reason_key(entity)
     if kind in ("cache_folder", "temp_folder", "shader_cache"):
         return (tr("Temporary copies a program keeps to work faster."),
-                tr("The program makes them again when it needs them, so its next "
-                   "start can be slower."))
+                tr("Programs make these files again when they need them, so their "
+                   "next start can be slower."))
     if kind == "node_modules":
         return (tr("Packages downloaded for a JavaScript project."),
                 tr("An install command brings them back, as long as the project "
@@ -338,26 +387,24 @@ def _type_text(entity: dict) -> tuple[str, str]:
         return (tr("Files a development tool generated."),
                 tr("The tool can usually make them again from the project's source."))
     if kind == "log_folder":
-        return (tr("Logs and crash reports programs leave behind."),
-                tr("Programs run without old ones. Keep them only while you are "
-                   "tracking down a problem."))
+        return (tr("Programs write these for themselves and run without the old ones."),
+                tr("Keep them only while you are tracking down a problem."))
     if kind in ("installer", "installer_group"):
-        return (tr("Setup files for programs."),
-                tr("Not needed once the program is installed. To install it "
-                   "again you would have to download them again."))
+        return (tr("Not needed once the program is installed."),
+                tr("To install it again you would have to download them again."))
     if kind == "installer_cache":
         return (tr("Setup files a program keeps for updates and repairs."),
                 tr("It may download them again when it updates or repairs itself."))
     if kind == "archive_group":
-        return (tr("Compressed files. Podbye has not looked inside them."),
+        return (tr("Podbye has not looked inside them."),
                 tr("Make sure you no longer need what is packed in them."))
     if kind == "backup_group":
-        return (tr("Backup or exported copies."),
-                tr("Make sure the originals still exist before removing them."))
+        return (tr("Podbye has not checked whether the originals still exist."),
+                tr("Make sure they do before removing these."))
     if kind == "dev_project":
-        return (tr("A project under version control (it has a .git folder).")
+        return (tr("Its .git folder holds the project's history as well.")
                 if key.startswith("Contains .git") else
-                tr("A project folder with source code in it."),
+                tr("It holds source code, which no tool can make again."),
                 tr("Keep the source. Only parts that tools generated are worth clearing."))
     if kind == "dev_workspace":
         return (tr("A folder that holds several separate projects."),
@@ -367,49 +414,37 @@ def _type_text(entity: dict) -> tuple[str, str]:
         return (tr("A toolkit that development tools and projects rely on."),
                 tr("Projects that use it stop working without it."))
     if kind == "ai_models":
-        return (tr("AI model files."),
-                tr("Programs that use them would have to download them again."))
+        return (tr("Programs that use them would have to download them again."),
+                tr("A model you trained or converted yourself may exist only here."))
     if kind == "dataset":
-        return (tr("A collection of data files."),
-                tr("Podbye cannot tell whether another copy exists."))
+        return tr("Podbye cannot tell whether another copy exists."), ""
     if kind == "database":
-        return (tr("A database where a program or project keeps its data."),
+        return (tr("A program or project keeps its data here."),
                 tr("Removing it deletes that data."))
     if is_store_data(entity):
-        return (tr("Data of an app installed through the Microsoft Store or Windows."),
+        return (tr("The app came from the Microsoft Store or with Windows."),
                 tr("Uninstall the app in Windows to remove it. Deleting this folder "
                    "only resets the app."))
     if kind == "application_data":
-        return (tr("Settings and data a program keeps for you."),
-                tr("Removing it can reset the program or lose what you made in it."))
+        return tr("Removing it can reset the program or lose what you made in it."), ""
     if kind == "browser_profile":
-        return (tr("Your browser profile: bookmarks, saved passwords, history and "
-                   "extensions."),
+        return (tr("It holds your bookmarks, saved passwords, history and extensions."),
                 tr("Removing it deletes all of that. The browser's cache is a "
                    "separate item and is the safe part to clear."))
     if kind == "vm_storage":
-        return (tr("The disk of a virtual machine."),
-                tr("Removing it deletes everything inside that machine."))
-    if kind == "document_folder":
-        return _personal(tr("Documents."))
-    if kind == "photo_collection":
-        return _personal(tr("Photos and images."))
-    if kind == "video_collection":
-        return _personal(tr("Videos."))
-    if kind == "audio_collection":
-        return _personal(tr("Music and recordings."))
-    if kind in ("media_collection", "creative_project", "user_profile", "game_saves"):
-        return _personal(tr("Personal files: media, saves or your own work."))
+        return tr("Removing it deletes everything inside that machine."), ""
+    if kind in ("document_folder", "photo_collection", "video_collection",
+                "audio_collection", "media_collection", "creative_project",
+                "user_profile", "game_saves"):
+        return _personal()
     if kind == "download_item":
-        return (tr("Something you downloaded, kept as one item."),
+        return (tr("Podbye cannot tell whether you still need it."),
                 tr("Remove it if you are done with it or can download it again."))
     if kind == "loose_files" and not single_file(entity):
         return (tr("Separate files that lie in one folder."),
                 tr("Tick the ones you no longer need in the list below."))
     if single_file(entity):
-        return (tr("A single file. Podbye knows its type and where it is, not what "
-                   "it is for."),
-                tr("Check where it came from before removing it."))
+        return tr("Podbye knows its type and where it is, not what it is for."), ""
     if key.startswith("A name alone does not make this safe"):
         return (tr("Its name suggests something disposable, but nothing inside "
                    "confirms it."), "")
@@ -422,16 +457,17 @@ def _program_text(entity: dict) -> tuple[str, str]:
     inside = int(entity.get("programs_inside") or 0)
     kind = entity.get("entity_type")
     if is_leftover(entity):
-        return (tr("No program is left in this folder, and Windows lists none for it."),
+        return (tr("Windows lists no program for this folder either."),
                 tr("Usually what an uninstaller left behind: settings, logs or "
                    "licences. It may still hold something you saved."))
     if entity.get("uninstall_string"):
-        return (tr("Windows lists this as an installed program: {name}.", name=name)
-                if name else tr("Windows lists this as an installed program."),
+        return (tr("In Windows' app list with its uninstaller, as “{name}”.", name=name)
+                if name and name != entity.get("name") else
+                tr("In Windows' app list with its uninstaller."),
                 tr("Use its uninstaller. Deleting the folder would leave its "
                    "settings and shortcuts behind."))
     if kind == "game":
-        return (tr("An installed game."),
+        return (tr("The launcher that installed it keeps its own record of it."),
                 tr("Uninstall it from its launcher, so the launcher knows it is gone."))
     if inside > 1:
         return (tr("Windows lists {n} installed programs inside this folder.", n=inside),
@@ -442,16 +478,18 @@ def _program_text(entity: dict) -> tuple[str, str]:
                        "an uninstaller."),
                     tr("The uninstaller also clears settings and shortcuts that "
                        "deleting the folder would leave behind."))
-        return (tr("A program Windows does not list as installed.")
-                if in_install_root(entity.get("path", "")) else
-                tr("A program kept in its own folder."),
-                tr("Podbye found no uninstaller for it. Removing the folder removes "
-                   "the program and anything saved inside it."))
+        return (tr("Not in Windows' app list, and Podbye found no uninstaller."),
+                tr("Removing the folder removes the program and anything saved "
+                   "inside it."))
     if kind == "development_environment":
         return _type_text(entity)
-    return (tr("A program's folder, recognised by where it is."),
-            tr("Podbye found no uninstaller that belongs to it. Look for the "
-               "program in Windows' list of installed apps."))
+    if entity.get("listed_in_windows"):
+        return (tr("Windows lists a program with this name, but Podbye found no "
+                   "uninstaller that belongs to this folder."),
+                tr("Look for the program in Windows' list of installed apps."))
+    return (tr("It is where programs are installed, but Podbye found no "
+               "uninstaller that belongs to it."),
+            tr("Look for the program in Windows' list of installed apps."))
 
 
 def _group_text(entity: dict) -> tuple[str, str]:
@@ -476,7 +514,7 @@ def _group_text(entity: dict) -> tuple[str, str]:
 
 
 def describe(entity: dict) -> tuple[str, str]:
-    """``(what it is and how Podbye knows, what removing it means)``."""
+    """``(what Podbye found out about it, what removing it means)``."""
     if entity.get("is_group"):
         return _group_text(entity)
     if is_program(entity) and entity.get("risk") != "Protected":

@@ -230,7 +230,7 @@ def test_the_rows_are_still_rebound_on_a_refresh(panel, walks):
     p._populate_contents(dict(entity, ai_status="ready"))
 
     assert [w._name.full_text() for w in p._content_row_pool
-            if w.isVisibleTo(p)][0] == "Thing"
+            if w.isVisibleTo(p)] == ["pkgs"]
 
 
 # ── but a real change still invalidates ───────────────────────────
@@ -363,17 +363,16 @@ def _labels(p):
 def test_the_partial_breakdown_is_not_rendered(panel, walks):
     p = _measuring(panel, walks)
 
-    assert _labels(p) == ["Thing", "Measuring contents…"]
+    assert _labels(p) == ["Measuring contents…"]
 
 
-def test_the_authoritative_answer_stays_visible(panel, walks):
-    """The header and the size were right all along and must not flicker."""
+def test_the_heading_stays_put_while_measuring(panel, walks):
+    """Only the rows under it are still being worked out."""
     p = _measuring(panel, walks)
-    rows = [w for w in p._content_row_pool if w.isVisibleTo(p)]
+    before = p._contents_title.text()
+    p._on_contents_measured("C:/thing", _walk(int(24.3 * GB)))
 
-    assert p._contents_title.text() == "WILL BE MOVED TO RECYCLE BIN"
-    assert rows[0]._name.full_text() == "Thing"
-    assert rows[0]._size.text() == "24.3 GB"
+    assert before == p._contents_title.text() == "CONTENTS"
 
 
 def test_the_placeholder_carries_no_size(panel, walks):
@@ -381,7 +380,7 @@ def test_the_placeholder_carries_no_size(panel, walks):
     p = _measuring(panel, walks)
     rows = [w for w in p._content_row_pool if w.isVisibleTo(p)]
 
-    assert rows[1]._size.text() == ""
+    assert rows[0]._size.text() == ""
 
 
 def test_the_placeholder_is_a_state_not_a_target(panel, walks):
@@ -389,8 +388,8 @@ def test_the_placeholder_is_a_state_not_a_target(panel, walks):
     p = _measuring(panel, walks)
     rows = [w for w in p._content_row_pool if w.isVisibleTo(p)]
 
-    assert not rows[1]._check.isVisibleTo(p)
-    assert rows[1]._drillable is False
+    assert not rows[0]._check.isVisibleTo(p)
+    assert rows[0]._drillable is False
 
 
 def test_the_header_does_not_repeat_the_placeholder(panel, walks):
@@ -416,9 +415,7 @@ def test_the_final_result_replaces_only_the_placeholder(panel, walks):
               ContentRow(label="pkgs", size_bytes=int(7.3 * GB))]))
     rows = [w for w in p._content_row_pool if w.isVisibleTo(p)]
 
-    assert p._contents_title.text() == "WILL BE MOVED TO RECYCLE BIN"
-    assert [w._name.full_text() for w in rows] == ["Thing", "envs", "pkgs"]
-    assert rows[0]._size.text() == "24.3 GB"
+    assert [w._name.full_text() for w in rows] == ["envs", "pkgs"]
 
 
 def test_a_fast_completing_finding_never_shows_it(panel, walks):
@@ -433,7 +430,7 @@ def test_a_fast_completing_finding_never_shows_it(panel, walks):
               ContentRow(label="dist", size_bytes=int(2.0 * GB))]))
 
     assert p._measuring_more is False
-    assert _labels(p) == ["Thing", "src", "dist"]
+    assert _labels(p) == ["src", "dist"]
 
 
 def test_a_file_list_is_never_replaced_by_a_placeholder(panel, walks):
@@ -527,8 +524,8 @@ def test_the_visible_and_hidden_counts_still_add_up(panel, walks):
     p = _six_row_truncated(panel, walks)
     visible = [w for w in p._content_row_pool if w.isVisibleTo(p)]
 
-    # root + the capped rows, and exactly one row still hidden behind the button
-    assert len(visible) == p._CONTENT_ROWS_SHOWN + 1
+    # the capped rows, and exactly one row still hidden behind the button
+    assert len(visible) == p._CONTENT_ROWS_SHOWN
     assert p._btn_contents_more.text() == "+1 more"
 
 
@@ -558,7 +555,7 @@ def test_a_complete_walk_is_capped_exactly_as_before(panel, walks):
               ContentRow(label="f", size_bytes=int(0.3 * GB))]))
     labels = _labels(p)
 
-    assert labels == ["Thing", "a", "b", "c", "d", "e"]
+    assert labels == ["a", "b", "c", "d", "e"]
     assert p._btn_contents_more.text() == "+1 more"
 
 
@@ -574,7 +571,7 @@ def test_a_truncated_walk_within_the_cap_is_untouched(panel, walks):
               ContentRow(label="pkgs", size_bytes=int(4.0 * GB))]))
     labels = _labels(p)
 
-    assert labels[:3] == ["Thing", "envs", "pkgs"]
+    assert labels[:2] == ["envs", "pkgs"]
     assert any("not itemised" in l for l in labels)
     assert not p._btn_contents_more.isVisibleTo(p)
 
@@ -607,19 +604,19 @@ def test_sampled_names_are_never_shown_as_contents(panel, walks):
         assert name not in _labels(p), _labels(p)
 
 
-def test_the_first_visible_state_is_the_root_and_the_placeholder(panel, walks):
+def test_the_first_visible_state_is_the_placeholder(panel, walks):
     p = _just_selected(panel, walks)
 
-    assert _labels(p) == ["Thing", "Measuring contents…"]
+    assert _labels(p) == ["Measuring contents…"]
 
 
-def test_the_total_is_authoritative_from_the_first_frame(panel, walks):
-    """It never has to be corrected, so it must not wait."""
+def test_no_half_measured_total_stands_beside_the_placeholder(panel, walks):
+    """The size is in the facts above. A second, smaller one here would have
+    to be corrected a moment later."""
     p = _just_selected(panel, walks)
-    rows = [w for w in p._content_row_pool if w.isVisibleTo(p)]
 
-    assert p._contents_title.text() == "WILL BE MOVED TO RECYCLE BIN"
-    assert rows[0]._size.text() == "24.3 GB"
+    assert p._contents_title.text() == "CONTENTS"
+    assert p._contents_meta.text() == ""
 
 
 def test_nothing_provisional_is_published_before_a_measurement(panel, walks):
@@ -638,7 +635,7 @@ def test_the_measured_breakdown_replaces_the_placeholder(panel, walks):
         rows=[ContentRow(label="envs", size_bytes=int(14.7 * GB)),
               ContentRow(label="pkgs", size_bytes=int(7.3 * GB))]))
 
-    assert _labels(p) == ["Thing", "envs", "pkgs"]
+    assert _labels(p) == ["envs", "pkgs"]
     assert p._measuring_more is False
 
 
@@ -646,14 +643,14 @@ def test_one_fast_complete_walk_is_the_only_change_of_state(panel, walks):
     """A folder that measures quickly goes placeholder -> answer, and never
     shows a sample in between."""
     p = _just_selected(panel, walks, own=int(5.0 * GB))
-    assert _labels(p) == ["Thing", "Measuring contents…"]
+    assert _labels(p) == ["Measuring contents…"]
 
     p._on_contents_measured("C:/thing", _walk(
         int(5.0 * GB),
         rows=[ContentRow(label="src", size_bytes=int(3.0 * GB)),
               ContentRow(label="dist", size_bytes=int(2.0 * GB))]))
 
-    assert _labels(p) == ["Thing", "src", "dist"]
+    assert _labels(p) == ["src", "dist"]
 
 
 def test_a_file_list_still_shows_its_files_immediately(panel, walks):

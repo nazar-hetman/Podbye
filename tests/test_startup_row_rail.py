@@ -113,94 +113,28 @@ def test_no_placeholder_dash_is_invented(qapp):
     assert "—" not in row._meta_lbl.full_text()
 
 
-# ── the columns are fixed, which is the point ─────────────────────
+# ── one column on the right, for the recommendation ───────────────
 
-def _rows_for_alignment(qapp):
-    """Rows whose badge, action and date all differ in natural width."""
-    return [
-        _row(qapp, _entry(name="Grammarly", risk="Optional", enabled=True,
-                          impact="Creative helper")),
-        _row(qapp, _entry(name="Windows Defender", risk="Protected", enabled=True,
-                          impact="Security component")),
-        _row(qapp, _entry(name="OneDrive", risk="Review", enabled=False,
-                          impact="Background sync", target_modified=0.0)),
-        _row(qapp, _entry(name="Steam", risk="Safe", enabled=True,
-                          impact="Game launcher")),
-    ]
-
-
-def test_the_badge_column_is_the_same_width_on_every_row(qapp):
-    widths = {r._risk_badge.width() for r in _rows_for_alignment(qapp)}
-    assert len(widths) == 1, f"badge column varies by row: {widths}"
-
-
-def test_the_state_column_is_the_same_width_on_every_row(qapp):
-    """ON and OFF differ in length; the column must not."""
-    widths = {r._state_badge.width() for r in _rows_for_alignment(qapp)}
-    assert len(widths) == 1, f"action column varies by row: {widths}"
-
-
-def test_the_controls_are_the_only_thing_in_their_column(qapp):
-    """The badge and the action keep their fixed widths — that is what stops
-    the column scattering — and nothing else is placed beneath them."""
-    from app.screens.startups import StartupListRow
-    row = _row(qapp, _entry())
-
-    assert row._risk_badge.width() == StartupListRow._BADGE_W
-    assert row._state_badge.width() == StartupListRow._ACTION_W
-
-
-def test_the_columns_hold_their_longest_label(qapp):
-    """A fixed width that clips its own text would be worse than jitter.
-
-    Measured with the app's own fonts loaded, as main() does — a bare test
-    process has different metrics and would set the bar in the wrong place.
-    """
-    from PySide6.QtGui import QFont
-    from app.fonts import load_fonts, FONT_UI
+def test_the_recommendation_is_the_only_badge_on_the_row(qapp):
+    """ON/OFF stood under it and read as part of it: "REVIEW ON"."""
     from app.widgets.pills import Badge
-    from app.screens.startups import StartupListRow
+    row = _row(qapp, _entry(risk="Review"))
 
-    previous = qapp.font()
-    load_fonts()
-    qapp.setFont(QFont(FONT_UI, 10))
-    try:
-        # Startups no longer offers Protected — Podbye modifies no startup
-        # entry, so it can never refuse to — but Findings still does and the
-        # Badge is shared, so the column is still sized for the longest word.
-        widest_badge = max(Badge(t, "info").sizeHint().width()
-                           for t in ("PROTECTED", "OPTIONAL AT STARTUP", "REVIEW", "SAFE"))
-        row = _row(qapp, _entry(risk="Review", enabled=True))
-        widest_action = max(
-            row._state_badge.fontMetrics().horizontalAdvance(t)
-            for t in ("ON", "OFF"))
-    finally:
-        qapp.setFont(previous)
-
-    assert StartupListRow._BADGE_W >= widest_badge, "the badge column clips"
-    assert StartupListRow._ACTION_W >= widest_action, "the action column clips"
+    assert [b.text() for b in row.findChildren(Badge)] == ["REVIEW"]
 
 
-# ── the state is a statement, not a control ───────────────────────
-
-def test_the_state_reads_as_text_not_as_something_to_press(qapp):
-    """This used to assert the opposite, and the reasoning it recorded was
-    right for what it was: the one control the screen offered had to look
-    like a control. It turned out not to be a control at all — the handler
-    set entry.enabled in memory and repainted, and Podbye has no registry
-    write anywhere, so Windows was never touched.
-
-    So the column states the entry's state instead. "status" is the
-    borderless Badge variant, added for a badge that sits in a row of
-    controls and cannot be pressed.
-    """
-    from PySide6.QtWidgets import QAbstractButton
-
-    row = _row(qapp, _entry())
-
-    assert not isinstance(row._state_badge, QAbstractButton)
-    assert "border: none" in row._state_badge.styleSheet()
-    assert row._ACTION_W >= 80
+def test_every_badge_ends_at_the_same_edge(qapp):
+    """Each is as wide as its word, so the edge is what lines them up."""
+    rows = [_row(qapp, _entry(risk=risk)) for risk in ("Safe", "Optional", "Review")]
+    edges = set()
+    for row in rows:
+        row.resize(700, 60)
+        row.show()
+        qapp.processEvents()
+        edges.add(row._risk_badge.geometry().right())
+    for row in rows:
+        row.close()
+    assert len(edges) == 1, edges
 
 
 # ── staleness ─────────────────────────────────────────────────────
