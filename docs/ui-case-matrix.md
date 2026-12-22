@@ -7,6 +7,10 @@ and 10 startup entries. The matrix is implemented in
 [finding_case.py](../app/models/finding_case.py) and
 [detail_actions.py](../app/models/detail_actions.py).
 
+Updated on 22 December 2026 for [round 4](ui-round-4-plan.md): the plain line
+under the name, no permanent deletion, items that are gone, and programs that no
+longer lead with the Recycle Bin.
+
 ## The short version
 
 1. **Real cause of the mess: the panel had no notion of a case.** Text and
@@ -19,30 +23,49 @@ and 10 startup entries. The matrix is implemented in
    recommend.
 5. **Quick and Detailed are two saved answers.** Looking never runs anything;
    only "Ask again" replaces one.
+6. **One plain line under the name says what this is to you and what to do
+   next.** It comes from Podbye's rules and always agrees with the button.
 
 ## The matrix: Findings
 
-Every panel has the same order: name, type, path, facts, verdict, Why, action,
+Every panel has the same order: name, the plain line, type, path, facts, verdict, Why, action,
 then the small row (Open in Explorer, Copy path, Keep). Open in Explorer is
 always in the small row and never anywhere else.
 
-| Case | Real examples | Why says | Leading button | Also offered |
+| Case | Real examples | The line under the name | Leading button | Also offered |
 |---|---|---|---|---|
-| Program with its own uninstaller | VLC, VS Code, Ollama, MEmu, Miniconda | Windows lists this as an installed program: *name* | **Run uninstaller** | – |
-| Folder holding several programs | Steam, NVIDIA Corporation (4 each) | Windows lists 4 installed programs inside this folder | **Open Installed apps** | Recycle, outlined |
-| Program without a findable uninstaller | Tailscale, FFmpeg, Microsoft SDKs | A program's folder, recognised by where it is | **Open Installed apps** | Recycle, outlined |
-| Portable program | PyCharm, Discord | A program kept in its own folder. No uninstaller found | **Move to Recycle Bin** when Safe or Optional | – |
-| Store app's data | Teams, Clipchamp | Data of an app installed through the Microsoft Store or Windows | **Open Installed apps** | Recycle, outlined (it only resets the app) |
-| Windows component | Windows Defender, Common Files, Edge and Copilot | Podbye will not remove this | none | – |
-| Cache group, some parts Safe | Google, Forge, Microsoft | What its parts have in common, plus the largest part's own reason | **Move N safe parts to Recycle Bin** | Tick parts to choose others |
-| Group with nothing Safe | NVIDIA update cache, Code, Temp | Same | Move parts, **disabled until you tick one** | – |
-| Plain cache, temp or log folder | .cache, Crash Dumps, a Chrome cache part | The detector's reason, or what the type is | **Move to Recycle Bin** | – |
-| Unknown folder | Cache – Plugins, symbols, Packages | Podbye could not tell what this is for | none | Recycle, outlined |
-| App data, browser profile, personal files | lmstudio, Chrome Data, an .mp4 | What is lost if you remove it | none | Recycle, outlined |
-| Dev project | A large app project, LLaMA-Factory | Keep the source. Only generated parts are worth clearing | **Review N generated parts**, when they are listed | Recycle, outlined |
-| Dev workspace | A folder of several projects | A folder that holds several separate projects | none | Open a project inside |
-| Protected | C:/Windows, pagefile.sys, Installer cache | Podbye will not remove this, and the rule | none | – |
-| Kept | Crash Dumps, marked Keep | You are keeping this | none | Remove from Keep |
+| Program with its own uninstaller | VLC, VS Code, Ollama, MEmu, Miniconda | Installed software. If you don't need it, run its uninstaller. | **Run uninstaller** | – |
+| Folder holding several programs | Steam, NVIDIA Corporation (4 each) | Looks like installed software. If you don't need it, remove it through Installed apps. | **Open Installed apps** | Recycle, outlined |
+| Program without a findable uninstaller | gstreamer, Tailscale, FFmpeg, Microsoft SDKs | Same | **Open Installed apps** | Recycle, outlined |
+| Program with an uninstaller Windows does not list | PyCharm | …run the uninstaller in its folder. | **Show its uninstaller** (opens the folder, runs nothing) | Recycle, outlined |
+| Program Windows does not list, no uninstaller | Discord | …but Windows does not list it. Check its folder for your own files first. | none | Recycle, outlined |
+| Store app's data | Teams, Clipchamp | Belongs to an installed app. … uninstall it through Installed apps. | **Open Installed apps** | Recycle, outlined (it only resets the app) |
+| Windows component | Windows Defender, WindowsPowerShell, Edge and Copilot | Leave this alone. Windows or other programs may need it. | none | – |
+| Cache group, some parts Safe | Google, Forge, Microsoft | Several things from one place. The parts marked Safe can go. | **Move N safe parts to Recycle Bin** | Tick parts to choose others |
+| Group with nothing Safe | NVIDIA update cache, Code, Temp | …None is marked Safe, so look at each one first. | Move parts, **disabled until you tick one** | – |
+| Plain cache, temp or log folder | .cache, Crash Dumps, a Chrome cache part | Safe to remove if you want the space back. | **Move to Recycle Bin** | – |
+| Unknown folder | Cache – Plugins, symbols, Packages | Podbye does not know what this is. Look inside before you remove anything. | none | Recycle, outlined |
+| App data, browser profile | lmstudio, Chrome Data | A program keeps your settings or data here. Keep it while you use that program. | none | Recycle, outlined |
+| Personal files | an .mp4 | These look like your own files. Keep them unless you have another copy. | none | Recycle, outlined |
+| Dev project | A large app project, LLaMA-Factory | Your project. Keep it, and clear only the parts tools made. | **Review N generated parts**, when they are listed | Recycle, outlined |
+| Dev workspace | A folder of several projects | Several projects in one folder. Decide about each one on its own. | none | Open a project inside |
+| Protected | C:/Windows, pagefile.sys, Installer cache | Leave this alone. … | none | – |
+| Kept | Crash Dumps, marked Keep | You chose to keep this, so Podbye leaves it alone. | none | Remove from Keep |
+| No longer on disk | 1,104 saved items | This is already gone. Nothing to do. | none | Copy path |
+
+### When the AI answer and the rules disagree
+
+| The AI is | What changes | Real or tested |
+|---|---|---|
+| More careful than the rules | Removal stops leading but stays available. The line says the two disagree. | Tests |
+| Less careful | Nothing. A note in the AI card says Podbye goes by its rules. | Tests |
+| Unsure, or an answer saved before round 4 | Nothing is claimed | Tests |
+
+What counts as "keep" had to be strict. Asked about five real caches, the local
+model first said "keep" of three because they save time. It now means "something
+would be lost for good or a program would break". The same five came back as
+"remove", and LM Studio's folder, the Chrome profile and LLaMA-Factory as "keep".
+One run each.
 
 None of the projects rendered here has generated parts listed, so *Review N
 generated parts* is covered by tests and earlier sample renders only.
@@ -53,13 +76,15 @@ The reason is always the one line directly above the button.
 
 | Reason | Applies to |
 |---|---|
-| Rescan required | Everything that removes. Opening Installed apps and reviewing parts still work. |
-| Folder is larger than the Recycle Bin | Whole-folder recycling (a dev project, 62.3 GB against 49.7 GB) |
+| Saved results, not checked again | Everything that removes. Opening Installed apps and reviewing parts still work. |
+| Larger than the Recycle Bin, bin off, or bin settings unreadable | Any file, folder or set of parts it applies to (a dev project, 62.3 GB against 49.7 GB) |
 | Nothing ticked | Groups with no Safe part; file lists |
 
-A *file* too big for the bin is not blocked: it says it will be deleted
-permanently and asks. Group parts that fit one by one but not together also ask,
-because Windows would push out the first ones.
+Nothing here is ever deleted for good. Podbye says that it moved nothing and
+suggests something smaller or the bin's settings. Parts that fit one by one but
+not together are refused too, because Windows would push out the first ones. A
+button that is off for one of these reasons shrinks to its text, so it is not the
+widest thing on the panel.
 
 ### Where the text comes from
 
@@ -86,6 +111,7 @@ because Windows would push out the first ones.
 | Unclear, or no publisher | Flameshot, Ollama | Review | Switch under Why |
 | Remote access or VPN | Tailscale, OpenVPN | Review: disable only if you never connect to this PC remotely | Switch under Why, or Task Manager when shared |
 | Hardware or Windows component | ASUS, SecurityHealth | Review | Change in Task Manager; no Ask AI |
+| Its program is gone | none on this PC, tests only | Unchanged | As for its source; the line says it does nothing |
 | Scheduled task | Office Automatic Updates | By program | Change in Task Scheduler |
 
 ## What was wrong on real data
@@ -137,10 +163,11 @@ because Windows would push out the first ones.
 
 | | Quick | Detailed |
 |---|---|---|
-| Reads | Name, path, type, size, counts, Podbye's verdict | The same, plus the folder: largest subfolders, file types by size, newest change, share untouched for a year |
-| Answers | What is this, do I need it? | What fills the space, which parts can be downloaded or made again, which cannot, what to remove |
+| Reads | Name, path, type, size, up to 8 names from inside, Podbye's verdict | What was measured on disk: largest subfolders and file types, walking down through folders that hold a single folder |
+| Answers | What is this, and what happens if it goes? | What fills the space, and what can be downloaded or made again |
+| May not | Describe what subfolders hold; judge use from dates | Say again what the folder is; judge use from dates |
 | Reading the disk | none | 0.04–4 s here |
-| Answer from your local model | 20–26 s | 62–86 s |
+| Answer from your local model | 12–41 s, one took 59 s with a second try | 28–97 s |
 | Offered for | Every item except groups with no finding of their own | Folders only; a single file has nothing more to read |
 
 The old detailed prompt gave the model the folder contents but asked the quick
@@ -163,11 +190,36 @@ Times are single runs on an idle PC with qwen4-35b, so treat them as a guide.
 - Findings keep both answers with the saved scan. Startups keep them until the
   app closes; the startup list is not saved anywhere.
 
+## The review's eight cases
+
+Asked for in the separate review. "Pass" means an automated test with made-up
+files and recorded buttons, unless it says otherwise.
+
+| # | Case | Before round 4 | Now | Checked by |
+|---|---|---|---|---|
+| 1 | Saved Safe cache, no file checks, owns nothing itself | Not tested | Pass | `test_the_eight_cases_worth_checking.py` |
+| 2 | Four findings at one path | **Fail:** an answer about logs could land on media | Pass | `test_items_that_share_a_path.py` |
+| 3 | Keep the chosen part, or clear the last tick | **Fail:** went back to every Safe part | Pass | `test_finding_cases.py`, `test_the_eight_cases_worth_checking.py` |
+| 4 | Too big and Protected; too big database; bin off; settings unknown | **Fail:** offered permanent deletion; unknown counted as a fit | Pass | `test_detail_panel.py`, `test_the_eight_cases_worth_checking.py` |
+| 5 | Disabled system entry and enabled task, program gone | **Fail:** did not say the program is gone | Pass | `test_the_eight_cases_worth_checking.py` |
+| 6 | Unrecognised VPN helper; program changed under the old name; answer in another language | **Fail:** the helper came out Optional, and the old answer moved to the new program | Pass, with one difference | `test_detail_actions.py`, `test_two_ai_answers.py` |
+| 7 | Both answers saved; refresh stopped or failed; restart | Pass | Pass for Findings | `test_two_ai_answers.py`, `test_the_eight_cases_worth_checking.py` |
+| 8 | One file moved, one locked, one not confirmed | Not tested | Pass | `test_the_eight_cases_worth_checking.py` |
+
+- **Case 6:** the review wanted the old answer kept and labelled when the program
+  behind an entry changes. Podbye drops it instead: an answer about another
+  program is worse than none, and asking again takes seconds.
+- **Case 7:** Startups answers last until the app closes, so a restart loses them.
+- **Case 8:** the file nobody could confirm stays in the list, is not counted and
+  is never tried again by itself.
+
 ## Left as it is
 
 - **Whole-app classification.** Windows components are corrected when the
   Findings list is shown. The overview cards still count them by the stored
-  verdict. The proper fix is a detector rule, which needs a new results version.
+  verdict. The same goes for gstreamer in scans saved before round 4: it shows as
+  an installed program but stays listed under Dev Artifacts. A new scan files it
+  under Applications.
 - **"Look in Installed apps" can point at another copy.** When only the name
   matches (FFmpeg), Podbye cannot know it is the same one, so it opens the list
   and runs nothing.

@@ -1,6 +1,7 @@
 # Round 4: plan
 
-Written before any code changed, from three inputs: the case matrix, the
+Written before any code changed and corrected where the work turned out
+differently (marked *Changed*). Three inputs: the case matrix, the
 separate read-only review of 22 December 2026, and the notes from using the
 build. Every claim below was checked in the code or on the two saved scans of
 drive C: and all drives (8,590 and 10,508 findings) and the live startup list.
@@ -81,8 +82,10 @@ hold, and it wrote as if it did.
 
 ### Counters and Select all
 
-One count per screen: "250 of 5,651 shown". Select all takes only what Podbye
-calls Safe, and says so. Anything else is ticked by hand.
+One total per screen, at the top. The list says "first 250 shown — search or
+filter for the rest". The hidden cap behind "5,000 of 5,651" goes from 5,000 to
+10,000 items, and a line appears only when even that is not enough. Select all
+takes only what Podbye calls Safe, and says so. Anything else is ticked by hand.
 
 ### Settings
 
@@ -96,11 +99,16 @@ people will read, so:
 
 - **It comes from the rules, never from the AI.** It has to be right before
   anyone asks a model, and it must match the button. The AI can change it in one
-  way: a more careful answer turns it into "Podbye and the AI disagree".
+  way: a more careful answer turns it into "The AI says to keep this, Podbye's
+  rules say it can go". *Changed:* "I cannot tell, check first" does not count as
+  a disagreement.
+- **Startups gets the same line**, from its own rules. *Changed:* it replaces the
+  old "Recommendation:" sentence.
 - **Low confidence** is said as such: "Podbye does not know what this is", with
   no hint that removing it is fine.
 - **Old results:** it gives the verdict and adds that a new scan comes first.
-- **A disabled button is never the brightest thing.** It loses its fill.
+- **A disabled button is never the brightest thing.** *Changed:* it also shrinks
+  to its text. Without a fill it was still the widest thing on the panel.
 - "File checks cleanup needs" becomes plain words. Review, Optional and the
   others are explained where the pointer rests on them.
 
