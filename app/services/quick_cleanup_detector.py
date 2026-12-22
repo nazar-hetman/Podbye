@@ -144,6 +144,32 @@ def _newest_mtime(path: str) -> float:
     return newest
 
 
+def _changed_since(path: str, cutoff: float) -> bool:
+    """Whether *path*, or anything inside it, changed after *cutoff*.
+
+    Most of Temp is in use, and one recent file settles it. So this first looks
+    at the dates Windows returns with each folder listing and stops at the
+    first recent one, or at a link. A listing can lag behind the file, so an
+    item that looks old is still checked in full before it counts as old.
+    """
+    try:
+        if os.stat(path, follow_symlinks=False).st_mtime > cutoff:
+            return True
+        folders = [path] if os.path.isdir(path) and not is_link_or_junction(path) else []
+        while folders:
+            _stop_if_cancelled()
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    if (entry.stat(follow_symlinks=False).st_mtime > cutoff
+                            or is_link_or_junction(entry.path, entry)):
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.path)
+    except OSError:
+        return True
+    return _newest_mtime(path) > cutoff
+
+
 def _canonical_dir(path: str) -> str:
     """One spelling per folder: long name, resolved links, case-folded.
 
@@ -200,7 +226,7 @@ def _scan_user_temp() -> Optional[QuickCleanupCategory]:
     total, count = 0, 0
     for d in dirs.values():
         for entry in _enum_top_level(d):
-            if _newest_mtime(entry) > cutoff:
+            if _changed_since(entry, cutoff):
                 continue
             token, files = observe_cleanup_files(entry, _stop_if_cancelled)
             if token is None:
