@@ -210,6 +210,65 @@ def test_a_rescan_disables_a_groups_button(view, monkeypatch):
     assert panel._outcome_lbl.text() == "Rescan required: because."
 
 
+def test_clearing_the_last_tick_means_nothing_is_selected(view):
+    """It used to fall back to every Safe part: untick one, lose three."""
+    panel = _open(view, *_group("Safe", "Safe", "Safe"), category="Cache & Temp")
+    assert panel._btn_primary.isEnabled(), "nobody has chosen: Safe is suggested"
+
+    view._set_checked_state(0, True)
+    assert "1 ticked part" in panel._btn_primary.text()
+    view._set_checked_state(0, False)
+    assert panel._parts_scope() == ([], True)
+    assert not panel._btn_primary.isEnabled()
+    assert "Nothing is ticked" in panel._outcome_lbl.text()
+    panel._btn_primary.click()
+    assert view.cleaned == []
+
+    # The footer's own Clear is the same decision.
+    view._set_checked_state(1, True)
+    view._clear_selection_state()
+    assert panel._parts_scope() == ([], True)
+
+
+def test_a_choice_podbye_took_away_says_so_and_selects_nothing(view, monkeypatch):
+    entities = _group("Safe", "Safe", "Review")
+    panel = _open(view, *entities, category="Cache & Temp")
+    view._set_checked_state(2, True)
+    kept = []
+    monkeypatch.setattr(fd, "is_kept", lambda p: p in kept)
+    monkeypatch.setattr(fd, "can_keep", lambda _p: True)
+    monkeypatch.setattr(fd, "keep_path", lambda p: kept.append(p) or True)
+    monkeypatch.setattr("app.services.keep_list.is_kept", lambda p: p in kept)
+    view._toggle_keep(entities[2]["path"])
+    view._inspect_parent()
+    assert panel._current_entity["is_group"]
+    assert panel._parts_scope() == ([], True)
+    assert "because these items changed" in panel._outcome_lbl.text()
+
+
+def test_the_three_kinds_of_no_tick_stay_apart():
+    from app.models.findings_table_model import (
+        CHOSEN, CLEARED, NEVER_CHOSEN, RESET, FindingsTableModel)
+    model = FindingsTableModel()
+    parts = _group("Safe", "Safe", "Safe")
+    model.set_entities(parts)
+    rows = range(3)
+    assert model.choice_state(rows) == NEVER_CHOSEN
+    model.set_checked_rows([0, 1])
+    assert model.choice_state(rows) == CHOSEN and model.choice_state([2]) == NEVER_CHOSEN
+    model.set_checked_rows([0, 1], False)
+    assert model.choice_state(rows) == CLEARED
+    # New results under the same screen: a tick is gone, and not by choice.
+    model.set_checked_rows([1])
+    model.set_entities(list(reversed(parts)))
+    assert model.checked_entities() == []
+    assert model.choice_state(rows) == RESET
+    assert [model.choice_state([r]) for r in rows] == [NEVER_CHOSEN, RESET, CLEARED]
+    # Leaving the category forgets all of it.
+    model.forget_choices()
+    assert model.choice_state(rows) == NEVER_CHOSEN
+
+
 def test_parts_too_big_together_cannot_be_moved(view, monkeypatch):
     """Each fits the bin alone; together the first ones would be pushed out."""
     monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(

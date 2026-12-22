@@ -1520,5 +1520,7 @@
   "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Juntos superan lo que cabe en la Papelera de esta unidad ({limit}). Elige menos y quítalos por turnos.",
   "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "La Papelera está desactivada en esta unidad, así que Podbye no quitará nada de ella. Puedes activarla en las Propiedades de la Papelera.",
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye no pudo leer la configuración de la Papelera de esta unidad, así que no moverá esto. Define un tamaño personalizado en las Propiedades de la Papelera e inténtalo de nuevo.",
-  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye solo puede usar la Papelera en unidades NTFS, así que no moverá esto."
+  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye solo puede usar la Papelera en unidades NTFS, así que no moverá esto.",
+  "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye quitó tus marcas porque estos elementos cambiaron. Marca lo que aún quieras quitar.",
+  "Nothing is ticked, so nothing would be removed.": "No hay nada marcado, así que no se quitaría nada."
 }

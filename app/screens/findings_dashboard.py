@@ -37,7 +37,7 @@ from app.models.finding import _format_size
 from app.themes.theme_manager import get_category_colors, get_palette
 from app.screens.cleanup_dialog import CleanupConfirmDialog
 from app.models.findings_table_model import (
-    FindingsTableModel, FindingsFilterProxy, COL_CHECK, COL_NAME,
+    CLEARED, RESET, FindingsTableModel, FindingsFilterProxy, COL_CHECK, COL_NAME,
 )
 from app.models.risk import (
     RISK_ORDER, normalize_risk, risk_fg as _risk_fg, risk_variant as _risk_variant,  # noqa: E501
@@ -2834,7 +2834,13 @@ class _PreallocDetailPanel(QWidget):
         ticked = [self._as_cleaned(row, part) for row, part in self._parts
                   if self._parts_checked_cb and self._parts_checked_cb(row)]
         return parts_to_remove([part for _row, part in self._parts], ticked,
-                               finding_case.can_tick)
+                               finding_case.can_tick, self._parts_choice())
+
+    def _parts_choice(self) -> str:
+        """What the user has decided about these parts; see the table model."""
+        if getattr(self, "_parts_choice_cb", None) is None:
+            return ""
+        return self._parts_choice_cb([row for row, _part in self._parts])
 
     def _sync_actions(self):
         """Put the buttons, their order and the text above them in step."""
@@ -2906,7 +2912,13 @@ class _PreallocDetailPanel(QWidget):
             outcome = tr("Starts the program's own uninstaller, which decides "
                          "what is removed.")
         elif destructive == "parts":
+            choice = self._parts_choice()
             outcome = (
+                tr("Podbye took your ticks away because these items changed. "
+                   "Tick what you still want to remove.")
+                if not parts and choice == RESET else
+                tr("Nothing is ticked, so nothing would be removed.")
+                if not parts and choice == CLEARED else
                 tr("Tick the parts you want to remove.") if not parts else
                 refusal_text(outlook) if refused else
                 tr("Moves to the Recycle Bin. You can usually restore it from "
@@ -3145,7 +3157,7 @@ class _PreallocDetailPanel(QWidget):
         return self._part_scope_cb(row) if self._part_scope_cb else part
 
     def set_parts(self, parts: list, checked_cb=None, selected_path: str = "",
-                  scope_cb=None):
+                  scope_cb=None, choice_cb=None):
         """The entities inside this one, or [] when it has none.
 
         *parts* is [(source row, entity)] — the row index travels with the
@@ -3155,6 +3167,7 @@ class _PreallocDetailPanel(QWidget):
         self._parts = list(parts or [])
         self._parts_checked_cb = checked_cb
         self._part_scope_cb = scope_cb
+        self._parts_choice_cb = choice_cb
         self._selected_part_path = selected_path or ""
         self._parts_expanded = False
         self._render_parts()
@@ -5503,7 +5516,8 @@ class CategoryDetailView(QFrame):
             self._detail_widget.set_parts(
                 parts, checked_cb=lambda row: row >= 0 and self._model.is_checked(row),
                 selected_path=self._selected_path,
-                scope_cb=self._model.cleanup_entity)
+                scope_cb=self._model.cleanup_entity,
+                choice_cb=self._model.choice_state)
             self._row_widgets = self._detail_widget.part_rows()
             self._right_sidebar.populate(entity, trail, parent_name=parent)
             self._sync_inspector_arm()
@@ -5914,7 +5928,7 @@ class CategoryDetailView(QFrame):
 
     def clear_selection(self):
         """Clear selection and reset the inspector. Called when navigating back."""
-        self._model.clear_checked()
+        self._model.forget_choices()
         self._selected_path = ""
         for row in self._row_widgets.values():
             row.set_selected(False)
@@ -6320,10 +6334,10 @@ class CategoryDetailView(QFrame):
             self._show_toast(tr("Could not save Keep preferences. Nothing changed. Check disk space and permissions."))
             return
         # A Keep mark can un-arm something that was already ticked.
-        for row in range(self._model.rowCount()):
-            entity = self._model.get_entity(row)
-            if entity and is_kept(entity.get("path", "")):
-                self._apply_check(row, False)
+        self._model.reset_rows([
+            row for row in range(self._model.rowCount())
+            if self._model.is_checked(row)
+            and is_kept(self._model.get_entity(row).get("path", ""))])
         self._rebuild_entity_rows()
         for row in range(self._model.rowCount()):
             entity = self._model.get_entity(row)

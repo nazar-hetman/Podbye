@@ -65,7 +65,11 @@ def test_a_groups_button_takes_the_safe_parts_or_exactly_the_ticked_ones():
         return part is not kept
     assert da.parts_to_remove(parts, [], may) == ([safe], False)
     assert da.parts_to_remove(parts, [review], may) == ([review], True)
-    assert da.parts_to_remove(parts, [kept], may) == ([safe], False)
+    # A tick that cannot be acted on is still a choice, not an invitation to
+    # remove something else.
+    assert da.parts_to_remove(parts, [kept], may) == ([], True)
+    assert da.parts_to_remove(parts, [], may, "cleared") == ([], True)
+    assert da.parts_to_remove(parts, [], may, "reset") == ([], True)
 
 
 def test_nothing_destructive_is_led_with_when_none_is_offered():

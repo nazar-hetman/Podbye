@@ -1505,5 +1505,7 @@
   "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Zusammen sind sie größer, als der Papierkorb dieses Laufwerks fasst ({limit}). Wählen Sie weniger aus und entfernen Sie sie nacheinander.",
   "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "Für dieses Laufwerk ist der Papierkorb ausgeschaltet. Podbye entfernt daher nichts davon. Einschalten können Sie ihn in den Eigenschaften des Papierkorbs.",
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye konnte die Papierkorb-Einstellungen dieses Laufwerks nicht lesen und verschiebt es daher nicht. Legen Sie in den Eigenschaften des Papierkorbs eine benutzerdefinierte Größe fest und versuchen Sie es erneut.",
-  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye kann den Papierkorb nur auf NTFS-Laufwerken nutzen und verschiebt dies daher nicht."
+  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye kann den Papierkorb nur auf NTFS-Laufwerken nutzen und verschiebt dies daher nicht.",
+  "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye hat Ihre Markierungen entfernt, weil sich diese Elemente geändert haben. Markieren Sie, was Sie weiterhin entfernen möchten.",
+  "Nothing is ticked, so nothing would be removed.": "Nichts ist markiert, also wird nichts entfernt."
 }

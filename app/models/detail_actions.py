@@ -67,16 +67,17 @@ def primary_action(entity: dict, *, destructive: str, generated: int = 0,
     return PRIMARY_NONE if bin_fit else PRIMARY_RECYCLE
 
 
-def parts_to_remove(parts: list, ticked: list, may_remove) -> tuple[list, bool]:
+def parts_to_remove(parts: list, ticked: list, may_remove,
+                    choice: str = "") -> tuple[list, bool]:
     """``(parts the group's button acts on, True when the user chose them)``.
 
-    Ticked parts, exactly. With nothing ticked, the ones Podbye calls Safe and
-    is sure about, which is what the group's own verdict already says; anything
-    else has to be ticked by hand.
+    Ticked parts, exactly. Only while nobody has touched the ticks does it
+    suggest the parts Podbye calls Safe and is sure about. *choice* is the
+    model's answer to that: once the user has ticked anything, taking the last
+    tick away means nothing is to be removed, not "go back to the suggestion".
     """
-    chosen = [part for part in ticked if may_remove(part)]
-    if chosen:
-        return chosen, True
+    if ticked or choice:
+        return [part for part in ticked if may_remove(part)], True
     return [part for part in parts
             if may_remove(part)
             and normalize_risk(part.get("risk", "Review")) == "Safe"

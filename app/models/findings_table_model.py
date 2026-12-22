@@ -82,6 +82,19 @@ _SAFE_CLEANUP_ORDER = {"Safe": 0, "Optional": 1, "Review": 2, "Protected": 3}
 
 # ── Source model ───────────────────────────────────────────────────
 
+# What the user has decided about a set of rows. No tick can mean three things,
+# and only the first of them lets a button fall back to a suggestion.
+NEVER_CHOSEN = ""        # nobody has touched these
+CHOSEN = "chosen"        # at least one is ticked
+CLEARED = "cleared"      # the user took the last tick away
+RESET = "reset"          # Podbye did, because the item changed
+
+
+def _identity(entity: dict) -> tuple:
+    return ((entity.get("path") or "").replace("\\", "/").lower(),
+            entity.get("entity_type", ""))
+
+
 class FindingsTableModel(QAbstractTableModel):
     """Flat entity list model with source-level checkbox tracking.
 
@@ -94,6 +107,8 @@ class FindingsTableModel(QAbstractTableModel):
         self._entities: list = []
         self._checked: set = set()
         self._file_selections: dict[int, list[str]] = {}
+        # Rows that lost their tick: CLEARED by the user or RESET by Podbye.
+        self._unticked: dict[int, str] = {}
         self._row_by_path: dict[str, list[int]] = {}
 
     # ── Data management ───────────────────────────────────────────
@@ -116,10 +131,26 @@ class FindingsTableModel(QAbstractTableModel):
         self._row_by_path = index
 
     def set_entities(self, entities: list):
+        self._replace_rows(list(entities))
+
+    def _replace_rows(self, entities: list):
+        """Show *entities* instead, with every tick gone.
+
+        Row numbers mean something else from here on, so nothing may stay
+        ticked. What was ticked is remembered as reset, and what the user had
+        cleared stays cleared: a refresh is not a fresh start.
+        """
+        before = {_identity(self._entities[row]): state
+                  for row, state in self._unticked.items()
+                  if row < len(self._entities)}
+        before.update({_identity(self._entities[row]): RESET
+                       for row in self._checked if row < len(self._entities)})
         self.beginResetModel()
-        self._entities = list(entities)
+        self._entities = entities
         self._checked.clear()
         self._file_selections.clear()
+        self._unticked = {row: before[key] for row, e in enumerate(entities)
+                          if (key := _identity(e)) in before} if before else {}
         self._reindex()
         self.endResetModel()
 
@@ -192,12 +223,7 @@ class FindingsTableModel(QAbstractTableModel):
         if not changed:
             return 0
         removed = len(self._entities) - len(survivors)
-        self.beginResetModel()
-        self._entities = survivors
-        self._checked.clear()
-        self._file_selections.clear()
-        self._reindex()
-        self.endResetModel()
+        self._replace_rows(survivors)
         return removed
 
     def update_entity_by_path(self, entity: dict) -> int:
@@ -310,14 +336,39 @@ class FindingsTableModel(QAbstractTableModel):
             row = index.row()
             self._file_selections.pop(row, None)  # explicit whole-entity action
             if value == Qt.Checked:
-                self._checked.add(row)
+                self._tick(row)
             else:
-                self._checked.discard(row)
+                self._untick(row)
             self.dataChanged.emit(index, index, [Qt.CheckStateRole])
             return True
         return False
 
     # ── Selection helpers ─────────────────────────────────────────
+
+    def _tick(self, row: int):
+        self._checked.add(row)
+        self._unticked.pop(row, None)
+
+    def _untick(self, row: int, why: str = CLEARED):
+        if row in self._checked:
+            self._checked.discard(row)
+            self._unticked[row] = why
+
+    def reset_rows(self, rows):
+        """Take ticks away for a reason of Podbye's own, and remember that."""
+        for row in rows:
+            if row in self._checked:
+                self._file_selections.pop(row, None)
+                self._untick(row, RESET)
+                index = self.index(row, COL_CHECK)
+                self.dataChanged.emit(index, index, [Qt.CheckStateRole])
+
+    def choice_state(self, rows) -> str:
+        """NEVER_CHOSEN, CHOSEN, CLEARED or RESET for a set of rows."""
+        if any(row in self._checked for row in rows):
+            return CHOSEN
+        states = {self._unticked.get(row, NEVER_CHOSEN) for row in rows}
+        return next((s for s in (RESET, CLEARED) if s in states), NEVER_CHOSEN)
 
     def is_checked(self, row: int) -> bool:
         return row in self._checked
@@ -336,10 +387,10 @@ class FindingsTableModel(QAbstractTableModel):
                 self._file_selections.pop(row)
                 changed = True
             if checked and row not in self._checked:
-                self._checked.add(row)
+                self._tick(row)
                 changed = True
             elif not checked and row in self._checked:
-                self._checked.discard(row)
+                self._untick(row)
                 changed = True
         if changed and self._entities:
             top = self.index(0, COL_CHECK)
@@ -371,9 +422,9 @@ class FindingsTableModel(QAbstractTableModel):
         selection = file_paths_of({**entity, "cleanup_selected_paths": paths})
         self._file_selections[row] = selection
         if selection:
-            self._checked.add(row)
+            self._tick(row)
         else:
-            self._checked.discard(row)
+            self._untick(row)
         index = self.index(row, COL_CHECK)
         self.dataChanged.emit(index, index, [Qt.CheckStateRole])
 
@@ -393,10 +444,16 @@ class FindingsTableModel(QAbstractTableModel):
             if i < len(self._entities)
         )
 
+    def forget_choices(self):
+        """Leaving the category: the next visit starts from nothing."""
+        self.clear_checked()
+        self._unticked.clear()
+
     def clear_checked(self):
         if not self._checked and not self._file_selections:
             return
-        self._checked.clear()
+        for row in list(self._checked):
+            self._untick(row)
         self._file_selections.clear()
         if self._entities:
             top = self.index(0, COL_CHECK)

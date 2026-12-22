@@ -1780,5 +1780,7 @@
   "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Ensemble, ils dépassent ce que la Corbeille de ce lecteur peut contenir ({limit}). Choisissez-en moins et supprimez-les en plusieurs fois.",
   "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "La Corbeille est désactivée pour ce lecteur : Podbye n'y supprimera rien. Vous pouvez l'activer dans les Propriétés de la Corbeille.",
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye n'a pas pu lire les réglages de la Corbeille de ce lecteur et ne déplacera donc pas ceci. Définissez une taille personnalisée dans les Propriétés de la Corbeille, puis réessayez.",
-  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye ne peut utiliser la Corbeille que sur les lecteurs NTFS et ne déplacera donc pas ceci."
+  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye ne peut utiliser la Corbeille que sur les lecteurs NTFS et ne déplacera donc pas ceci.",
+  "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye a retiré vos coches car ces éléments ont changé. Cochez ce que vous voulez toujours supprimer.",
+  "Nothing is ticked, so nothing would be removed.": "Rien n'est coché, donc rien ne serait supprimé."
 }

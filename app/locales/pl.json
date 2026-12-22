@@ -1530,5 +1530,7 @@
   "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Razem są większe, niż mieści Kosz tego dysku ({limit}). Wybierz mniej i usuwaj partiami.",
   "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "Kosz jest wyłączony dla tego dysku, więc Podbye niczego z niego nie usunie. Można go włączyć we właściwościach Kosza.",
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye nie mógł odczytać ustawień Kosza tego dysku, więc tego nie przeniesie. Ustaw własny rozmiar we właściwościach Kosza i spróbuj ponownie.",
-  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye może używać Kosza tylko na dyskach NTFS, więc tego nie przeniesie."
+  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye może używać Kosza tylko na dyskach NTFS, więc tego nie przeniesie.",
+  "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye usunął zaznaczenia, bo te elementy się zmieniły. Zaznacz to, co nadal chcesz usunąć.",
+  "Nothing is ticked, so nothing would be removed.": "Nic nie zaznaczono, więc nic nie zostanie usunięte."
 }
