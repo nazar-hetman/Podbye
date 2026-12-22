@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from app.i18n import tr
 from app.models.startup_entry import StartupEntry
 
 
@@ -365,38 +366,41 @@ def _build_recommendation(risk: str, role: str) -> str:
     return "Review the publisher and path before changing this startup entry."
 
 
-def _build_explanation(name: str, publisher: str, role: str, risk: str) -> str:
-    product = name or "This startup entry"
-    maker = publisher or "an unknown publisher"
+def explain_entry(name: str, publisher: str, role: str, risk: str) -> str:
+    """What an entry of this kind does, in the language the app is in now.
+
+    Built when it is shown, not when the entry is read: entries outlive a
+    language switch, and the text used to be stored with them in English.
+    """
+    who = name or tr("This startup entry")
+    if publisher and publisher != "Unknown publisher":
+        who = tr("{name} from {maker}", name=who, maker=publisher)
 
     role_text = {
-        "Security component": f"{product} from {maker} starts with Windows to keep security or secure connectivity active.",
-        "Hardware utility": f"{product} from {maker} launches at sign-in to manage hardware controls, drivers, or vendor features.",
-        "Background sync": f"{product} from {maker} launches at sign-in so files stay synchronized in the background.",
-        "Remote access service": f"{product} from {maker} starts automatically so remote access is available after login.",
-        "Communication app": f"{product} from {maker} starts at login so messages, calls, or meeting notifications are ready right away.",
-        "Game launcher": f"{product} from {maker} starts with Windows to keep game services, updates, or quick launch features ready.",
-        "Creative helper": f"{product} from {maker} launches at sign-in to keep companion features available for creative or writing workflows.",
-        "Update helper": f"{product} from {maker} starts with Windows to check for updates and background maintenance tasks.",
-        "Light utility": f"{product} from {maker} is a small convenience utility that opens at login for faster access.",
-        "Startup item": f"{product} from {maker} is configured to launch automatically at login.",
-    }.get(role, f"{product} from {maker} is configured to launch automatically at login.")
+        "Security component": tr("{who} starts with Windows to keep security or secure connectivity active.", who=who),
+        "Hardware utility": tr("{who} launches at sign-in to manage hardware controls, drivers, or vendor features.", who=who),
+        "Background sync": tr("{who} launches at sign-in so files stay synchronized in the background.", who=who),
+        "Remote access service": tr("{who} starts automatically so remote access is available after login.", who=who),
+        "Communication app": tr("{who} starts at login so messages, calls, or meeting notifications are ready right away.", who=who),
+        "Game launcher": tr("{who} starts with Windows to keep game services, updates, or quick launch features ready.", who=who),
+        "Creative helper": tr("{who} launches at sign-in to keep companion features available for creative or writing workflows.", who=who),
+        "Update helper": tr("{who} starts with Windows to check for updates and background maintenance tasks.", who=who),
+        "Light utility": tr("{who} is a small convenience utility that opens at login for faster access.", who=who),
+    }.get(role) or tr("{who} is configured to launch automatically at login.", who=who)
 
     effect_text = {
-        "Security component": "Disabling it can reduce active protection or delay secure connections until you open it manually.",
-        "Hardware utility": "Disabling startup usually only stops automatic launch, but some vendor controls or notifications may not appear until you open it yourself.",
-        "Background sync": "Disabling startup pauses automatic sync until the app is opened manually.",
-        "Remote access service": "Disabling startup may mean this PC cannot be reached remotely until someone opens the app on it.",
-        "Communication app": "Disabling startup only stops it from opening automatically and delays notifications until you launch it.",
-        "Game launcher": "Disabling startup only prevents automatic launch at login; games can still be started manually.",
-        "Creative helper": "Disabling startup removes background convenience features until the app is opened manually.",
-        "Update helper": "Disabling startup mainly delays automatic update checks until the app runs manually.",
-        "Light utility": "Disabling startup usually only removes the convenience of having it ready immediately after sign-in.",
-        "Startup item": "Its exact purpose at startup is less clear, so review the path and publisher before changing it.",
-    }.get(role, "Its exact purpose at startup is less clear, so review the path and publisher before changing it.")
+        "Security component": tr("Disabling it can reduce active protection or delay secure connections until you open it manually."),
+        "Hardware utility": tr("Disabling startup usually only stops automatic launch, but some vendor controls or notifications may not appear until you open it yourself."),
+        "Background sync": tr("Disabling startup pauses automatic sync until the app is opened manually."),
+        "Remote access service": tr("Disabling startup may mean this PC cannot be reached remotely until someone opens the app on it."),
+        "Communication app": tr("Disabling startup only stops it from opening automatically and delays notifications until you launch it."),
+        "Game launcher": tr("Disabling startup only prevents automatic launch at login; games can still be started manually."),
+        "Creative helper": tr("Disabling startup removes background convenience features until the app is opened manually."),
+        "Update helper": tr("Disabling startup mainly delays automatic update checks until the app runs manually."),
+        "Light utility": tr("Disabling startup usually only removes the convenience of having it ready immediately after sign-in."),
+    }.get(role) or tr("Its exact purpose at startup is less clear, so review the path and publisher before changing it.")
 
-    recommendation = _build_recommendation(risk, role)
-    return f"{role_text} {effect_text} {recommendation}"
+    return f"{role_text} {effect_text} {tr(_build_recommendation(risk, role))}"
 
 
 # ── Publisher lookup via file version info ────────────────────────
@@ -774,7 +778,6 @@ def _read_run_key(hive, key_path: str, source: str, source_label: str,
                         risk_reason=reason,
                         impact=impact,
                         recommendation=_build_recommendation(risk, impact),
-                        explanation_fallback=_build_explanation(name, publisher or "Unknown publisher", impact, risk),
                         target_modified=_target_mtime(exe),
                     ))
                 except OSError:
@@ -840,7 +843,6 @@ def _read_startup_folder(folder: str, source: str, source_label: str,
                     risk_reason=reason,
                     impact=impact,
                     recommendation=_build_recommendation(risk, impact),
-                    explanation_fallback=_build_explanation(name, publisher or "Unknown publisher", impact, risk),
                     target_modified=_target_mtime(exe),
                 ))
     except OSError:
@@ -1004,8 +1006,6 @@ def _read_scheduled_tasks() -> list[StartupEntry]:
             risk_reason=reason,
             impact=impact,
             recommendation=_build_recommendation(risk, impact),
-            explanation_fallback=_build_explanation(
-                name, publisher or "Unknown publisher", impact, risk),
             target_modified=_target_mtime(exe),
         ))
     return entries

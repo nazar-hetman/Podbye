@@ -263,7 +263,9 @@ def _target_missing(entry: StartupEntry) -> bool:
 def _what_it_does(entry: StartupEntry) -> str:
     """Podbye's own text about the entry, for when no model has said more."""
     if not _target_missing(entry):
-        return entry.explanation_fallback
+        from app.services.startup_detector import explain_entry
+        return entry.explanation_fallback or explain_entry(
+            entry.name, entry.publisher, entry.impact, entry.risk)
     if entry.source == "scheduled_task":
         return tr("This task was set up to run it. A task can do other things as "
                   "well, and Podbye shows only the first program it names.")

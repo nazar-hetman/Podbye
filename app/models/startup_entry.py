@@ -27,7 +27,7 @@ class StartupEntry:
     impact: str                 # Human-readable startup role / effect
     product_name: str = ""
     recommendation: str = ""
-    explanation_fallback: str = ""
+    explanation_fallback: str = ""     # empty: startup_detector.explain_entry()
 
     # mtime of the resolved executable, 0.0 when it could not be read (missing
     # target, permission denied). A startup entry pointing at a binary nothing
