@@ -38,8 +38,6 @@ _SECURITY_NAME_KEYS = {
     # VPN — disabling = connection unprotected
     "nordvpn", "expressvpn", "cyberghost", "mullvad", "windscribe",
     "protonvpn", "private internet", "tunnelbear", "hotspot shield",
-    "openvpn", "wireguard", "anyconnect", "cisco secure client",
-    "globalprotect", "forticlient",
 }
 
 _HARDWARE_NAME_KEYS = {
@@ -78,6 +76,10 @@ _SAFE_NAME_KEYS = {
 _REMOTE_ACCESS_KEYS = {
     "tailscale", "teamviewer", "anydesk", "parsec", "rustdesk", "zerotier",
     "splashtop", "logmein", "chrome remote desktop",
+    # VPN clients that join this PC to another network. Filed under security
+    # until a real OpenVPN entry read "disabling can reduce active protection".
+    "openvpn", "wireguard", "anyconnect", "cisco secure client",
+    "globalprotect", "forticlient",
 }
 
 # Podbye cannot see whether anyone reaches this PC from elsewhere, and being
@@ -489,6 +491,19 @@ def _extract_exe(command: str) -> str:
     return parts[0] if parts else ""
 
 
+def _task_exe(command: str) -> str:
+    """The program a scheduled task runs.
+
+    A task keeps its arguments apart, so its command is the path itself, spaces
+    and all. Splitting it as a command line gave "C:\\Program" for four real
+    tasks, which then read "No publisher is named in the program file".
+    """
+    path = os.path.expandvars(command.strip()).strip('"').strip()
+    if os.path.isfile(path) or path.lower().endswith(".exe"):
+        return path
+    return _extract_exe(command)
+
+
 # ── Startup folder LNK resolution ────────────────────────────────
 
 def _resolve_lnk_binary(lnk_path: str) -> str:
@@ -842,7 +857,7 @@ def _read_scheduled_tasks() -> list[StartupEntry]:
             continue
 
         name = task_path.rsplit("\\", 1)[-1] or task_path or "Scheduled Task"
-        exe = _extract_exe(info["command"])
+        exe = _task_exe(info["command"])
         publisher = _get_publisher(exe) if exe else ""
         if not publisher and info["author"]:
             publisher = _infer_publisher(info["author"])

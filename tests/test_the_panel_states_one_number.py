@@ -110,7 +110,7 @@ def test_the_section_and_the_scope_line_agree(view):
     v = view(entities, chrome)
     panel = v._detail_widget
 
-    assert "1 items" in panel._contents_meta.text()
+    assert "1 item ·" in panel._contents_meta.text()
     assert "2.0 GB" in panel._contents_meta.text()
     assert "1 finding(s)" in panel._scope_lbl.text()
     assert "2.0 GB" in panel._scope_lbl.text()
@@ -174,11 +174,10 @@ def test_a_workspace_is_not_offered_for_removal(view):
 def test_it_says_why_instead_of_just_missing(view):
     """A missing action with no explanation reads as a bug."""
     v = view(_workspace_set(), WORKSPACE)
-    note = v._detail_widget._workspace_lbl
+    panel = v._detail_widget
 
-    assert note.isVisibleTo(v)
-    assert "separate projects" in note.text()
-    assert "Open a project inside" in note.text()
+    assert "separate projects" in panel._rec_text_lbl.text()
+    assert "Open a project inside" in panel._rec_evidence_lbl.text()
 
 
 def test_a_project_inside_is_still_actionable(view):
@@ -187,7 +186,7 @@ def test_a_project_inside_is_still_actionable(view):
     entities = _workspace_set()
     v = view(entities, entities[1]["path"])
 
-    assert not v._detail_widget._workspace_lbl.isVisibleTo(v)
+    assert "separate projects" not in v._detail_widget._rec_text_lbl.text()
 
 
 def test_an_ordinary_folder_keeps_its_button(view):
@@ -199,7 +198,6 @@ def test_an_ordinary_folder_keeps_its_button(view):
     v = view(entities, chrome)
 
     assert v._detail_widget._btn_recycle.isVisibleTo(v)
-    assert not v._detail_widget._workspace_lbl.isVisibleTo(v)
 
 
 def test_the_model_and_the_screen_agree_about_workspaces():

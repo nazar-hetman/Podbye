@@ -137,10 +137,7 @@ def test_legacy_ai_prose_is_preserved_but_marked_as_language_unknown(qapp):
     qapp.processEvents()
     try:
         panel = sidebar.detail_widget
-        assert panel._ai_state_badge.full_text() == "KI-Antwort · Originalsprache unbekannt"
-        # The tooltip carries the text only when the label had to be cut.
-        assert (panel._ai_state_badge.toolTip() == panel._ai_state_badge.full_text()
-                or panel._ai_state_badge.text() == panel._ai_state_badge.full_text())
+        assert panel._ai_state_badge.text() == "KI-Antwort · Originalsprache unbekannt"
         assert panel._ai_text.toPlainText() == answer
         assert panel._ai_ask_btn.isVisible()
         assert panel._ai_ask_btn.text() == "Erneut fragen", "one file: nothing to sample"

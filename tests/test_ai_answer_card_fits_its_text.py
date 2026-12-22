@@ -107,13 +107,14 @@ def test_nothing_inside_the_panel_scrolls(qapp, sidebar):
 
 def test_the_next_question_stays_in_the_corner_of_the_card(qapp, sidebar):
     """One Ask AI control, in one place before and after an answer: beside the
-    heading of the card it writes into."""
+    heading of the AI's part of the card, above the text it writes."""
     panel = sidebar.detail_widget
     _answer(qapp, sidebar, SHORT)
 
     def _top(w):
         return w.mapTo(panel._ai_frame, w.rect().topLeft()).y()
 
-    assert panel._ai_ask_btn.text() == "Detailed look"
+    assert panel._ai_ask_btn.text() == "Ask again"
+    # Beside the heading, or on the next line of the same row when narrow.
+    assert _top(panel._answers.title) - 16 < _top(panel._ai_ask_btn)
     assert _top(panel._ai_ask_btn) < _top(panel._ai_text)
-    assert abs(_top(panel._ai_ask_btn) - _top(panel._ai_title)) < 16

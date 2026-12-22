@@ -8,13 +8,16 @@ the verdict is inside the action card.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QVBoxLayout,
-    QWidget)
+    QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QTextEdit,
+    QVBoxLayout, QWidget)
 
+from app.i18n import tr
+from app.models.ai_answers import DETAILED, IN_PROGRESS, QUICK
 from app.themes.theme_manager import get_palette
+from app.widgets.controls import ask_ai_button_qss
 from app.widgets.pills import Badge
 
 # Space around a panel, between its blocks, and between lines of one block.
@@ -247,3 +250,209 @@ class DetailCard(QFrame):
             f"QFrame#DetailCard {{ background: {p.get('panel', '#141d18')}; "
             f"border: 1px solid {p.get('border', '#213028')}; "
             "border-radius: 2px; }")
+class AnswerBox(QWidget):
+    """The AI's half of the Why card: a quick answer, a detailed one, or both.
+
+    Quick and Detailed are views. Pressing one never runs anything; it shows
+    the answer that is there, or says what that analysis would read. The button
+    beside them is the only thing that starts one, and it is named for what it
+    does: "Ask AI" and "Run detailed analysis" where there is no answer yet,
+    "Ask again" where pressing it replaces the one on screen.
+    """
+
+    # depth, and whether this replaces a saved answer
+    asked = Signal(str, bool)
+
+    def __init__(self, parent=None, quick_reads: str = ""):
+        super().__init__(parent)
+        self._quick_reads = quick_reads or tr(
+            "Uses the name, location and size. Says what this is and "
+            "whether you need it.")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 6, 0, 0)
+        column.setSpacing(LINE_GAP)
+        self.rule = QFrame()
+        self.rule.setFixedHeight(1)
+        column.addWidget(self.rule)
+
+        self._answers: dict = {}
+        self._deep = False
+        self._can_ask = True
+        self._subject = None
+        # subject -> the view last chosen for it, for as long as the app runs.
+        self._views: dict = {}
+        self.view = QUICK
+
+        self.tabs = {QUICK: QPushButton(tr("Quick")),
+                     DETAILED: QPushButton(tr("Detailed"))}
+        for depth, tab in self.tabs.items():
+            tab.setCheckable(True)
+            tab.setCursor(Qt.PointingHandCursor)
+            tab.clicked.connect(lambda _on=False, d=depth: self.show_view(d))
+        self.title = QLabel(tr("AI ANALYSIS"))
+        self.button = QPushButton(tr("Ask AI"))
+        self.button.setCursor(Qt.PointingHandCursor)
+        self.button.clicked.connect(self._on_button)
+        header = FlowRow()
+        header.add(self.title, *self.tabs.values(), self.button)
+        column.addWidget(header)
+
+        self.caption = QLabel("")
+        self.caption.setWordWrap(True)
+        column.addWidget(self.caption)
+        # What a note says is Podbye's; what the text box holds is the model's.
+        self.note = QLabel("")
+        self.note.setWordWrap(True)
+        column.addWidget(self.note)
+        self.text = QTextEdit()
+        self.text.setReadOnly(True)
+        self.text.document().setDocumentMargin(0)
+        self.text.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.text.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.text.setFrameShape(QFrame.NoFrame)
+        self.text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.text.document().documentLayout().documentSizeChanged.connect(
+            self.fit_text)
+        column.addWidget(self.text)
+        self.restyle()
+
+    # ── state ─────────────────────────────────────────────────────
+
+    def set_answers(self, subject, answers: dict, *, deep: bool,
+                    can_ask: bool = True):
+        """Show *subject*'s answers. *deep* offers the detailed view at all."""
+        self._answers = answers
+        self._deep = bool(deep) or bool(self._state(DETAILED).get("text"))
+        self._can_ask = bool(can_ask)
+        self._subject = subject
+        view = self._views.get(subject)
+        if view is None:
+            only_detailed = (self._state(DETAILED).get("text")
+                             and not self._state(QUICK).get("text"))
+            view = DETAILED if only_detailed else QUICK
+        self.view = view if self._deep else QUICK
+        self._render()
+
+    def show_view(self, depth: str):
+        self.view = depth
+        if self._subject is not None:
+            self._views[self._subject] = depth
+        self._render()
+
+    def _state(self, depth: str) -> dict:
+        return self._answers.get(depth) or {}
+
+    def _has_answer(self, depth: str) -> bool:
+        state = self._state(depth)
+        return state.get("status") in ("ready", "done") and bool(state.get("text"))
+
+    def _on_button(self):
+        self.asked.emit(self.view, self._has_answer(self.view))
+
+    # ── drawing ───────────────────────────────────────────────────
+
+    def _render(self):
+        state = self._state(self.view)
+        status = state.get("status") or "none"
+        answered = self._has_answer(self.view)
+        busy = status in IN_PROGRESS
+        detailed = self.view == DETAILED
+        for depth, tab in self.tabs.items():
+            tab.setVisible(self._deep)
+            tab.setChecked(depth == self.view)
+            tab.setToolTip("" if self._has_answer(depth) else tr("Not run yet"))
+
+        self.button.setVisible(self._can_ask or busy)
+        self.button.setEnabled(not busy)
+        self.button.setText(
+            tr("Asking AI…") if busy else tr("Ask again") if answered
+            else tr("Run detailed analysis") if detailed else tr("Ask AI"))
+        self.button.setToolTip(
+            tr("Generate a new explanation and replace the saved one")
+            if answered and not busy else "")
+
+        caption = note = ""
+        tone = ""
+        if busy:
+            tone = "review"
+            caption = (tr("Analyzing") if status in ("analyzing", "running")
+                       else tr("Stopping") if status == "stopping" else tr("Queued"))
+            note = (tr("Stopping… waiting for the AI server to finish the request it is "
+                       "already working on.") if status == "stopping"
+                    else tr("Reasoning will appear when analysis finishes."))
+        elif answered:
+            language = (state.get("language") or "").strip()
+            caption = (tr("AI answer · {lang}").format(lang=language) if language
+                       else tr("AI answer · original language unknown"))
+            if state.get("error"):
+                note = (tr("Stopped. This is still the saved answer.")
+                        if state["error"] == "cancelled" else
+                        tr("The new answer failed, so this is still the saved one.")
+                        + " " + _ai_error(state["error"]))
+        elif status in ("failed", "error"):
+            tone = "risk"
+            caption = tr("Unavailable")
+            note = _ai_error(state.get("error") or tr("Unknown error"))
+        elif status == "cancelled":
+            tone = "risk"
+            caption = tr("Stopped")
+            note = tr("Analysis was cancelled.")
+        elif status == "unconfigured":
+            caption = tr("No AI model configured · not analyzed")
+        elif self._deep and self._can_ask:
+            note = (tr("Reads the folder first: its largest subfolders, file types and "
+                       "how recently they changed. Says what takes the space and which "
+                       "of it can go.") if detailed else
+                    self._quick_reads)
+        self.caption.setText(caption)
+        self.caption.setVisible(bool(caption))
+        self.caption.setStyleSheet(text_qss("caption", tone))
+        self.note.setText(note)
+        self.note.setVisible(bool(note))
+        self.note.setStyleSheet(text_qss("note", tone))
+        if answered and self.text.toPlainText() != state["text"]:
+            self.text.setPlainText(state["text"])
+        self.text.setVisible(answered)
+        if answered:
+            self.fit_text()
+        self.setVisible(self._can_ask or busy or answered or bool(caption))
+
+    def fit_text(self, _size=None):
+        """As tall as the text, so the panel is the only thing that scrolls.
+
+        Two lines at least, so a short answer replacing a long one does not
+        collapse the card. The chrome is measured: a QTextEdit's padding and
+        frame are not in its document's height.
+        """
+        edit = self.text
+        doc = edit.document()
+        doc.setTextWidth(max(1, edit.viewport().width()))
+        chrome = edit.height() - edit.viewport().height()
+        if not 0 <= chrome <= 64:
+            chrome = 0
+        edit.setFixedHeight(max(int(doc.size().height()),
+                                int(edit.fontMetrics().lineSpacing() * 2))
+                            + chrome + 2)
+
+    def restyle(self):
+        p = get_palette()
+        self.rule.setStyleSheet(f"background: {p.get('border', '#213028')}; border: none;")
+        self.title.setStyleSheet(text_qss("sub"))
+        self.text.setStyleSheet(f"QTextEdit {{ {text_qss('prose')} }}")
+        self.button.setStyleSheet(ask_ai_button_qss())
+        for tab in self.tabs.values():
+            tab.setStyleSheet(
+                "QPushButton { background: transparent; border: none; "
+                "border-bottom: 2px solid transparent; border-radius: 0px; "
+                "min-height: 22px; max-height: 22px; padding: 0px 6px; "
+                f"font-size: 11px; color: {p.get('text_dim', '#8a9b8f')}; }}"
+                f"QPushButton:hover {{ color: {p.get('text', '#d6e2da')}; }}"
+                f"QPushButton:checked {{ color: {p.get('text', '#d6e2da')}; "
+                f"font-weight: 600; border-bottom-color: {p.get('accent', '#7cc596')}; }}"
+                f"QPushButton:focus {{ color: {p.get('accent', '#7cc596')}; }}")
+        self._render()
+
+
+def _ai_error(error: str) -> str:
+    from app.services.ai_explainer import explain_ai_error
+    return explain_ai_error(error)

@@ -116,7 +116,7 @@ def test_opening_the_group_explains_all_of_it(view):
     panel = view._detail_widget
 
     assert panel._name_lbl.text() == "Contoso", "not one member's name"
-    assert "3 items" in panel._kind_lbl.text()
+    assert "3 parts" in panel._kind_lbl.text()
     assert "3 parts" in panel._parts_meta.text()
     shown = [r._name_lbl.text() for r in panel._part_row_pool
              if not r.isHidden()]

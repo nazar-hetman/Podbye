@@ -1,7 +1,8 @@
 """What is actually inside a folder, in one line a model can use.
 
-"Ask AI" sends a name, a path and a total. "Detailed look" adds this: the
-largest subfolders and the file types that take the space. Run it off the UI
+The quick analysis sends a name, a path, a total and up to eight names from
+inside. The detailed one adds this: the largest subfolders, the file types that
+take the space, and how much of it has not changed for a year. Run it off the UI
 thread; it reads the disk until it finishes or the budget runs out.
 """
 from __future__ import annotations
@@ -30,6 +31,9 @@ def sample_folder(root: str, budget_ms: int = SAMPLE_BUDGET_MS,
     types: dict[str, int] = {}
     partial = False
     seen = 0
+    year_ago = time.time() - 365 * 86400
+    total = old = 0
+    newest = 0.0
 
     def finished() -> bool:
         return (time.perf_counter() > deadline
@@ -58,9 +62,13 @@ def sample_folder(root: str, budget_ms: int = SAMPLE_BUDGET_MS,
                         folders.setdefault(top or entry.name, 0)
                         queue.append((entry.path, top or entry.name))
                         continue
-                    size = entry.stat(follow_symlinks=False).st_size
+                    info = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
+                size = info.st_size
+                total += size
+                old += size if info.st_mtime < year_ago else 0
+                newest = max(newest, info.st_mtime)
                 if top:
                     folders[top] += size
                 kind = os.path.splitext(entry.name)[1].lower() or "no extension"
@@ -84,6 +92,9 @@ def sample_folder(root: str, budget_ms: int = SAMPLE_BUDGET_MS,
         parts.append(f"file types by size: {by_type}")
     if not parts:
         return ""
+    parts.append(f"newest file changed {time.strftime('%Y-%m-%d', time.localtime(newest))}")
+    if total and old:
+        parts.append(f"{round(100 * old / total)}% of the size has not changed for over a year")
     scope = ("Partial sample of the contents (not everything was measured)"
              if partial else "Measured contents")
     return f"{scope}: " + "; ".join(parts) + "."

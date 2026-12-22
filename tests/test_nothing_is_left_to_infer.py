@@ -420,15 +420,14 @@ def test_with_no_recycle_callback_there_is_no_action(qapp):
 
 def test_the_button_gate_and_the_wording_read_one_function():
     """Asserted on the source. They were computed separately for one release
-    and immediately disagreed; an assert in populate() now ties the
-    button's own gate to the function the wording reads."""
+    and immediately disagreed; the buttons now read the function too."""
     import inspect
 
     from app.screens.findings_dashboard import _PreallocDetailPanel
 
     src = inspect.getsource(_PreallocDetailPanel.populate)
     assert "_destructive_action(entity)" in src
-    assert "assert allow_recycle" in src
+    assert "allow_recycle" not in src, "a second answer to the same question"
 
 
 def test_every_header_word_belongs_to_a_real_action():

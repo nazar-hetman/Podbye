@@ -25,22 +25,46 @@ def _entity(**over):
 @pytest.mark.parametrize("entity,extra,expected", [
     ({"risk": "Safe"}, {}, da.PRIMARY_RECYCLE),
     ({"risk": "Optional"}, {}, da.PRIMARY_RECYCLE),
-    ({"risk": "Review"}, {}, da.PRIMARY_OPEN),
-    ({"risk": "Safe", "confidence_label": "Uncertain"}, {}, da.PRIMARY_OPEN),
-    ({"risk": "Review", "entity_type": "unknown_folder"}, {}, da.PRIMARY_OPEN),
+    ({"risk": "Review"}, {}, da.PRIMARY_NONE),
+    ({"risk": "Safe", "confidence_label": "Uncertain"}, {}, da.PRIMARY_NONE),
+    ({"risk": "Review", "entity_type": "unknown_folder"}, {}, da.PRIMARY_NONE),
     ({"risk": "Review", "entity_type": "dev_project"}, {"generated": 3},
      da.PRIMARY_REVIEW_PARTS),
-    ({"risk": "Review", "entity_type": "dev_project"}, {}, da.PRIMARY_OPEN),
+    ({"risk": "Review", "entity_type": "dev_project"}, {}, da.PRIMARY_NONE),
     # Whatever it is rated, a project is never one click from the bin.
-    ({"risk": "Safe", "entity_type": "dev_project"}, {}, da.PRIMARY_OPEN),
-    ({"risk": "Safe"}, {"bin_fit": da.PERMANENT_TOO_LARGE}, da.PRIMARY_OPEN),
-    ({"risk": "Safe"}, {"bin_fit": da.FOLDER_TOO_LARGE}, da.PRIMARY_OPEN),
+    ({"risk": "Safe", "entity_type": "dev_project"}, {}, da.PRIMARY_NONE),
+    ({"risk": "Safe"}, {"bin_fit": da.PERMANENT_TOO_LARGE}, da.PRIMARY_NONE),
+    ({"risk": "Safe"}, {"bin_fit": da.FOLDER_TOO_LARGE}, da.PRIMARY_NONE),
     # Ticking files is the review.
     ({"risk": "Review"}, {"files_chosen": True}, da.PRIMARY_RECYCLE),
 ])
 def test_the_primary_action_follows_the_verdict(entity, extra, expected):
     assert da.primary_action(_entity(**entity), destructive="recycle",
                              **extra) == expected
+
+
+def test_a_program_windows_can_uninstall_leads_there_not_to_the_bin():
+    for risk in ("Safe", "Optional", "Review"):
+        assert da.primary_action(_entity(risk=risk), destructive="recycle",
+                                 through_windows=True) == da.PRIMARY_WINDOWS_APPS
+
+
+def test_a_group_leads_with_its_parts():
+    assert da.primary_action(_entity(is_group=True),
+                             destructive="parts") == da.PRIMARY_RECYCLE_PARTS
+
+
+def test_a_groups_button_takes_the_safe_parts_or_exactly_the_ticked_ones():
+    safe, unsure, review, kept = (
+        _entity(path="C:/a"), _entity(path="C:/b", confidence_label="Uncertain"),
+        _entity(path="C:/c", risk="Review"), _entity(path="C:/d"))
+    parts = [safe, unsure, review, kept]
+
+    def may(part):
+        return part is not kept
+    assert da.parts_to_remove(parts, [], may) == ([safe], False)
+    assert da.parts_to_remove(parts, [review], may) == ([review], True)
+    assert da.parts_to_remove(parts, [kept], may) == ([safe], False)
 
 
 def test_nothing_destructive_is_led_with_when_none_is_offered():

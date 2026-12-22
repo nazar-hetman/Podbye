@@ -17,6 +17,7 @@ import uuid
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 
 from app.models.finding import Finding, _format_size
+from app.models.ai_answers import saved_detail
 from app.models.smart_entity import SmartEntity
 
 # Re-export for convenience in this module
@@ -123,6 +124,7 @@ def _entity_from_dict(ed: dict) -> SmartEntity:
         ai_model=ed.get("ai_model", ""),
         ai_language=ed.get("ai_language", ""),
         ai_updated_at=ed.get("ai_updated_at", 0.0),
+        ai_detailed=saved_detail(ed.get("ai_detailed")),
         summary=ed.get("summary", ""),
         cloud_sync_provider=ed.get("cloud_sync_provider", ""),
         modified=ed.get("modified", 0.0),
@@ -1326,6 +1328,8 @@ class ScanState(QObject):
                         e.ai_language = old.ai_language
                         e.ai_error = old.ai_error
                         carried += 1
+                    if old and old.ai_detailed.get("text") and not e.ai_detailed:
+                        e.ai_detailed = saved_detail(old.ai_detailed)
                 if carried:
                     self.log_line.emit(
                         f"[smart] resume: reused AI explanations for {carried} "

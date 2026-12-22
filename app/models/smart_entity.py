@@ -356,6 +356,9 @@ class SmartEntity:
     ai_model: str = ""
     ai_language: str = ""               # language used for AI explanation
     ai_updated_at: float = 0.0
+    # The detailed answer, kept apart so neither replaces the other. {} for
+    # nearly every item; see app/models/ai_answers.py.
+    ai_detailed: dict = field(default_factory=dict)
 
     # Metadata
     modified: float = 0.0              # most recent mtime in the entity
@@ -531,6 +534,7 @@ class SmartEntity:
             "ai_error": self.ai_error,
             "ai_model": self.ai_model,
             "ai_language": self.ai_language,
+            "ai_detailed": dict(self.ai_detailed),
             # Entity-specific extras
             "is_entity": True,
             "entity_type": self.entity_type,

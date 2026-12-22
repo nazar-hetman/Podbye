@@ -176,10 +176,9 @@ def test_the_findings_inspector_fits_its_sidebar_with_the_app_fonts(qapp, findin
 
 
 def test_the_state_badge_is_what_gives_way(findings_sidebar):
-    """It is the one variable-length item; the caption is a fixed heading."""
-    from app.widgets.controls import ElidedLabel
+    """It is the one variable-length item, so it wraps on a line of its own."""
     side = findings_sidebar()
-    assert isinstance(side.detail_widget._ai_state_badge, ElidedLabel)
+    assert side.detail_widget._ai_state_badge.wordWrap()
 
 
 def test_the_reasoning_caption_never_collapses(qapp, findings_sidebar):
@@ -228,7 +227,7 @@ def test_a_startup_answer_is_shown_whole(qapp):
         entry.ai_status = "ready"
         entry.ai_explanation = "One sentence about this program. " * 30
         panel.set_entry(entry)
-        assert panel._explanation_lbl.toPlainText() == entry.ai_explanation
+        assert panel._answers.text.toPlainText() == entry.ai_explanation
     finally:
         panel.deleteLater()
         qapp.processEvents()

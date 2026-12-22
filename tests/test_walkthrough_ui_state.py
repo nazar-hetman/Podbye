@@ -143,7 +143,7 @@ def test_grouped_inspector_receives_terminal_ai_status_with_windows_paths(qapp, 
         path = panel._current_path
         original = next(e for e in rows if e["path"].replace("\\", "/").lower() == path.replace("\\", "/").lower())
         panel._ask_ai_cb = lambda *_: None
-        panel._on_ask_ai_clicked()
+        panel._ai_ask_btn.click()
         view.update_entity({**original, "ai_status": status, "ai_error": "fixture offline",
                             "ai_explanation": "fixture answer" if status == "ready" else ""})
         assert panel._ai_state_badge.text() != "Analyzing"

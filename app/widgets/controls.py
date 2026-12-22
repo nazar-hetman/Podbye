@@ -224,25 +224,32 @@ class TacticalCheckBox(QCheckBox):
         checked, enabled = self.isChecked(), self.isEnabled()
         hovered = self.underMouse()
 
-        border = p.get("border_alt", "#2b3d33")
-        fill = p.get("bg_deep", "#080d0a")
+        # Empty is an outline and nothing else. Filled with the darkest colour
+        # there is, an empty box read as a black block that was already on.
+        partial = self.checkState() == Qt.PartiallyChecked
+        checked = checked and not partial
+        border, fill = p.get("text_faint", "#57685e"), ""
         if checked:
+            border = fill = p.get("accent", "#7cc596")
+        elif partial:
             border = p.get("accent", "#7cc596")
-            fill = p.get("accent_soft", "#1b2e22")
         elif hovered:
-            border = p.get("border_hover", "#3a5648")
-            fill = p.get("panel_hover", "#1d2c25")
+            border = p.get("text", "#d6e2da")
         if not enabled:
-            border = p.get("border", "#213028")
-            fill = p.get("bg_deep", "#080d0a")
+            border, fill = p.get("border", "#213028"), ""
 
         box = self._box_rect()
         painter.setPen(QPen(QColor(border), 1))
-        painter.setBrush(QColor(fill))
+        painter.setBrush(QColor(fill) if fill else Qt.NoBrush)
         painter.drawRect(box.adjusted(1, 1, -1, -1))
 
+        if partial:
+            # Some of what this box stands for, not all of it.
+            painter.fillRect(box.adjusted(5, 8, -5, -7),
+                             QColor(p.get("accent" if enabled else "text_faint", "#7cc596")))
         if checked:
-            tick = p.get("text", "#d6e2da") if enabled else p.get("text_faint", "#57685e")
+            tick = (p.get("on_accent", "#080d0a") if enabled
+                    else p.get("text_faint", "#57685e"))
             painter.setPen(QPen(QColor(tick), 2))
             x, y = box.left(), box.top()
             painter.drawLine(x + 4, y + 9, x + 7, y + 12)

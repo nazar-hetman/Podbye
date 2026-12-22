@@ -24,6 +24,7 @@ _AI_GLOBAL_LOCK = threading.Lock()
 
 from PySide6.QtCore import QObject, Signal, Qt
 
+from app.models.ai_answers import is_stand_in, land, stand_in
 from app.models.finding import Finding, _format_size
 from app.models.smart_entity import SmartEntity
 from app.services.ollama_client import AI_ERROR_OFFLINE, abort_requests, ai_error_kind, generate
@@ -104,7 +105,7 @@ def _depth(context: dict, length: str) -> tuple[str, str]:
     overwrites the quick answer and a later quick pass never returns it.
     """
     if context.get("detailed"):
-        return "detailed", "detailed+contents"
+        return "detailed", "detailed+contents-2"
     return length, length
 
 
@@ -156,7 +157,8 @@ def _save_cached(finding: Finding, model: str, tone: str, length: str, language:
 
 # ── AI Explainer (QObject with signals) ────────────────────────
 
-def _request_timeout(settings: dict, in_flight: int = 1) -> int:
+def _request_timeout(settings: dict, in_flight: int = 1,
+                     detailed: bool = False) -> int:
     """Seconds one request may wait for its answer.
 
     ai_timeout bounds one answer. A server that answers one request at a time
@@ -165,10 +167,13 @@ def _request_timeout(settings: dict, in_flight: int = 1) -> int:
     covers them. It is the count when the request is sent, not the concurrency
     limit: budgeting every request for a full queue gave a lone Ask AI
     request nine minutes (180 s x 3) before it could report a dead server.
+
+    A detailed answer gets twice the time: on a local model it took several
+    times as long as a quick one, and one ran past a single limit.
     """
     limit = max(1, int(settings.get("ai_max_concurrent", 1) or 1))
     ahead = min(limit, max(1, int(in_flight or 1)))
-    return int(settings.get("ai_timeout", 180) or 180) * ahead
+    return int(settings.get("ai_timeout", 180) or 180) * ahead * (2 if detailed else 1)
 
 
 def explain_ai_error(error: str) -> str:
@@ -258,13 +263,15 @@ class AIExplainer(QObject):
         # of them — a field there costs ~29 MB to serve one click at a time.
         self._request_context: dict = {}
         self._versions: dict = {}
+        # Answers an "Ask again" set out to replace, until the new one is in.
+        self._replaced: dict = {}
         self._run = None
         self._restart = None
         self._dispatcher_thread = None
         self._updated_internal.connect(self._deliver_update, Qt.QueuedConnection)
         self._finished_internal.connect(self._deliver_finished, Qt.QueuedConnection)
         self._progress_internal.connect(self._deliver_progress, Qt.QueuedConnection)
-        self._stopped_internal.connect(self.finding_updated, Qt.QueuedConnection)
+        self._stopped_internal.connect(self._announce, Qt.QueuedConnection)
 
     # ── Public API ──────────────────────────────────────────
 
@@ -397,10 +404,11 @@ class AIExplainer(QObject):
                     # The HTTP request cannot be withdrawn from the server.
                     # It stays "stopping" until it returns; see _process_one.
                     item.ai_status = "stopping"
-                    self.finding_updated.emit(item)
+                    self._announce(item)
                 elif item.ai_status == "pending":
                     item.ai_status = "cancelled"
-                    self.finding_updated.emit(item)
+                    self._keep_saved_answer(item)
+                    self._announce(item)
             self._work_changed.notify_all()
             cancel = self._cancel
         # Close the connections of requests already sent, so they end now
@@ -444,7 +452,29 @@ class AIExplainer(QObject):
 
     @staticmethod
     def _context_key(item) -> str:
-        return (getattr(item, "path", "") or "").replace("\\", "/").lower()
+        key = (getattr(item, "path", "") or "").replace("\\", "/").lower()
+        # A detailed request is a question of its own: it must not supersede,
+        # or be superseded by, the quick one about the same path.
+        return key + "|detailed" if is_stand_in(item) else key
+
+    def _announce(self, item):
+        """Tell the UI about *item*, after a stand-in has reported back."""
+        self.finding_updated.emit(land(item))
+
+    def _keep_saved_answer(self, item):
+        """Undo a replacement that did not happen. Lock held.
+
+        "Ask again" may overwrite the saved answer; a server that is offline
+        or a click on Stop may not. The error stays, so the panel can say why
+        the text did not change.
+        """
+        saved = self._replaced.pop(self._context_key(item), None)
+        if saved and item.ai_status in ("failed", "cancelled"):
+            if item.ai_status == "cancelled":
+                item.ai_error = "cancelled"
+            item.ai_status = "ready"
+            for name, value in saved.items():
+                setattr(item, name, value)
 
     def _take_request_context(self, item) -> dict:
         """Read and clear what the caller sent with this one request.
@@ -470,8 +500,9 @@ class AIExplainer(QObject):
         explicitly asked about this specific item. The on-disk cache is reused
         (run_mode="restore") so a previously-seen item answers instantly.
 
-        ``facts["detailed"]`` is "Detailed look": the folder is sampled on the
-        worker thread and the answer is cached apart from the quick one.
+        ``facts["detailed"]`` asks for the detailed answer: the folder is
+        sampled on the worker thread, and the answer is kept and cached apart
+        from the quick one.
 
         Returns "" when the request was queued, or a short reason code the
         caller can surface to the user:
@@ -486,7 +517,14 @@ class AIExplainer(QObject):
         # make every later pass over the same item bypass the cache too.
         context = dict(facts or {})
         context["force_refresh"] = bool(force_refresh)
+        if context.get("detailed") and hasattr(item, "ai_detailed"):
+            item = stand_in(item)
         with self._lock:
+            key = self._context_key(item)
+            if item.ai_explanation and item.ai_status in ("ready", "done"):
+                self._replaced[key] = {
+                    name: getattr(item, name) for name in
+                    ("ai_explanation", "ai_model", "ai_language")}
             item.ai_status = "pending"
             item.ai_explanation = ""
             item.ai_error = ""
@@ -507,6 +545,7 @@ class AIExplainer(QObject):
             self._queue.insert(0, item)  # front of queue — the user is waiting
             self._total_queued += 1
             self._work_changed.notify_all()
+        land(item)
         name = getattr(item, "name", "item")
         self.log_line.emit(f"[ai] ask · {name}")
         if not self._running or self._cancel.is_set():
@@ -541,6 +580,10 @@ class AIExplainer(QObject):
             for name in ("ai_status", "ai_explanation", "ai_error", "ai_model",
                          "ai_language", "ai_updated_at"):
                 setattr(request.item, name, getattr(result, name))
+            if result.ai_status in ("ready", "failed", "cancelled"):
+                if result.ai_status == "ready":
+                    self._replaced.pop(self._context_key(request.item), None)
+                self._keep_saved_answer(request.item)
             if not request.counted and result.ai_status in ("ready", "failed"):
                 request.counted = True
                 if result.ai_status == "ready":
@@ -559,7 +602,7 @@ class AIExplainer(QObject):
     def _deliver_update(self, request):
         with self._lock:
             if self._current_request(request):
-                self.finding_updated.emit(request.item)
+                self._announce(request.item)
 
     def _deliver_finished(self, run):
         self.run_finished.emit(run)
@@ -663,6 +706,7 @@ class AIExplainer(QObject):
                            and self._versions.get(self._context_key(request.item)) is None)
                 if stopped:
                     request.item.ai_status = "cancelled"
+                    self._keep_saved_answer(request.item)
                 self._work_changed.notify_all()
             if stopped:
                 self._stopped_internal.emit(request.item)
@@ -706,6 +750,7 @@ class AIExplainer(QObject):
                 self._versions.pop(self._context_key(item), None)
                 item.ai_status = "failed"
                 item.ai_error = error
+                self._keep_saved_answer(item)
             self._total_failed += len(skipped)
             run.failed += len(skipped)
             self._work_changed.notify_all()
@@ -725,7 +770,8 @@ class AIExplainer(QObject):
         tone = request.run.settings.get("ai_tone", "neutral")
         length = request.run.settings.get("ai_length", "standard")
         language = request.run.settings.get("ai_explanation_language", "English")
-        timeout = _request_timeout(request.run.settings, request.in_flight)
+        timeout = _request_timeout(request.run.settings, request.in_flight,
+                                   detailed=bool(request.context.get("detailed")))
         use_cache = True
 
         if not model:
@@ -851,7 +897,8 @@ class AIExplainer(QObject):
         tone = request.run.settings.get("ai_tone", "neutral")
         length = request.run.settings.get("ai_length", "standard")
         language = request.run.settings.get("ai_explanation_language", "English")
-        timeout = _request_timeout(request.run.settings, request.in_flight)
+        timeout = _request_timeout(request.run.settings, request.in_flight,
+                                   detailed=bool(request.context.get("detailed")))
         use_cache = True
 
         if not model:

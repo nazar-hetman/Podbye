@@ -264,7 +264,7 @@ def test_podbyes_own_reasoning_is_attributed_to_podbye(qapp):
                      category="Duplicates")
     view = _inspector(qapp, entity)
     try:
-        badge = view._detail_widget._ai_state_badge.text()
+        badge = view._detail_widget._why_author.text()
         assert "Podbye" in badge, badge
         assert badge != "Summary"
     finally:

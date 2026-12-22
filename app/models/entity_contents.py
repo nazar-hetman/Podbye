@@ -84,6 +84,8 @@ class Contents:
     cancelled: bool = False
     # True while only the free, no-I/O summary is available.
     provisional: bool = False
+    # Findings counted in the total that sit too deep to have a row.
+    deeper: int = 0
 
     def __bool__(self) -> bool:
         return self.mode != MODE_NONE and bool(self.rows)
@@ -199,6 +201,7 @@ def items_summary(entity: dict, everything: list, exclude=None,
     listing the same rows — same names, same sizes, one above the other. What
     is left is what the parts list does not already say.
     """
+    from app.i18n import tr_count
     children = child_entities(entity, everything)
     if restrict_to is not None:
         # Exactly the findings that survive removing this one. Without it the
@@ -228,7 +231,15 @@ def items_summary(entity: dict, everything: list, exclude=None,
     # B's own children subtracted out — but those go on surviving too, because
     # they are findings of their own. What A gives up is B's whole subtree.
     summed = sum(r.size_bytes for r in rows)
-    return Contents(mode=MODE_ITEMS, rows=rows,
+    # The rows stop at MAX_ITEM_DEPTH and the total does not, so a project with
+    # 132 findings read "1 items · 202 MB" above one row of 94 KB.
+    deeper = len(keep) - len(children) if restrict_to is not None and not exclude else 0
+    if deeper > 0 and total_bytes is not None and total_bytes > summed:
+        rows.append(ContentRow(
+            label=tr_count("{n} more, deeper inside", deeper,
+                           singular="1 more, deeper inside", n=deeper),
+            size_bytes=total_bytes - summed, named=True, residual=True))
+    return Contents(mode=MODE_ITEMS, rows=rows, deeper=max(0, deeper),
                     total_bytes=total_bytes if total_bytes is not None else summed,
                     total_files=sum(r.file_count for r in rows))
 

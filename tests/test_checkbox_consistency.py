@@ -63,14 +63,32 @@ def test_a_checked_box_draws_a_tick(qapp):
         "checked and unchecked differ only by fill — no tick was drawn")
 
 
-def test_the_tick_uses_the_text_colour(qapp):
-    """Drawn in ink, not in the accent, so it reads against the fill."""
+def test_the_tick_reads_against_the_fill(qapp):
+    """The box is filled with the accent, so the tick takes the colour that
+    text on the accent has."""
     from app.themes.theme_manager import get_palette
     on = TacticalCheckBox()
     on.setChecked(True)
     colours = _ink_pixels(_render(on))
 
-    assert get_palette().get("text", "#d6e2da").lower() in [c.lower() for c in colours]
+    assert get_palette()["on_accent"].lower() in [c.lower() for c in colours]
+
+
+def test_an_empty_box_is_an_outline(qapp):
+    """Filled with the darkest colour there is, it read as a block that was
+    already on."""
+    from app.themes.theme_manager import get_palette
+    off = TacticalCheckBox()
+    assert get_palette()["bg_deep"].lower() not in [
+        c.lower() for c in _ink_pixels(_render(off))]
+
+
+def test_some_and_all_look_different(qapp):
+    from PySide6.QtCore import Qt
+    some, every = TacticalCheckBox(), TacticalCheckBox()
+    some.setCheckState(Qt.PartiallyChecked)
+    every.setChecked(True)
+    assert _ink_pixels(_render(some)) != _ink_pixels(_render(every))
 
 
 # ── one implementation, used everywhere ───────────────────────────

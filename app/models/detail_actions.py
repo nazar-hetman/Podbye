@@ -21,42 +21,64 @@ from app.models.risk import normalize_risk
 
 PRIMARY_NONE = ""
 PRIMARY_RECYCLE = "recycle"
+PRIMARY_RECYCLE_PARTS = "recycle_parts"
 PRIMARY_REVIEW_PARTS = "review_parts"
-PRIMARY_OPEN = "open"
 PRIMARY_UNINSTALL = "uninstall"
+PRIMARY_WINDOWS_APPS = "windows_apps"
 
 
 def primary_action(entity: dict, *, destructive: str, generated: int = 0,
-                   bin_fit: str = "",
-                   is_container: bool = False,
+                   bin_fit: str = "", through_windows: bool = False,
                    files_chosen: bool = False) -> str:
-    """The one button the verdict supports.
+    """The one button the verdict supports, or PRIMARY_NONE.
 
     *destructive* is what the panel is able to offer at all ("recycle",
-    "uninstall" or ""). Moving something to the Recycle Bin is the headline
-    only when Podbye itself says it is fine to remove. Everything it asks the
-    user to look at first leads with looking, and removal stays available
-    underneath.
+    "uninstall", "parts" or ""). Moving something to the Recycle Bin is the
+    headline only when Podbye itself says it is fine to remove.
+
+    Where Podbye has nothing to recommend there is no headline. Opening the
+    folder used to fill in, which made the least important button on the panel
+    the largest and moved it out of the row people look for it in.
 
     Results that need a new scan change nothing here: the same button leads,
     and the panel disables the ones that remove something.
     """
     if destructive == "uninstall":
         return PRIMARY_UNINSTALL
+    if destructive == "parts":
+        return PRIMARY_RECYCLE_PARTS
+    if through_windows:
+        return PRIMARY_WINDOWS_APPS
     if destructive != "recycle":
-        return PRIMARY_OPEN if is_container else PRIMARY_NONE
+        return PRIMARY_NONE
     if files_chosen:
         # Ticking files in the list is the review, and it is an explicit choice.
         return PRIMARY_RECYCLE
     if entity.get("entity_type") == "dev_project":
-        return PRIMARY_REVIEW_PARTS if generated else PRIMARY_OPEN
+        return PRIMARY_REVIEW_PARTS if generated else PRIMARY_NONE
     if bin_fit:
-        return PRIMARY_OPEN
+        return PRIMARY_NONE
     if (entity.get("confidence_label") or "").strip().lower() == "uncertain":
-        return PRIMARY_OPEN
+        return PRIMARY_NONE
     if normalize_risk(entity.get("risk", "Review")) in ("Safe", "Optional"):
         return PRIMARY_RECYCLE
-    return PRIMARY_OPEN
+    return PRIMARY_NONE
+
+
+def parts_to_remove(parts: list, ticked: list, may_remove) -> tuple[list, bool]:
+    """``(parts the group's button acts on, True when the user chose them)``.
+
+    Ticked parts, exactly. With nothing ticked, the ones Podbye calls Safe and
+    is sure about, which is what the group's own verdict already says; anything
+    else has to be ticked by hand.
+    """
+    chosen = [part for part in ticked if may_remove(part)]
+    if chosen:
+        return chosen, True
+    return [part for part in parts
+            if may_remove(part)
+            and normalize_risk(part.get("risk", "Review")) == "Safe"
+            and (part.get("confidence_label") or "").lower() != "uncertain"], False
 
 
 # ── will it fit in the Recycle Bin? ───────────────────────────────
@@ -136,6 +158,21 @@ def bin_outlook(entity: dict) -> BinOutlook:
         return BinOutlook(REFUSED, limit)
     return BinOutlook(PERMANENT_BIN_OFF if refusal == "bin_disabled"
                       else PERMANENT_TOO_LARGE, limit)
+
+
+def together_over_limit(parts: list) -> int:
+    """The bin's limit when *parts* are bigger than it together, else 0.
+
+    Each one fits, so Windows takes them all and then drops the first ones to
+    make room for the last.
+    """
+    if not parts:
+        return 0
+    try:
+        limit = int(_policy(parts[0].get("path", "")).max_bytes or 0)
+    except Exception:
+        return 0
+    return limit if limit and sum(own_bytes(p) for p in parts) > limit else 0
 
 
 # ── the generated parts of a project ──────────────────────────────

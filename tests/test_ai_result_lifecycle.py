@@ -55,14 +55,14 @@ def test_the_why_block_says_who_wrote_it(panel, qapp):
     ran; the label beside the heading names the author of the longer text."""
     _show(panel, qapp, ai_status="none")
     assert panel._ai_title.text() == "WHY"
-    assert panel._ai_state_badge.full_text() == "Podbye rules"
+    assert panel._why_author.full_text() == "Podbye rules"
     reason = panel._rec_text_lbl.text()
     assert reason
-    assert not panel._ai_body.isVisible(), "an empty assessment box is back"
+    assert panel._ai_text.isHidden(), "an empty assessment box is back"
 
     _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.",
           ai_language="English")
-    assert panel._ai_state_badge.full_text().startswith("AI answer")
+    assert panel._ai_state_badge.text().startswith("AI answer")
     assert panel._rec_text_lbl.text() == reason
 
 
@@ -79,7 +79,7 @@ def test_the_button_stays_and_offers_a_new_one(panel, qapp):
     _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.")
     assert panel._ai_ask_btn.isVisible(), "no way to regenerate an answer"
     # A folder can be looked at more closely; one file has nothing to sample.
-    assert panel._ai_ask_btn.text() == "Detailed look"
+    assert panel._ai_ask_btn.text() == "Ask again"
     _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.",
           path="C:/one.bin", is_dir=False)
     assert panel._ai_ask_btn.text() == "Ask again"
@@ -92,8 +92,10 @@ def test_the_button_says_what_ask_again_costs(panel, qapp):
 
 
 def test_nothing_is_offered_while_a_request_is_in_flight(panel, qapp):
+    """The button stays where the click was and says what it is doing."""
     _show(panel, qapp, ai_status="analyzing")
-    assert not panel._ai_ask_btn.isVisible()
+    assert not panel._ai_ask_btn.isEnabled()
+    assert panel._ai_ask_btn.text() == "Asking AI…"
 
 
 def test_a_failed_answer_can_be_retried_as_a_first_ask(panel, qapp):
@@ -122,7 +124,7 @@ def test_the_click_says_which_of_the_two_it_is(qapp, state, expected):
         p._current_signature = None
         p.populate(dict(_ENTITY, is_dir=False, **state))
         qapp.processEvents()
-        p._on_ask_ai_clicked()
+        p._ai_ask_btn.click()
         assert seen.get("regenerate") is expected
     finally:
         p.deleteLater()

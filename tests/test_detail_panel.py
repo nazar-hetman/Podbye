@@ -112,7 +112,9 @@ def test_rebuilt_is_claimed_only_where_it_was_confirmed(panel, monkeypatch):
     assert names == ["node_modules · Can be rebuilt", ".venv"]
 
 
-def test_an_unknown_folder_is_opened_and_shows_what_is_inside(panel, qapp):
+def test_an_unknown_folder_has_no_headline_and_shows_what_is_inside(panel, qapp):
+    """Opening it used to be a full-width button that then went missing from
+    the row where every other item has it."""
     panel.populate(_entity(entity_type="unknown_folder", risk="Review",
                            confidence_label="Uncertain", children_sample=["a", "b"]))
     panel._stop_contents_walk()
@@ -120,11 +122,13 @@ def test_an_unknown_folder_is_opened_and_shows_what_is_inside(panel, qapp):
         mode=MODE_CONTENTS, total_bytes=GB, total_files=2,
         rows=[ContentRow(label="a", size_bytes=GB, path="C:/none/thing/a")]))
     qapp.processEvents()
-    assert panel._btn_primary.text() == "Open in Explorer"
-    assert not panel._btn_open.isVisible(), "the same button twice"
+    assert panel._primary == da.PRIMARY_NONE
+    assert not panel._btn_primary.isVisible()
+    assert panel._btn_open.isVisible()
+    assert panel._rec_status_lbl.text() == "Podbye could not identify this"
     assert panel._preview_title.text() == "WHAT'S INSIDE"
     assert "BIN" not in panel._contents_title.text()
-    panel._btn_primary.click()
+    panel._btn_open.click()
     assert panel.state.calls == [("open", "C:/none/thing")]
 
 
@@ -139,7 +143,7 @@ def test_the_next_item_does_not_inherit_the_last_ones_layout(panel, qapp):
 def test_ticking_files_makes_removal_the_headline(panel):
     files = ["C:/none/thing/a.bin", "C:/none/thing/b.bin"]
     panel.populate(_entity(risk="Review", removable_file_paths=files))
-    assert panel._primary == da.PRIMARY_OPEN
+    assert panel._primary == da.PRIMARY_NONE
     panel.set_file_selection([files[0]])
     assert panel._primary == da.PRIMARY_RECYCLE and panel._btn_recycle.isEnabled()
     panel.set_file_selection([])
@@ -280,7 +284,9 @@ def test_the_parts_open_with_their_own_checkboxes_and_a_way_back(view, qapp):
 @pytest.mark.parametrize("language", ["English", "Ukrainian", "German",
                                       "Spanish", "French", "Polish"])
 def test_the_project_and_its_parts_fit_a_narrow_panel(qapp, language):
+    from app.fonts import load_fonts
     from app.i18n import get_language, set_language
+    load_fonts()
     before = get_language()
     set_language(language)
     v = fd.CategoryDetailView()
@@ -303,26 +309,8 @@ def test_the_project_and_its_parts_fit_a_narrow_panel(qapp, language):
         v.deleteLater()
 
 
-# ── one Ask AI, two depths ────────────────────────────────────────
-
-def test_ask_ai_becomes_detailed_look_then_ask_again(panel):
-    panel.populate(_entity())
-    assert panel._ai_ask_btn.text() == "Ask AI"
-    panel._on_ask_ai_clicked()
-    assert panel.state.calls[-1][2:] == (False,)
-
-    panel.populate(_entity(ai_status="ready", ai_explanation="Quick."))
-    assert panel._ai_ask_btn.text() == "Detailed look"
-    panel._on_ask_ai_clicked()
-    assert panel.state.calls[-1][2:] == (False, True)
-
-    panel.populate(_entity(ai_status="pending"))
-    assert panel._ai_ask_btn.isHidden()
-    panel.populate(_entity(ai_status="ready", ai_explanation="Detailed."))
-    assert panel._ai_ask_btn.text() == "Ask again"
-    panel._on_ask_ai_clicked()
-    assert panel.state.calls[-1][2:] == (True, True), "again, at the same depth"
-
+# ── the preview is not a place to ask ─────────────────────────────
+# The two answers and the control beside them: test_two_ai_answers.py.
 
 def test_the_preview_rows_have_no_ask_ai_of_their_own(panel, qapp):
     panel.state.world = [PROJECT, *PARTS]
@@ -383,7 +371,7 @@ def test_a_system_wide_entry_has_no_switch_but_says_where_to_change_it(
     assert "administrator" in p._change_note.text()
 
 
-def test_startups_offer_a_detailed_look_only_at_the_programs_own_folder(
+def test_startups_offer_a_detailed_answer_only_at_the_programs_own_folder(
         startup_panel, tmp_path, monkeypatch):
     folder = tmp_path / "Acme"
     folder.mkdir()
@@ -392,10 +380,11 @@ def test_startups_offer_a_detailed_look_only_at_the_programs_own_folder(
     entry = _startup(path=str(exe))
     entry.ai_status, entry.ai_explanation = "ready", "Quick."
     startup_panel.set_entry(entry)
-    assert startup_panel._ask_ai_btn.text() == "Detailed look"
+    tab = startup_panel._answers.tabs["detailed"]
+    assert not tab.isHidden()
 
     monkeypatch.setenv("ProgramFiles", str(folder))
     startup_panel.set_entry(entry)
-    assert startup_panel._ask_ai_btn.text() == "Ask again"
+    assert tab.isHidden()
     assert st._program_folder(_startup(path=os.path.join(
         os.environ.get("SystemRoot", "C:/Windows"), "System32", "cmd.exe"))) == ""

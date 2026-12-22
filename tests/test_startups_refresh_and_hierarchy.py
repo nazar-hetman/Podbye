@@ -387,10 +387,10 @@ def test_the_rules_speak_and_are_named_when_ai_did_not(qapp):
         assert "WHY" in [w.text() for w in panel.findChildren(QLabel)]
         assert panel._rec_text_lbl.text() == entry.risk_reason
         assert "Recommendation" in panel._rec_evidence_lbl.text()
-        assert panel._ai_status_lbl.full_text() == "Podbye rules"
+        assert panel._why_author.full_text() == "Podbye rules"
 
         panel.set_entry(_entry("Grammarly", ai="ready"))
-        assert panel._ai_status_lbl.full_text() == "AI answer"
+        assert panel._ai_status_lbl.text().startswith("AI answer")
         assert panel._rec_text_lbl.text() == entry.risk_reason
     finally:
         panel.deleteLater()
@@ -406,7 +406,7 @@ def test_a_startup_with_an_answer_can_be_asked_again(qapp):
     try:
         panel.set_entry(entry)
 
-        assert panel._ask_ai_btn.isVisible() or panel._ask_ai_visible_for(entry)
+        assert not panel._ask_ai_btn.isHidden()
         assert panel._ask_ai_btn.text() == "Ask again"
         assert "replace" in panel._ask_ai_btn.toolTip().lower()
     finally:
@@ -428,7 +428,8 @@ def test_nothing_is_offered_while_it_is_already_running(qapp):
     panel = st.StartupInspectorPanel(ask_ai_cb=lambda e: "")
     try:
         for state in ("analyzing", "pending"):
-            assert not panel._ask_ai_visible_for(_entry("X", ai=state))
+            panel.set_entry(_entry("X", ai=state))
+            assert not panel._ask_ai_btn.isEnabled()
     finally:
         panel.deleteLater()
 

@@ -1,7 +1,7 @@
 """StartupEntry model — a single Windows startup program entry."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -51,6 +51,9 @@ class StartupEntry:
     ai_status: str = "none"     # none | pending | analyzing | ready | failed | disabled | unconfigured
     ai_explanation: str = ""
     ai_error: str = ""
+    ai_language: str = ""
+    # The detailed answer, kept beside the quick one; see app/models/ai_answers.py.
+    ai_detailed: dict = field(default_factory=dict)
 
     @property
     def key(self) -> str:

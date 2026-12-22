@@ -22,10 +22,11 @@ from app.models.risk import RISK_ORDER
 # never refuse to. Everything Windows or a vendor owns is Review with a reason
 # that says so. RISK_ORDER stays as Findings' vocabulary.
 STARTUP_RISK_ORDER = tuple(r for r in RISK_ORDER if r != "Protected")
+from app.models.ai_answers import DETAILED, QUICK, land, stand_in
 from app.models.startup_entry import StartupEntry
-from app.widgets.controls import (ask_ai_button_qss, ElidedLabel, ToggleSwitch,
+from app.widgets.controls import (ElidedLabel, ToggleSwitch,
                                   restyle_needed, style_container)
-from app.widgets.detail import (BLOCK_GAP, LINE_GAP, PANEL_MARGINS, DetailCard,
+from app.widgets.detail import (BLOCK_GAP, LINE_GAP, PANEL_MARGINS, AnswerBox, DetailCard,
                                 FlowRow, VerdictLine, style_button, text_qss)
 from app.widgets.panels import (Panel, apply_section_header,
                                 apply_tactical_label, meta_caption)
@@ -115,7 +116,7 @@ def _verdict_basis(entry: StartupEntry) -> str:
 
 
 def _program_folder(entry: StartupEntry | None) -> str:
-    """The folder a detailed look may sample, or "" when none is the program's.
+    """The folder a detailed analysis may sample, or "" when none is the program's.
 
     An executable sitting directly in Windows, in Program Files or in a drive
     root shares that folder with everything else, so measuring it would
@@ -360,6 +361,19 @@ reduces active protection.
 """
 
 
+def _settle(entry, status: str, error: str = ""):
+    """End a request that produced no answer. Entries lock held.
+
+    The answer it was meant to replace stays, with the reason nothing changed.
+    """
+    entry.ai_error = error
+    if entry.ai_explanation:
+        entry.ai_status = "ready"
+        entry.ai_error = "cancelled" if status == "cancelled" else error
+    else:
+        entry.ai_status = status
+
+
 class StartupAIWorker(QThread):
     """Processes startup entries through local AI one by one."""
 
@@ -371,7 +385,7 @@ class StartupAIWorker(QThread):
                  detailed: bool = False):
         super().__init__(parent)
         self._entries = entries
-        # "Detailed look": sample the program's own folder before asking.
+        # Sample the program's own folder before asking.
         self._detailed = detailed
         self._settings = settings_store
         self._cancel = threading.Event()
@@ -387,7 +401,7 @@ class StartupAIWorker(QThread):
                     entry.ai_status = "stopping"
                     self.entry_updated.emit(entry)
                 elif entry.ai_status == "pending":
-                    entry.ai_status = "cancelled"
+                    _settle(entry, "cancelled")
                     self.entry_updated.emit(entry)
         from app.services.ollama_client import abort_requests
         abort_requests(self._cancel)
@@ -401,8 +415,7 @@ class StartupAIWorker(QThread):
                     return
                 if getattr(entry, "system_managed", False) or entry.ai_status in ("ready", "done"):
                     continue
-                entry.ai_status = "failed"
-                entry.ai_error = error
+                _settle(entry, "failed", error)
                 self.entry_updated.emit(entry)
 
     def run(self):
@@ -414,12 +427,13 @@ class StartupAIWorker(QThread):
         model = self._settings.get("ai_model", "")
         language = self._settings.get("ai_explanation_language", "English")
         timeout = int(self._settings.get("ai_timeout", 120))
+        if self._detailed:      # a longer answer, from a longer prompt
+            timeout *= 2
 
         if not model:
             self.log_line.emit("[startups] no AI model configured — skip AI analysis")
             for entry in self._entries:
-                entry.ai_status = "failed"
-                entry.ai_error = "No model configured"
+                _settle(entry, "failed", "No model configured")
                 self.entry_updated.emit(entry)
             return
 
@@ -483,8 +497,10 @@ class StartupAIWorker(QThread):
                     sample = sample_folder(folder, should_stop=self._cancel.is_set)
                     if sample:
                         prompt += (f"\n\nInstall folder. {sample}\n"
-                                   "Use this to be more specific about what the "
-                                   "program does. Do not list the files.")
+                                   "Use this to be more specific. Also say, in one or "
+                                   "two sentences: whether the program looks actively "
+                                   "used, judging by the dates, and what takes the most "
+                                   "space in its folder. Do not list the files.")
 
                 try:
                     ok, text = generate(endpoint, model, prompt, timeout, self._cancel)
@@ -494,14 +510,16 @@ class StartupAIWorker(QThread):
                 with self._publish_lock:
                     if self._cancel.is_set():
                         if entry.ai_status == "stopping":
-                            entry.ai_status = "cancelled"
+                            _settle(entry, "cancelled")
                             self.entry_updated.emit(entry)
                         break
-                    entry.ai_status = "ready" if ok else "failed"
                     if ok:
+                        entry.ai_status = "ready"
                         entry.ai_explanation = text.strip()
+                        entry.ai_language = language
+                        entry.ai_error = ""
                     else:
-                        entry.ai_error = text
+                        _settle(entry, "failed", text)
                     self.log_line.emit(f"[startups] AI {'done' if ok else 'failed'}: {entry.name}")
                     self.entry_updated.emit(entry)
                 if not ok and ai_error_kind(text) == AI_ERROR_OFFLINE:
@@ -779,8 +797,6 @@ class StartupInspectorPanel(QFrame):
         self._compact = compact
         self._ask_ai_cb = ask_ai_cb
         self._current_entry = None
-        # entry key -> the answer a detailed look produced ("" while running).
-        self._detailed_answers: dict = {}
         self.setObjectName("Panel")
         style_container(self, "background: transparent; border: none;")
 
@@ -874,19 +890,10 @@ class StartupInspectorPanel(QFrame):
         expl_layout = self._explanation_host.body
         expl_hdr = QLabel(tr("WHY"))
         apply_section_header(expl_hdr)
-        # Elided, because "AI unavailable · using fallback explanation" is
-        # wider than a narrow panel can give it.
-        self._ai_status_lbl = ElidedLabel()
-        self._ai_status_lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        self._ai_status_lbl.setMinimumWidth(24)
-        # On-demand "Ask AI" — explain this one entry even when startup AI is
-        # off. With an answer on screen it becomes "Detailed look".
-        self._ask_ai_btn = QPushButton(tr("Ask AI"))
-        self._ask_ai_btn.setCursor(Qt.PointingHandCursor)
-        self._ask_ai_btn.setVisible(False)
-        self._ask_ai_btn.clicked.connect(self._on_ask_ai_clicked)
-        self._explanation_host.add_header(expl_hdr, self._ai_status_lbl,
-                                          trailing=self._ask_ai_btn)
+        self._why_author = ElidedLabel(tr("Podbye rules"))
+        self._why_author.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self._why_author.setMinimumWidth(24)
+        self._explanation_host.add_header(expl_hdr, self._why_author)
 
         self._rec_text_lbl = QLabel("")
         self._rec_text_lbl.setWordWrap(True)
@@ -918,6 +925,14 @@ class StartupInspectorPanel(QFrame):
         self._explanation_lbl.document().documentLayout().documentSizeChanged.connect(
             self._fit_explanation_height)
         expl_layout.addWidget(self._explanation_lbl)
+        # The same box as in Findings, under Podbye's own words.
+        self._answers = AnswerBox(quick_reads=tr(
+            "Uses the name, publisher and path. Says what this program does at "
+            "sign-in."))
+        self._answers.asked.connect(self._on_ask_ai)
+        self._ask_ai_btn = self._answers.button
+        self._ai_status_lbl = self._answers.caption
+        expl_layout.addWidget(self._answers)
         layout.addWidget(self._explanation_host)
 
         # ── How to change it ──────────────────────────────────────
@@ -1079,7 +1094,7 @@ class StartupInspectorPanel(QFrame):
                 (self._publisher_lbl, "kind"), (self._path_lbl, "path"),
                 (self._meta_lbl, "caption"), (self._state_caption, "note"),
                 (self._switch_caption, "prose"), (self._change_note, "note"),
-                (self._ai_status_lbl, "caption"), (self._rec_text_lbl, "reason"),
+                (self._why_author, "caption"), (self._rec_text_lbl, "reason"),
                 (self._rec_evidence_lbl, "advice")):
             label.setStyleSheet(text_qss(role))
         self._verdict_line.restyle()
@@ -1087,7 +1102,7 @@ class StartupInspectorPanel(QFrame):
         # the input fields it was written for, and this is prose in a card.
         self._explanation_lbl.setStyleSheet(
             f"QTextEdit {{ {text_qss('prose')} }}")
-        self._ask_ai_btn.setStyleSheet(ask_ai_button_qss())
+        self._answers.restyle()
         style_button(self._tm_btn, "other")
         for button in (self._open_btn, self._copy_btn):
             style_button(button, "small")
@@ -1117,64 +1132,27 @@ class StartupInspectorPanel(QFrame):
         self._state_lbl.setStyleSheet(
             text_qss("state", "" if on else "text_dim"))
 
-    @staticmethod
-    def _has_ai_answer(entry: StartupEntry | None) -> bool:
-        return bool(entry is not None
-                    and entry.ai_status in ("ready", "done")
-                    and entry.ai_explanation)
+    def _show_answers(self, entry: StartupEntry):
+        self._answers.set_answers(
+            entry.key,
+            {QUICK: {"status": entry.ai_status, "text": entry.ai_explanation,
+                     "error": entry.ai_error, "language": entry.ai_language},
+             DETAILED: entry.ai_detailed},
+            deep=bool(_program_folder(entry)),
+            # Windows and vendor components are skipped by the AI on purpose:
+            # Podbye's reason for them is exact. A button that then declines
+            # to answer is worse than none.
+            can_ask=self._ask_ai_cb is not None and not entry.system_managed)
 
-    def _ask_ai_visible_for(self, entry: StartupEntry | None) -> bool:
-        """Offered whether or not an answer exists.
-
-        It used to disappear the moment one arrived, so the point at which
-        re-asking becomes useful — after switching model, tone or language, or
-        simply on an answer you do not believe — was the point the control went
-        away. The same reasoning, and the same two labels, as the Findings
-        inspector.
-        """
-        return (
-            self._ask_ai_cb is not None
-            and entry is not None
-            and entry.ai_status not in ("analyzing", "pending")
-        )
-
-    def _shows_detailed(self, entry: StartupEntry) -> bool:
-        """True when the answer on screen came from a detailed look."""
-        return (self._has_ai_answer(entry)
-                and self._detailed_answers.get(entry.key) == entry.ai_explanation)
-
-    def _sync_ask_ai_button(self, entry: StartupEntry | None):
-        again = self._has_ai_answer(entry)
-        if again and self._detailed_answers.get(entry.key) == "":
-            self._detailed_answers[entry.key] = entry.ai_explanation
-        deeper = (again and not self._shows_detailed(entry)
-                  and bool(_program_folder(entry)))
-        self._ask_ai_btn.setVisible(self._ask_ai_visible_for(entry))
-        self._ask_ai_btn.setText(
-            tr("Detailed look") if deeper
-            else tr("Ask again") if again else tr("Ask AI"))
-        self._ask_ai_btn.setToolTip(
-            tr("Measures the largest subfolders and file types, then asks the "
-               "AI again. Takes longer.") if deeper
-            else tr("Generate a new explanation and replace the saved one")
-            if again else "")
-
-    def _on_ask_ai_clicked(self):
-        """Explain just the selected startup entry on demand."""
+    def _on_ask_ai(self, depth: str, _replace: bool):
+        """Ask for the answer the box is showing."""
         entry = self._current_entry
         if not (entry and self._ask_ai_cb):
             return
-        detailed = (self._ask_ai_btn.text() == tr("Detailed look")
-                    or self._shows_detailed(entry))
-        reason = self._ask_ai_cb(entry, True) if detailed else self._ask_ai_cb(entry)
-        if reason:
-            return  # couldn't start (e.g. no model) — handled by the callback
-        if detailed:
-            self._detailed_answers[entry.key] = ""
-        else:
-            self._detailed_answers.pop(entry.key, None)
-        self._ask_ai_btn.setVisible(False)
-        self._ai_status_lbl.setText(tr("Queued for AI explanation"))
+        # A reason means it could not start; the callback has already said so.
+        if not (self._ask_ai_cb(entry, True) if depth == DETAILED
+                else self._ask_ai_cb(entry)):
+            self._show_answers(entry)
 
     @staticmethod
     def _is_scheduled_task(entry) -> bool:
@@ -1193,7 +1171,6 @@ class StartupInspectorPanel(QFrame):
 
     def set_entry(self, entry: StartupEntry | None):
         self._current_entry = entry
-        self._sync_ask_ai_button(entry)
         self._sync_change_button(entry)
         if entry is None:
             # The invitation, and nothing else. It used to draw the whole
@@ -1212,7 +1189,7 @@ class StartupInspectorPanel(QFrame):
                 section.setVisible(False)
             return
 
-        self._selection_lbl.setText(tr("// selected"))
+        self._selection_lbl.setText("")
         for section in (self._state_frame, self._verdict_line,
                         self._explanation_host):
             section.setVisible(True)
@@ -1233,26 +1210,12 @@ class StartupInspectorPanel(QFrame):
         self._rec_text_lbl.setText(tr(entry.risk_reason) or evidence)
         self._rec_evidence_lbl.setText(advice)
         self._apply_state_style()
-        self._ai_status_lbl.setText({
-            "pending": tr("Queued for AI explanation"),
-            "analyzing": tr("Analyzing startup behavior…"),
-            "stopping": tr("Stopping… waiting for the AI server to finish the request it is "
-                           "already working on."),
-            "failed": tr("AI unavailable · using fallback explanation"),
-            "disabled": tr("AI disabled for this entry"),
-            "unconfigured": tr("No AI model configured · not analyzed"),
-        }.get(entry.ai_status, "")
-            or (tr("AI answer") if self._has_ai_answer(entry)
-                else tr("Podbye rules")))
-        if entry.ai_status == "failed" and entry.ai_error:
-            from app.services.ai_explainer import explain_ai_error
-            self._ai_status_lbl.setToolTip(explain_ai_error(entry.ai_error))
-        else:
-            self._ai_status_lbl.setToolTip("")
-        explanation = self._resolve_explanation(entry)
-        # Whole, and never as rich text. It was cut to about 220 characters,
-        # which left a detailed look mostly in a tooltip; the panel scrolls.
+        # What the program does at sign-in, until a model has said it better.
+        explanation = "" if entry.ai_explanation else entry.explanation_fallback
+        # Never as rich text: it opens with a name some program chose.
         self._explanation_lbl.setPlainText(explanation)
+        self._explanation_lbl.setVisible(bool(explanation))
+        self._show_answers(entry)
         # Where it is registered and how old the binary is: the two facts that
         # were a property row and a rail column, now one quiet line under the
         # path, the way Findings states size, count and last-updated together.
@@ -1267,19 +1230,6 @@ class StartupInspectorPanel(QFrame):
 
     def update_entry(self, entry: StartupEntry):
         self.set_entry(entry)
-
-    @staticmethod
-    def _resolve_explanation(entry: StartupEntry) -> str:
-        if entry.ai_status == "ready" and entry.ai_explanation:
-            return entry.ai_explanation
-        if entry.ai_status in ("disabled", "unconfigured") and entry.ai_explanation:
-            return entry.ai_explanation
-        if entry.ai_status == "failed":
-            return entry.explanation_fallback or entry.ai_error or tr("Startup explanation failed.")
-        if entry.ai_status in ("pending", "analyzing", "stopping"):
-            return entry.explanation_fallback or tr("Startup analysis is in progress.")
-        return entry.explanation_fallback or tr("Startup explanation not available yet.")
-
 
 class StartupRightSidebar(QFrame):
     """Persistent right-side inspector for selected startup metadata."""
@@ -1351,7 +1301,7 @@ class StartupRightSidebar(QFrame):
 
     def set_entry(self, entry: StartupEntry):
         self.detail_widget.set_entry(entry)
-        self._meta.setText(tr("// selected"))
+        self._meta.setText("")
 
     def clear(self):
         self.detail_widget.set_entry(None)
@@ -1462,6 +1412,10 @@ class StartupsScreen(QWidget):
         header.addWidget(self._queue_lbl)
 
         self._btn_analyze = QPushButton(tr("Re-analyze") if analyzing else tr("Analyze Startups"))
+        if analyzing:
+            self._btn_analyze.setToolTip(tr(
+                "Reads the startup list again. The AI is asked only about entries "
+                "that have no answer yet."))
         self._btn_analyze.setObjectName("Subtle")
         self._btn_analyze.setCursor(Qt.PointingHandCursor)
         self._btn_analyze.clicked.connect(self._analyze)
@@ -2084,7 +2038,7 @@ class StartupsScreen(QWidget):
 
         Deliberately does not touch the model. An automatic refresh may not
         start work that costs money and minutes: Re-analyze is the action that
-        re-runs the AI, and it stays the only one that does. A newly appeared
+        asks about what has no answer, and Ask again replaces one. A newly appeared
         entry is listed immediately and carries no verdict until asked for.
         """
         if self._ai_worker and self._ai_worker.isRunning():
@@ -2110,14 +2064,7 @@ class StartupsScreen(QWidget):
 
         # Carry the AI work across for entries that are still here. Matching is
         # by key, which is what the row widgets and the selection are keyed on.
-        previous = {e.key: e for e in self._entries}
-        for entry in found:
-            old = previous.get(entry.key)
-            if old is None:
-                continue
-            entry.ai_status = old.ai_status
-            entry.ai_explanation = old.ai_explanation
-            entry.recommendation = old.recommendation
+        self._carry_answers(found)
 
         self._entries = found
         # Nothing is cleared first: the rows on screen are replaced by the
@@ -2128,7 +2075,25 @@ class StartupsScreen(QWidget):
             self._selected_key = None
             self._clear_detail_sidebar()
 
+    _AI_FIELDS = ("ai_status", "ai_explanation", "ai_error", "ai_language",
+                  "ai_detailed")
+
+    def _carry_answers(self, found: list):
+        """Give freshly read entries the answers already held for them."""
+        previous = {e.key: e for e in self._entries}
+        for entry in found:
+            old = previous.get(entry.key)
+            if old is None:
+                continue
+            for name in self._AI_FIELDS:
+                setattr(entry, name, getattr(old, name))
+            entry.recommendation = old.recommendation
+
     def _analyze(self):
+        """Read the list again and ask about what has no answer yet.
+
+        It used to clear and rewrite every answer. Only "Ask again" does that.
+        """
         # retire_worker, not a bare wait(): a thread that will not stop in
         # time is disowned there, so dropping this reference cannot destroy a
         # QThread mid-run.
@@ -2137,7 +2102,9 @@ class StartupsScreen(QWidget):
         self._ai_worker = None
 
         from app.services.startup_detector import detect_startup_entries
-        self._entries = detect_startup_entries()
+        found = detect_startup_entries()
+        self._carry_answers(found)
+        self._entries = found
         self._filtered = [e for e in self._entries if self._passes_filter(e)]
         self._selected_key = None
         self._show_results()
@@ -2146,17 +2113,15 @@ class StartupsScreen(QWidget):
     def _start_ai(self, entries: list | None = None):
         """Run the model over *entries*, defaulting to the whole list.
 
-        The worker analyses everything it is handed - there is no skip for an
-        entry that already has a verdict - so the subset matters. Re-analyze
-        passes nothing and gets the full run it promises; the refresh on open
-        passes only what arrived since the last visit, or opening the page
-        would silently do the expensive thing the button is for.
+        Entries that already have an answer are left out: only "Ask again" on
+        the entry itself replaces one.
         """
         if not self._settings_store:
             return
         if not self._settings_store.get("ai_startups_enabled", True):
             for e in self._entries:
-                e.ai_status = "disabled"
+                if not e.ai_explanation:
+                    e.ai_status = "disabled"
             self._reapply_filters()
             return
 
@@ -2170,11 +2135,13 @@ class StartupsScreen(QWidget):
         # failure, and it is not the same state.
         if not self._settings_store.get("ai_model", ""):
             for e in self._entries:
-                e.ai_status = "unconfigured"
+                if not e.ai_explanation:
+                    e.ai_status = "unconfigured"
             self._reapply_filters()
             return
 
-        targets = self._entries if entries is None else entries
+        targets = [e for e in (self._entries if entries is None else entries)
+                   if not e.ai_explanation]
         if not targets:
             return
 
@@ -2206,14 +2173,18 @@ class StartupsScreen(QWidget):
             )
             return "no-model"
         for old in self._live_workers():
-            if old.isRunning() and any(e is entry for e in old._entries):
+            if old.isRunning() and any(
+                    e is entry or detailed and getattr(e, "_detail_of", None) is entry
+                    for e in old._entries):
                 old.cancel()
         # Queued until the worker holds the AI slot; it says "analyzing" when
         # the request is actually sent.
-        entry.ai_status = "pending"
-        entry.ai_explanation = ""
-        entry.ai_error = ""
-        worker = StartupAIWorker([entry], self._settings_store, parent=self,
+        # The answer on screen stays until a new one is in.
+        request = stand_in(entry) if detailed else entry
+        request.ai_status = "pending"
+        request.ai_error = ""
+        land(request)
+        worker = StartupAIWorker([request], self._settings_store, parent=self,
                                  detailed=detailed)
         worker.entry_updated.connect(self._on_ai_entry_updated)
         worker.queue_status.connect(self._on_queue_status)
@@ -2234,6 +2205,14 @@ class StartupsScreen(QWidget):
         self.background_work_changed.emit()
 
     def _on_ai_entry_updated(self, entry: StartupEntry):
+        entry = land(entry)
+        # The list may have been read again while the model was answering, and
+        # then the answer belongs to the entry that replaced this one.
+        current = next((e for e in self._entries if e.key == entry.key), entry)
+        if current is not entry:
+            for name in self._AI_FIELDS:
+                setattr(current, name, getattr(entry, name))
+            entry = current
         row = self._row_widgets.get(entry.key)
         if row is not None:
             row.update_entry(entry)

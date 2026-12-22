@@ -214,7 +214,8 @@ def build_prompt(
     length_key = length.lower().strip()
 
     preamble = _TONE_PREAMBLE.get(tone_key, _TONE_PREAMBLE["neutral"])
-    fmt = _FORMAT_RULES.get(length_key, _FORMAT_RULES["standard"])
+    fmt = (_CONTENTS_FORMAT if contents_sample
+           else _FORMAT_RULES.get(length_key, _FORMAT_RULES["standard"]))
     lang = _language_instruction(language)
 
     item_type = "folder" if is_dir else "file"
@@ -294,6 +295,27 @@ _ENTITY_FORMAT = {
 }
 
 
+# The detailed analysis asks a different question. With the quick one's format it
+# spent another half a minute saying the same thing: the reader already knows
+# what the folder is and wants to know what fills it and what of that can go.
+_CONTENTS_FORMAT = (
+    "Write 4 or 5 short sentences, at most 110 words in all, as plain prose in "
+    "this order: "
+    "(1) what this is, in one short sentence, "
+    "(2) what takes up the space: the two or three largest subfolders, with "
+    "their sizes and what each one is for; name file types instead only if no "
+    "subfolders are listed, "
+    "(3) which of those can be downloaded or made again, and which may hold "
+    "something that cannot, "
+    "(4) what to do: remove all of it, remove only the subfolders you name, or "
+    "keep it. Never suggest removing files by type. "
+    "Mention the dates only if they show the folder is in use or abandoned. "
+    "Use only names and sizes that appear below. If you do not recognise a part, "
+    "say so instead of guessing. "
+    "No bullets, no numbered list, no headings, no markdown."
+)
+
+
 def build_entity_prompt(
     *,
     path: str,
@@ -326,7 +348,8 @@ def build_entity_prompt(
     length_key = length.lower().strip()
 
     preamble = _TONE_PREAMBLE.get(tone_key, _TONE_PREAMBLE["neutral"])
-    fmt = _ENTITY_FORMAT.get(length_key, _ENTITY_FORMAT["standard"])
+    fmt = (_CONTENTS_FORMAT if contents_sample
+           else _ENTITY_FORMAT.get(length_key, _ENTITY_FORMAT["standard"]))
     lang = _language_instruction(language)
     display_path = _truncate_path(path)
 

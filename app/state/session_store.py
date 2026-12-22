@@ -339,6 +339,7 @@ def _strip_derived_fields(items: list[dict], derived: frozenset) -> list[dict]:
         out.append({
             k: v for k, v in item.items()
             if k not in derived and v != "" and v != []
+            and not (k == "ai_detailed" and not v)
         })
     return out
 
