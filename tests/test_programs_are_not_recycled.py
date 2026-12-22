@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QMessageBox
 import app.screens.findings_dashboard as fd
 from app.models import finding_case as fc
 from app.models.entity_contents import walk_contents
+from app.models.item_key import item_key
 from app.services import uninstall_lookup as ul
 from tests.test_detail_panel import PARTS, PROJECT, _above, _entity, panel  # noqa: F401
 from tests.test_finding_cases import _open, view  # noqa: F401
@@ -53,6 +54,73 @@ def test_the_list_says_why_the_boxes_are_missing(view):  # noqa: F811
     assert all(not thing["tickable"] for thing in view._things())
     view.set_category("Cache & Temp", [_entity()])
     assert view._no_box_lbl.isHidden()
+
+
+# ── ticking several at once ───────────────────────────────────────
+
+BULK = [_program(PF + "Acme", uninstall_string="x"),
+        _program(PF + "Fortinet"),
+        _program("C:/ffmpeg", listed_in_windows=True),
+        _program(LOCAL + "Discord", "portable_app"),
+        _program("D:/steamapps/common/Game", "game", category="Games"),
+        _program("D:/tools/sdk", "development_environment")]
+
+
+@pytest.fixture
+def bulk(view, monkeypatch):  # noqa: F811
+    """Programs Podbye calls Safe, so only their being programs can stop it."""
+    cache = _entity()
+    _open(view, cache, *(dict(e, risk="Safe") for e in BULK))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("asked"))
+    view.program_rows = {row for row in range(view._model.rowCount())
+                         if fc.is_program(view._model.get_entity(row))}
+    assert len(view.program_rows) == len(BULK)
+    yield view
+
+
+def _ticked(view):  # noqa: F811
+    return [e["path"] for e in view._model.checked_entities()]
+
+
+def test_select_all_never_takes_a_program_even_a_safe_one(bulk):
+    assert bulk._btn_select_all.text() == "Select 1 safe item"
+    bulk._select_all_visible()
+    assert _ticked(bulk) == [_entity()["path"]]
+    bulk._btn_clean.click()
+    assert [[e["path"] for e in items] for items in bulk.cleaned] == [[_entity()["path"]]]
+
+
+def test_no_row_group_or_part_box_takes_a_program(bulk):
+    for thing in bulk._things():
+        bulk._toggle_thing(thing["key"])
+        bulk._select_thing(thing["key"])
+        bulk._select_all_parts()
+    assert not bulk.program_rows & {
+        row for row in range(bulk._model.rowCount()) if bulk._model.is_checked(row)}
+
+
+def test_a_program_cannot_be_ticked_one_by_one_either(bulk):
+    for entity in BULK:
+        bulk._arm_item(item_key(entity), True)
+    assert _ticked(bulk) == []
+
+
+@pytest.mark.parametrize("program", BULK, ids=lambda e: e["name"])
+def test_a_program_that_got_ticked_anyway_stops_the_cleanup(qapp, monkeypatch, program):
+    """The last door: nothing is moved, not even the rest of the selection."""
+    v = fd.CategoryDetailView()
+    v._scan_state = SimpleNamespace(session_context=("s", 1), cleanup_blocked_reason="")
+    went_on = []
+    monkeypatch.setattr(v, "_fits_the_bin", lambda items: went_on.append(items))
+    v.set_category("Applications", [_entity(), program])
+    v._model.set_checked_rows([v._model.row_for_key(item_key(_entity()))], True)
+    v._show_cleanup()
+    assert len(went_on) == 1, "without the program it does go on"
+    v._model.set_checked_rows(range(v._model.rowCount()), True)
+    assert len(v._model.checked_entities()) == 2
+    v._show_cleanup()
+    v.deleteLater()
+    assert len(went_on) == 1
 
 
 # ── the exception: nothing is left that could run ─────────────────

@@ -5783,6 +5783,8 @@ class CategoryDetailView(QFrame):
 
     def _show_cleanup(self):
         checked = self._model.checked_entities()
+        if any(map(finding_case.goes_alone, checked)):
+            return              # no box leads here; see can_tick
         if self._run_cleanup(checked):
             self._clear_selection_state()
 
@@ -5803,7 +5805,7 @@ class CategoryDetailView(QFrame):
         return False
 
     def _show_selected_cleanup(self, entity: dict):
-        if finding_case.is_program(entity) and not finding_case.is_leftover(entity):
+        if finding_case.goes_alone(entity):
             answer = QMessageBox.question(
                 self, tr("Remove program folder"),
                 tr("Move the folder of {name} to the Recycle Bin?",
@@ -5820,6 +5822,8 @@ class CategoryDetailView(QFrame):
 
     def _clean_parts(self, parts: list):
         """Recycle several parts of one group, as its button says."""
+        if any(map(finding_case.goes_alone, parts)):
+            return
         if parts and self._run_cleanup(parts):
             self._clear_selection_state()
 
@@ -6416,7 +6420,9 @@ class CategoryDetailView(QFrame):
 
     def _arm_item(self, key: str, checked: bool):
         """Tick the entity the inspector is showing."""
-        self._apply_check(self._model.row_for_key(key), checked)
+        row = self._model.row_for_key(key)
+        if row >= 0 and (not checked or finding_case.can_tick(self._model.get_entity(row))):
+            self._apply_check(row, checked)
 
     def _toggle_keep(self, path: str):
         """Start or stop keeping *path*, and re-read every row that shows it."""

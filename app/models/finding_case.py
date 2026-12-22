@@ -499,6 +499,12 @@ def not_identified(entity: dict) -> bool:
             and entity.get("entity_type") in UNIDENTIFIED_TYPES)
 
 
+def goes_alone(entity: dict) -> bool:
+    """True for a program: its folder is moved after a question about that one
+    program, never as one of several."""
+    return is_program(entity) and not is_leftover(entity)
+
+
 def can_tick(entity: dict, kept: bool | None = None) -> bool:
     """True when this may go into a cleanup selection.
 
@@ -514,6 +520,6 @@ def can_tick(entity: dict, kept: bool | None = None) -> bool:
         entity.get("entity_type", ""), normalize_risk(entity.get("risk", "Review")))
     if (entity.get("gone") or action in ("protected", "kept") or kept
             or entity.get("entity_type") == "dev_workspace"
-            or is_program(entity) and not is_leftover(entity)):
+            or goes_alone(entity)):
         return False
     return kept is False or not is_kept(entity.get("path", ""))
