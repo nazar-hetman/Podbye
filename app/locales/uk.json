@@ -1914,5 +1914,6 @@
   "There is no file at this path any more.": "За цим шляхом файлу вже немає.",
   "This task was set up to run it. A task can do other things as well, and Podbye shows only the first program it names.": "Це завдання було створено, щоб його запускати. Завдання може робити й інше, а Podbye показує лише першу програму в ньому.",
   "This entry was set up to start it. Usually that is what a program leaves behind when it is uninstalled or moved.": "Цей запис було створено, щоб його запускати. Зазвичай таке залишається після вилучення або переміщення програми.",
-  "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "Програми, яку запускає це завдання, вже немає. Перегляньте завдання в Планувальнику завдань, перш ніж змінювати його."
+  "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "Програми, яку запускає це завдання, вже немає. Перегляньте завдання в Планувальнику завдань, перш ніж змінювати його.",
+  "Podbye could not read everything this shortcut starts.": "Podbye не вдалося прочитати все, що запускає цей ярлик."
 }

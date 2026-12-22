@@ -1657,5 +1657,6 @@
   "There is no file at this path any more.": "Ya no hay ningún archivo en esta ruta.",
   "This task was set up to run it. A task can do other things as well, and Podbye shows only the first program it names.": "Esta tarea se creó para ejecutarlo. Una tarea puede hacer otras cosas, y Podbye solo muestra el primer programa que indica.",
   "This entry was set up to start it. Usually that is what a program leaves behind when it is uninstalled or moved.": "Esta entrada se creó para iniciarlo. Suele ser lo que deja un programa al desinstalarlo o moverlo.",
-  "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "El programa que ejecuta esta tarea ya no está. Revisa la tarea en el Programador de tareas antes de cambiarla."
+  "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "El programa que ejecuta esta tarea ya no está. Revisa la tarea en el Programador de tareas antes de cambiarla.",
+  "Podbye could not read everything this shortcut starts.": "Podbye no pudo leer todo lo que inicia este acceso directo."
 }

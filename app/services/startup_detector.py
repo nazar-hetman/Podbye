@@ -10,13 +10,15 @@ Returns a list of StartupEntry objects, deduplicated and risk-classified.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import re
 import struct
 import subprocess
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from app.models.startup_entry import StartupEntry
 
@@ -107,6 +109,9 @@ REMOTE_ACCESS_REASON = ("Remote-access service — disable only if you never "
                         "connect to this PC remotely")
 REMOTE_EVIDENCE_REASON = ("May be part of remote access or a VPN — disable only "
                           "if you never connect to this PC remotely")
+
+UNREAD_SHORTCUT_REASON = ("Podbye could not read everything this shortcut starts "
+                          "— review before changing it")
 
 _KNOWN_PUBLISHERS = {
     "asus": "ASUS",
@@ -637,21 +642,70 @@ def _resolve_lnk_binary(lnk_path: str) -> str:
         return ""
 
 
-def _resolve_lnk(lnk_path: str) -> str:
-    """Return the target path of a .lnk shortcut, or '' on failure.
+def _lnk_arguments_binary(lnk_path: str) -> str | None:
+    """The arguments stored in a .lnk, "" for none, None when unreadable.
 
-    Tries win32com first (exact resolution including network paths).
-    Falls back to binary MS-SHLLINK parsing if win32com is unavailable.
-    If both fail, returns '' so the caller shows the .lnk path itself.
+    They follow the target in the file (MS-SHLLINK StringData), each string
+    with its length in characters in front.
     """
+    try:
+        with open(lnk_path, "rb") as f:
+            data = f.read(1 << 20)
+        if len(data) < 0x4C or struct.unpack_from("<I", data, 0)[0] != 0x4C:
+            return None
+        flags = struct.unpack_from("<I", data, 0x14)[0]
+        if not flags & 0x20:                    # HasArguments
+            return ""
+        pos = 0x4C
+        if flags & 0x01:                        # HasLinkTargetIDList
+            pos += 2 + struct.unpack_from("<H", data, pos)[0]
+        if flags & 0x02:                        # HasLinkInfo
+            pos += struct.unpack_from("<I", data, pos)[0]
+        width = 2 if flags & 0x80 else 1        # IsUnicode
+        # Name, relative path and working folder come first, where present.
+        for flag in (0x04, 0x08, 0x10, 0x20):
+            if not flags & flag:
+                continue
+            size = struct.unpack_from("<H", data, pos)[0] * width
+            text, pos = data[pos + 2:pos + 2 + size], pos + 2 + size
+        if len(text) != size:
+            return None
+        return text.decode("utf-16-le" if width == 2 else "mbcs").rstrip("\0")
+    except (OSError, struct.error, UnicodeDecodeError):
+        return None
+
+
+class _Shortcut(NamedTuple):
+    target: str          # the program, "" when it could not be read
+    arguments: str
+    unread: str          # "" when both are known, see StartupEntry.unread
+
+
+def _read_lnk(lnk_path: str) -> _Shortcut:
+    """What a .lnk shortcut starts, and with which arguments.
+
+    Tries win32com first (exact resolution including network paths). Falls
+    back to binary MS-SHLLINK parsing if win32com is unavailable.
+    """
+    target, told = "", None
     try:
         import win32com.client  # type: ignore
         shell = win32com.client.Dispatch("WScript.Shell")
         shortcut = shell.CreateShortcut(lnk_path)
-        return shortcut.TargetPath or ""
+        target, told = str(shortcut.TargetPath or ""), str(shortcut.Arguments or "")
     except Exception:
         pass
-    return _resolve_lnk_binary(lnk_path)
+    target = target or _resolve_lnk_binary(lnk_path)
+    stored = _lnk_arguments_binary(lnk_path)
+    # Windows can hand over a long line cut short, so the longer reading counts.
+    arguments = max(told or "", stored or "", key=len).strip()
+    unread = ""
+    if not target or (told is None and stored is None):
+        try:
+            unread = hashlib.sha256(Path(lnk_path).read_bytes()).hexdigest()
+        except OSError:
+            unread = uuid.uuid4().hex       # equal to no other reading
+    return _Shortcut(target, arguments, unread)
 
 
 # ── StartupApproved key reader ────────────────────────────────────
@@ -750,19 +804,25 @@ def _read_startup_folder(folder: str, source: str, source_label: str,
         for item in p.iterdir():
             if item.suffix.lower() == ".lnk":
                 name = item.stem
-                target = _resolve_lnk(str(item))
-                exe = _extract_exe(target) if target else ""
-                if not exe and target:
-                    exe = target
+                target, arguments, unread = _read_lnk(str(item))
+                # The target is the path itself, spaces and all. The arguments
+                # are kept apart from it but belong to the command: the same
+                # program can be an updater with one and a VPN with another.
+                exe = os.path.expandvars(target)
+                command = target or str(item)
+                if arguments:
+                    command = f'"{command}" {arguments}'
                 publisher = _get_publisher(exe) if exe else ""
                 product_name = _get_product_name(exe, name) if exe else name
-                impact = _classify_impact(name, exe, publisher, product_name, target)
-                risk, reason = _classify_risk(name, exe, publisher, product_name, target)
-                if not target:
-                    reason = f"{reason} (shortcut target unresolved)"
+                seen = command if target else arguments
+                impact = _classify_impact(name, exe, publisher, product_name, seen)
+                risk, reason = _classify_risk(name, exe, publisher, product_name, seen)
+                if unread and impact != "Remote access service":
+                    risk, reason = "Review", UNREAD_SHORTCUT_REASON
                 entries.append(StartupEntry(
                     name=name,
-                    command=target or str(item),
+                    command=command,
+                    unread=unread,
                     path=exe,
                     publisher=publisher,
                     product_name=product_name,

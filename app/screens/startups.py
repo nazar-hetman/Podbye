@@ -120,7 +120,7 @@ def _why_title(entry: StartupEntry) -> str:
     be opened manually when needed" said it a second time.
     """
     from app.services.startup_detector import (
-        REMOTE_ACCESS_REASON, REMOTE_EVIDENCE_REASON)
+        REMOTE_ACCESS_REASON, REMOTE_EVIDENCE_REASON, UNREAD_SHORTCUT_REASON)
     if _target_missing(entry):
         # "It manages a device" is about a program that is not there.
         return tr("There is no file at this path any more.")
@@ -139,6 +139,8 @@ def _why_title(entry: StartupEntry) -> str:
         REMOTE_ACCESS_REASON: tr("It matches a remote-access program Podbye knows."),
         REMOTE_EVIDENCE_REASON: tr(
             "Its name, path or command points to remote access or a VPN."),
+        UNREAD_SHORTCUT_REASON: tr(
+            "Podbye could not read everything this shortcut starts."),
         "No publisher is named in the program file — review before changing it":
             tr("The program file does not say who made it."),
         "Useful convenience startup — can be opened manually when needed":

@@ -43,6 +43,11 @@ class StartupEntry:
     # pattern-matching on reason text.
     system_managed: bool = False
 
+    # Set when a shortcut's program or arguments could not be read: a digest of
+    # the file. The command is then not the whole story, so an edited shortcut
+    # must not pass for the one that was looked at.
+    unread: str = ""
+
     # AI fields
     # "unconfigured" is not a failure: no model is chosen, so nothing was
     # asked. Kept apart from "disabled" (startup AI switched off) and from
@@ -67,9 +72,9 @@ class StartupEntry:
 
         ``key`` names the registration. An installer can put another program
         behind it, and an answer or a switch meant for the old one must not
-        reach the new one.
+        reach the new one. The command holds the arguments, also a shortcut's.
         """
-        return self.key, self.command, self.path
+        return self.key, self.command, self.path, self.unread
 
     @property
     def status_label(self) -> str:

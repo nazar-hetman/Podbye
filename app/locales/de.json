@@ -1642,5 +1642,6 @@
   "There is no file at this path any more.": "Unter diesem Pfad gibt es keine Datei mehr.",
   "This task was set up to run it. A task can do other things as well, and Podbye shows only the first program it names.": "Diese Aufgabe wurde eingerichtet, um sie auszuführen. Eine Aufgabe kann auch anderes tun, und Podbye zeigt nur das erste Programm darin.",
   "This entry was set up to start it. Usually that is what a program leaves behind when it is uninstalled or moved.": "Dieser Eintrag wurde eingerichtet, um sie zu starten. Meist bleibt so etwas zurück, wenn ein Programm deinstalliert oder verschoben wird.",
-  "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "Das Programm, das diese Aufgabe ausführt, ist nicht mehr da. Sehen Sie sich die Aufgabe in der Aufgabenplanung an, bevor Sie sie ändern."
+  "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "Das Programm, das diese Aufgabe ausführt, ist nicht mehr da. Sehen Sie sich die Aufgabe in der Aufgabenplanung an, bevor Sie sie ändern.",
+  "Podbye could not read everything this shortcut starts.": "Podbye konnte nicht alles lesen, was diese Verknüpfung startet."
 }
