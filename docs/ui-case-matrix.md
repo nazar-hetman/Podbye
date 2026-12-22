@@ -126,7 +126,7 @@ found: "In Windows' app list with its uninstaller, as “MEmu”."
 | Unclear, or no publisher | Flameshot, Ollama | Review | Switch under Why |
 | Remote access or VPN | Tailscale, OpenVPN | Review: turn this off only if you never connect to this PC remotely | Switch under Why, or Task Manager when shared |
 | Hardware or Windows component | ASUS, SecurityHealth | Review | Change in Task Manager; no Ask AI |
-| Its program is gone | none on this PC, tests only | Unchanged | As for its source; the line says it does nothing |
+| Its program is gone | A vendor's helper (task), a game service (off) | Unchanged | As for its source. The line says the entry does nothing; for a task that is on, to look at it in Task Scheduler first |
 | Scheduled task | Office Automatic Updates | By program | Change in Task Scheduler |
 
 ## What was wrong on real data
@@ -283,6 +283,18 @@ The same goes for the reason a button is off.
 
 The price is a wide list at 1440p: name and badge are far apart, joined by the
 row highlight.
+
+## Round 8: fixes before the merge
+
+| Case | What the panel does now |
+|---|---|
+| Identical files on different drives | Shows each copy with its drive, whole path and role. Offers none, counts nothing as reclaimable, also for saved results |
+| One copy left | Real size of that copy, nothing offered |
+| The copy to keep is gone, others remain | Says so, nothing offered until another scan |
+| A copy on an unplugged drive | Stays in the list, marked as not connected |
+| Protected item with files | Files listed without checkboxes; the toolbar button follows the same rule as the panel |
+| Uninstaller | "Verified" and Run uninstaller only while Windows lists it for this very folder. The list is read again at the click |
+| Publisher left as "TODO: …" | Unknown publisher |
 
 ## AI analysis: quick and detailed
 
