@@ -117,6 +117,13 @@ def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
     has_choice_group = _contains_widget_type(widget, (QCheckBox, QRadioButton))
     is_interactive = has_embedded_field or has_choice_group
     text_only = isinstance(widget, QLabel) and not has_embedded_field and not has_choice_group
+    if not has_embedded_field:
+        # On the control's first line. In a wide window the description sits
+        # beside the control, and the label was centred against its five lines:
+        # up to 29 pixels below the checkbox it names.
+        row.setAlignment(label_col, Qt.AlignTop)
+        if isinstance(widget, QCheckBox):
+            lbl.setFixedHeight(widget.sizeHint().height())
 
     # The previous "SettingsFieldWell" QFrame painted a darker rectangle
     # around every dropdown / checkbox / radio group / helper hint, which
