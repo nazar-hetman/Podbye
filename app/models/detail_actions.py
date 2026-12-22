@@ -1,0 +1,234 @@
+"""What the Findings inspector offers, decided from the verdict.
+
+The panel used to give every removable finding the same headline button, so a
+project it had just called "keep the source" carried a full-width Move to
+Recycle Bin. The decisions live here, away from the widgets, so the rule that
+a button may not contradict the verdict can be read and tested on its own.
+
+Nothing here deletes anything or changes what cleanup accepts. The cleanup
+engine makes its own checks at the moment of removal and stays the authority;
+this only stops the panel promising something the engine would refuse.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+from app.models.deletion_scope import excluded_paths, file_paths_of, own_bytes
+from app.models.risk import normalize_risk
+
+# ── the headline action ───────────────────────────────────────────
+
+PRIMARY_NONE = ""
+PRIMARY_RECYCLE = "recycle"
+PRIMARY_REVIEW_PARTS = "review_parts"
+PRIMARY_OPEN = "open"
+PRIMARY_RESCAN = "rescan"
+
+
+def primary_action(entity: dict, *, destructive: str, generated: int = 0,
+                   blocked: bool = False, bin_fit: str = "",
+                   is_container: bool = False,
+                   files_chosen: bool = False) -> str:
+    """The one button the verdict supports.
+
+    *destructive* is what the panel is able to offer at all ("recycle",
+    "uninstall" or ""). Moving something to the Recycle Bin is the headline
+    only when Podbye itself says it is fine to remove. Everything it asks the
+    user to look at first leads with looking, and removal stays available
+    underneath.
+    """
+    if destructive and blocked:
+        return PRIMARY_RESCAN
+    if destructive == "uninstall":
+        return PRIMARY_NONE
+    if destructive != "recycle":
+        return PRIMARY_OPEN if is_container else PRIMARY_NONE
+    if files_chosen:
+        # Ticking files in the list is the review, and it is an explicit choice.
+        return PRIMARY_RECYCLE
+    if entity.get("entity_type") == "dev_project":
+        return PRIMARY_REVIEW_PARTS if generated else PRIMARY_OPEN
+    if bin_fit:
+        return PRIMARY_OPEN
+    if (entity.get("confidence_label") or "").strip().lower() == "uncertain":
+        return PRIMARY_OPEN
+    if normalize_risk(entity.get("risk", "Review")) in ("Safe", "Optional"):
+        return PRIMARY_RECYCLE
+    return PRIMARY_OPEN
+
+
+# ── will it fit in the Recycle Bin? ───────────────────────────────
+
+FITS = ""
+PERMANENT_TOO_LARGE = "permanent_too_large"   # one file, bigger than the bin
+PERMANENT_BIN_OFF = "permanent_bin_off"       # the bin is switched off here
+FOLDER_TOO_LARGE = "folder_too_large"         # cleanup refuses it as a group
+REFUSED = "refused"                           # no bin, and never deleted for good
+
+PERMANENT_FITS = frozenset({PERMANENT_TOO_LARGE, PERMANENT_BIN_OFF})
+
+
+@dataclass(frozen=True)
+class BinOutlook:
+    fit: str = FITS
+    limit_bytes: int = 0
+
+    @property
+    def permanent(self) -> bool:
+        return self.fit in PERMANENT_FITS
+
+    @property
+    def refused(self) -> bool:
+        return self.fit in (FOLDER_TOO_LARGE, REFUSED)
+
+
+def _policy(path: str):
+    from app.services.recycle_bin import recycle_bin_policy
+    return recycle_bin_policy(path)
+
+
+def _supported_filesystem(path: str) -> bool:
+    from app.services.recycle_bin import filesystem_refusal
+    return not filesystem_refusal(path)
+
+
+def bin_outlook(entity: dict) -> BinOutlook:
+    """What the Recycle Bin would do with *entity*, as cleanup will decide it.
+
+    Mirrors the engine rather than Windows. A single file the bin cannot hold
+    can only be deleted permanently, which cleanup offers after a separate
+    approval. A *folder* over the limit is refused outright: its files would
+    fit one by one and push each other out of the bin, so cleanup neither
+    recycles it nor offers to delete it for good.
+
+    Lists of files and duplicate groups are judged file by file during
+    cleanup, so no single answer is given for them here. An unknown policy is
+    not a verdict either; cleanup explains that case itself.
+    """
+    path = entity.get("path", "")
+    if (not path or entity.get("is_group")
+            or entity.get("entity_type") == "duplicate_group"):
+        return BinOutlook()
+    paths = file_paths_of(entity)
+    single_file = (len(paths) == 1
+                   and os.path.normcase(os.path.normpath(paths[0]))
+                   == os.path.normcase(os.path.normpath(path)))
+    if paths and not single_file:
+        return BinOutlook()
+    is_file = single_file or entity.get("is_dir") is False
+    try:
+        policy = _policy(path)
+        refusal = policy.refuses(own_bytes(entity))
+        if (refusal not in ("too_large", "bin_disabled")
+                or not _supported_filesystem(path)):
+            return BinOutlook()
+    except Exception:
+        return BinOutlook()
+    limit = int(policy.max_bytes or 0)
+    if refusal == "too_large" and not is_file:
+        return BinOutlook(FOLDER_TOO_LARGE, limit)
+    # Cleanup never deletes a cloud-synced item for good, nor a folder that
+    # must leave nested findings behind.
+    if (entity.get("cloud_sync_provider") or "").strip() or (
+            not is_file and excluded_paths(entity)):
+        return BinOutlook(REFUSED, limit)
+    return BinOutlook(PERMANENT_BIN_OFF if refusal == "bin_disabled"
+                      else PERMANENT_TOO_LARGE, limit)
+
+
+# ── the generated parts of a project ──────────────────────────────
+
+_GENERATED_TYPES = frozenset({
+    "node_modules", "venv", "build_folder", "dev_artifacts", "cache_folder",
+})
+
+
+def _norm(path: str) -> str:
+    return (path or "").replace("\\", "/").rstrip("/").lower()
+
+
+def generated_parts(entity: dict, world: list) -> list:
+    """Findings inside a project that tools produced, biggest first.
+
+    Only separately listed findings Podbye rates Safe or Optional: each has a
+    row, a verdict and a button of its own, so "review" has somewhere to go.
+    A part nested in another listed part belongs to that one.
+    """
+    root = _norm(entity.get("path", ""))
+    if entity.get("entity_type") != "dev_project" or entity.get("is_group") or not root:
+        return []
+    found = {}
+    for other in world or []:
+        path = _norm(other.get("path", ""))
+        if (path.startswith(root + "/")
+                and other.get("entity_type") in _GENERATED_TYPES
+                and not other.get("removable_file_paths")
+                and normalize_risk(other.get("risk", "Review")) in ("Safe", "Optional")):
+            found.setdefault(path, other)
+    outer = [part for path, part in found.items()
+             if not any(path.startswith(p + "/") for p in found if p != path)]
+    return sorted(outer, key=lambda e: -int(e.get("size_bytes", 0) or 0))
+
+
+_PYTHON_MANIFESTS = frozenset({
+    "requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "pipfile",
+    "pipfile.lock", "poetry.lock", "pdm.lock", "uv.lock", "environment.yml",
+    "environment.yaml",
+})
+_NODE_OUTPUT = frozenset({
+    "node_modules", ".next", ".nuxt", ".svelte-kit", ".parcel-cache", ".turbo",
+    ".angular", ".vite",
+})
+_GRADLE_MANIFESTS = frozenset({"build.gradle", "build.gradle.kts"})
+_DOTNET_PROJECTS = (".csproj", ".vbproj", ".fsproj")
+
+
+def _names_in(folder: str) -> frozenset:
+    try:
+        with os.scandir(folder) as entries:
+            return frozenset(entry.name.lower() for entry in entries)
+    except OSError:
+        return frozenset()
+
+
+def rebuild_confirmed(path: str, names_in=_names_in) -> bool:
+    """True when what recreates this folder was found beside it.
+
+    A type or a name is not enough: node_modules without a package.json is a
+    folder nobody can reinstall. A "dist" or "build" beside a package.json is
+    left out as well, because whether that project has a build script is not
+    something a file name shows.
+    """
+    clean = (path or "").replace("\\", "/").rstrip("/")
+    parent, _, leaf = clean.rpartition("/")
+    if not parent:
+        return False
+    leaf = leaf.lower()
+    beside = names_in(parent + "/")
+    if leaf in _NODE_OUTPUT:
+        return "package.json" in beside
+    if leaf == "__pycache__":
+        return any(name.endswith(".py") for name in beside)
+    if leaf == "target":
+        return bool(beside & {"cargo.toml", "pom.xml"})
+    if leaf in ("bin", "obj"):
+        return any(name.endswith(_DOTNET_PROJECTS) for name in beside)
+    if leaf in ("build", ".gradle") and beside & _GRADLE_MANIFESTS:
+        return True
+    listed = bool(beside & _PYTHON_MANIFESTS) or any(
+        name.startswith("requirements") and name.endswith(".txt") for name in beside)
+    return listed and "pyvenv.cfg" in names_in(clean)
+
+
+# ── can a closer look say more? ───────────────────────────────────
+
+def can_look_deeper(entity: dict) -> bool:
+    """True when there is one folder to sample for a detailed answer."""
+    if (entity.get("is_group") or not entity.get("path")
+            or entity.get("is_dir") is False
+            or entity.get("entity_type") == "duplicate_group"
+            or file_paths_of(entity)):
+        return False
+    return (int(entity.get("file_count", 0) or 0) > 1
+            or int(entity.get("folder_count", 0) or 0) > 0)

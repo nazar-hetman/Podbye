@@ -38,6 +38,8 @@ _SECURITY_NAME_KEYS = {
     # VPN — disabling = connection unprotected
     "nordvpn", "expressvpn", "cyberghost", "mullvad", "windscribe",
     "protonvpn", "private internet", "tunnelbear", "hotspot shield",
+    "openvpn", "wireguard", "anyconnect", "cisco secure client",
+    "globalprotect", "forticlient",
 }
 
 _HARDWARE_NAME_KEYS = {
@@ -74,8 +76,14 @@ _SAFE_NAME_KEYS = {
 }
 
 _REMOTE_ACCESS_KEYS = {
-    "tailscale", "teamviewer", "anydesk", "parsec",
+    "tailscale", "teamviewer", "anydesk", "parsec", "rustdesk", "zerotier",
+    "splashtop", "logmein", "chrome remote desktop",
 }
+
+# Podbye cannot see whether anyone reaches this PC from elsewhere, and being
+# wrong locks them out, so these are never filed as a mere convenience.
+REMOTE_ACCESS_REASON = ("Remote-access service — disable only if you never "
+                        "connect to this PC remotely")
 
 _KNOWN_PUBLISHERS = {
     "asus": "ASUS",
@@ -247,6 +255,8 @@ def _classify_risk(name: str, path: str, publisher: str, product_name: str) -> t
     suspicious_dirs = ("\\temp\\", "\\tmp\\", "\\downloads\\", "\\desktop\\", "\\recycle.bin\\")
     if any(seg in lo_path for seg in suspicious_dirs):
         return "Review", "Starts from an unusual location — verify before changing it"
+    if role == "Remote access service":
+        return "Review", REMOTE_ACCESS_REASON
     if not publisher:
         # Read from the file's version details, which any program can fill
         # in; nothing here checks a signature, so nothing here says "verify".
@@ -255,12 +265,11 @@ def _classify_risk(name: str, path: str, publisher: str, product_name: str) -> t
     # Optional
     if role in {
         "Background sync",
-        "Remote access service",
         "Communication app",
         "Game launcher",
         "Creative helper",
         "Update helper",
-    } or _contains_any(name_space, _OPTIONAL_NAME_KEYS) or _contains_any(name_space, _REMOTE_ACCESS_KEYS):
+    } or _contains_any(name_space, _OPTIONAL_NAME_KEYS):
         return "Optional", "Useful convenience startup — can be opened manually when needed"
 
     # Safe
@@ -301,11 +310,11 @@ def _build_recommendation(risk: str, role: str) -> str:
         return "Leaving it enabled is usually recommended for ongoing protection."
     if role == "Hardware utility":
         return "Keep it only if you rely on its hardware features after login."
+    if role == "Remote access service":
+        return "Keep it enabled only if you expect remote access right after login."
     if risk == "Optional":
         if role == "Background sync":
             return "If you use it daily, keeping it enabled is more convenient."
-        if role == "Remote access service":
-            return "Keep it enabled only if you expect remote access right after login."
         return "Disabling only affects automatic launch at login."
     if risk == "Safe":
         return "Safe to disable if you do not need it ready immediately after sign-in."
@@ -333,7 +342,7 @@ def _build_explanation(name: str, publisher: str, role: str, risk: str) -> str:
         "Security component": "Disabling it can reduce active protection or delay secure connections until you open it manually.",
         "Hardware utility": "Disabling startup usually only stops automatic launch, but some vendor controls or notifications may not appear until you open it yourself.",
         "Background sync": "Disabling startup pauses automatic sync until the app is opened manually.",
-        "Remote access service": "Disabling startup means remote access will not be ready until the app is launched manually.",
+        "Remote access service": "Disabling startup may mean this PC cannot be reached remotely until someone opens the app on it.",
         "Communication app": "Disabling startup only stops it from opening automatically and delays notifications until you launch it.",
         "Game launcher": "Disabling startup only prevents automatic launch at login; games can still be started manually.",
         "Creative helper": "Disabling startup removes background convenience features until the app is opened manually.",

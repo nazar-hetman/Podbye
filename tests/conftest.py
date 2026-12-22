@@ -143,6 +143,22 @@ def _is_loopback(host) -> bool:
     return host in ("localhost", "::1") or host.startswith("127.")
 
 
+@pytest.fixture(autouse=True)
+def _the_panel_does_not_read_this_machines_recycle_bin(monkeypatch):
+    """The detail panel asks how much the drive's Recycle Bin can hold.
+
+    That is a registry setting of whoever runs the tests, so a developer with
+    a small or disabled bin would see different buttons. Only the panel's own
+    lookup is replaced; cleanup keeps asking the real one.
+    tests/test_detail_actions.py sets the answer it needs.
+    """
+    from types import SimpleNamespace
+    from app.models import detail_actions
+    monkeypatch.setattr(
+        detail_actions, "_policy",
+        lambda _path: SimpleNamespace(max_bytes=1 << 60, refuses=lambda _size: ""))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _no_real_local_ai_server():
     """Refuse connections to the ports real local AI runtimes listen on.

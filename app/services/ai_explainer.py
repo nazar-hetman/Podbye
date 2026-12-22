@@ -97,6 +97,25 @@ def clear_cache() -> int:
     return removed
 
 
+def _depth(context: dict, length: str) -> tuple[str, str]:
+    """``(prompt length, cache length)`` for a quick or a detailed request.
+
+    A detailed answer has its own cache slot, so asking for one never
+    overwrites the quick answer and a later quick pass never returns it.
+    """
+    if context.get("detailed"):
+        return "detailed", "detailed+contents"
+    return length, length
+
+
+def _contents_sample(context: dict, path: str, request) -> str:
+    """What a detailed request adds to the prompt. Reads the disk."""
+    if not context.get("detailed"):
+        return ""
+    from app.services.folder_sample import sample_folder
+    return sample_folder(path, should_stop=request.run.cancel.is_set)
+
+
 def _cache_key_hash(finding: Finding, model: str, tone: str, length: str, language: str = "English") -> str:
     raw = f"{finding.cache_key}|{model}|{tone}|{length}|{language}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
@@ -451,6 +470,9 @@ class AIExplainer(QObject):
         explicitly asked about this specific item. The on-disk cache is reused
         (run_mode="restore") so a previously-seen item answers instantly.
 
+        ``facts["detailed"]`` is "Detailed look": the folder is sampled on the
+        worker thread and the answer is cached apart from the quick one.
+
         Returns "" when the request was queued, or a short reason code the
         caller can surface to the user:
             "no-model"  — no AI model configured in Settings
@@ -720,12 +742,13 @@ class AIExplainer(QObject):
         # below still happens, so the regenerated text replaces the entry
         # rather than leaving the old one behind it.
         context = request.context
+        length, cache_length = _depth(context, length)
         force_refresh = bool(context.get("force_refresh")
                              or getattr(finding, "ai_force_refresh", False))
         if force_refresh and hasattr(finding, "ai_force_refresh"):
             finding.ai_force_refresh = False
         if use_cache and not force_refresh and request.run.mode != "new":
-            cached = _load_cached(finding, model, tone, length, language)
+            cached = _load_cached(finding, model, tone, cache_length, language)
             if cached:
                 finding.ai_status = "ready"
                 finding.ai_explanation = cached
@@ -764,6 +787,7 @@ class AIExplainer(QObject):
             tone=tone,
             length=length,
             language=language,
+            contents_sample=_contents_sample(context, finding.path, request),
         )
 
         finding.ai_status = "analyzing"
@@ -798,7 +822,7 @@ class AIExplainer(QObject):
             )
 
             if use_cache:
-                self._write_cache(request, _save_cached, finding, model, tone, length, language, result)
+                self._write_cache(request, _save_cached, finding, model, tone, cache_length, language, result)
         else:
             finding.ai_status = "failed"
             finding.ai_error = result
@@ -844,12 +868,13 @@ class AIExplainer(QObject):
         # below still happens, so the regenerated text replaces the entry
         # rather than leaving the old one behind it.
         context = request.context
+        length, cache_length = _depth(context, length)
         force_refresh = bool(context.get("force_refresh")
                              or getattr(entity, "ai_force_refresh", False))
         if force_refresh and hasattr(entity, "ai_force_refresh"):
             entity.ai_force_refresh = False
         if use_cache and not force_refresh and request.run.mode != "new":
-            cached = _load_entity_cached(entity, model, tone, length, language)
+            cached = _load_entity_cached(entity, model, tone, cache_length, language)
             if cached:
                 entity.ai_status = "ready"
                 entity.ai_explanation = cached
@@ -880,6 +905,7 @@ class AIExplainer(QObject):
             tone=tone,
             length=length,
             language=language,
+            contents_sample=_contents_sample(context, entity.path, request),
         )
 
         entity.ai_status = "analyzing"
@@ -913,7 +939,7 @@ class AIExplainer(QObject):
                 f"[ai] completed {entity.name} in {duration:.1f}s"
             )
             if use_cache:
-                self._write_cache(request, _save_entity_cached, entity, model, tone, length, language, result)
+                self._write_cache(request, _save_entity_cached, entity, model, tone, cache_length, language, result)
         else:
             entity.ai_status = "failed"
             entity.ai_error = result

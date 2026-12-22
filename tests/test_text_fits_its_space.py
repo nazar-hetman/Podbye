@@ -176,7 +176,7 @@ def test_startups_fits_a_longer_language(dressed, monkeypatch):
         assert "Заплановане завдання" in screen._detail_widget._meta_lbl.text()
         assert screen._detail_widget._impact_lbl.text() == (
             "Служба віддаленого доступу")
-        assert screen._detail_widget._risk_badge.text() == "НЕОБОВ’ЯЗКОВО ПІД ЧАС ЗАПУСКУ"
+        assert screen._detail_widget._risk_badge.text() == "НЕОБОВ’ЯЗКОВО"
     finally:
         screen.deleteLater()
         dressed.processEvents()

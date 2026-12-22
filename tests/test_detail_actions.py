@@ -1,0 +1,189 @@
+"""The rules behind the detail panel, without the panel.
+
+The headline button follows the verdict, "Can be rebuilt" needs proof, and
+nothing promises the Recycle Bin for something the bin cannot hold.
+"""
+from types import SimpleNamespace
+
+import pytest
+
+from app.models import detail_actions as da
+from app.services.folder_sample import sample_folder
+from app.services.startup_detector import REMOTE_ACCESS_REASON, _classify_risk
+
+GB = 1024 ** 3
+
+
+def _entity(**over):
+    return {"path": "C:/thing", "name": "thing", "entity_type": "cache_folder",
+            "risk": "Safe", "confidence_label": "Verified", "size_bytes": GB,
+            "file_count": 10, **over}
+
+
+# ── the headline follows the verdict ──────────────────────────────
+
+@pytest.mark.parametrize("entity,extra,expected", [
+    ({"risk": "Safe"}, {}, da.PRIMARY_RECYCLE),
+    ({"risk": "Optional"}, {}, da.PRIMARY_RECYCLE),
+    ({"risk": "Review"}, {}, da.PRIMARY_OPEN),
+    ({"risk": "Safe", "confidence_label": "Uncertain"}, {}, da.PRIMARY_OPEN),
+    ({"risk": "Review", "entity_type": "unknown_folder"}, {}, da.PRIMARY_OPEN),
+    ({"risk": "Review", "entity_type": "dev_project"}, {"generated": 3},
+     da.PRIMARY_REVIEW_PARTS),
+    ({"risk": "Review", "entity_type": "dev_project"}, {}, da.PRIMARY_OPEN),
+    # Whatever it is rated, a project is never one click from the bin.
+    ({"risk": "Safe", "entity_type": "dev_project"}, {}, da.PRIMARY_OPEN),
+    ({"risk": "Safe"}, {"blocked": True}, da.PRIMARY_RESCAN),
+    ({"risk": "Safe"}, {"bin_fit": da.PERMANENT_TOO_LARGE}, da.PRIMARY_OPEN),
+    ({"risk": "Safe"}, {"bin_fit": da.FOLDER_TOO_LARGE}, da.PRIMARY_OPEN),
+    # Ticking files is the review.
+    ({"risk": "Review"}, {"files_chosen": True}, da.PRIMARY_RECYCLE),
+])
+def test_the_primary_action_follows_the_verdict(entity, extra, expected):
+    assert da.primary_action(_entity(**entity), destructive="recycle",
+                             **extra) == expected
+
+
+def test_nothing_destructive_is_led_with_when_none_is_offered():
+    assert da.primary_action(_entity(), destructive="") == da.PRIMARY_NONE
+    assert da.primary_action(_entity(), destructive="uninstall") == da.PRIMARY_NONE
+    assert da.primary_action(_entity(), destructive="uninstall",
+                             blocked=True) == da.PRIMARY_RESCAN
+
+
+# ── bigger than the bin ───────────────────────────────────────────
+
+@pytest.fixture
+def bin_says(monkeypatch):
+    def set_to(refusal, limit=GB):
+        monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
+            max_bytes=limit, refuses=lambda _size: refusal))
+    return set_to
+
+
+@pytest.mark.parametrize("refusal,entity,expected", [
+    ("", {}, da.FITS),
+    ("too_large", {"is_dir": False}, da.PERMANENT_TOO_LARGE),
+    ("too_large", {"path": "C:/a.iso", "removable_file_paths": ["C:/a.iso"]},
+     da.PERMANENT_TOO_LARGE),
+    ("bin_disabled", {}, da.PERMANENT_BIN_OFF),
+    # Cleanup refuses an oversized folder and never offers to destroy it.
+    ("too_large", {}, da.FOLDER_TOO_LARGE),
+    ("bin_disabled", {"contained_paths": ["C:/thing/x"]}, da.REFUSED),
+    ("too_large", {"is_dir": False, "cloud_sync_provider": "OneDrive"}, da.REFUSED),
+    # Judged file by file during cleanup, so no single answer here.
+    ("too_large", {"removable_file_paths": ["C:/thing/a", "C:/thing/b"]}, da.FITS),
+    ("too_large", {"entity_type": "duplicate_group"}, da.FITS),
+    ("policy_unknown", {}, da.FITS),
+])
+def test_what_the_bin_would_do(bin_says, refusal, entity, expected):
+    bin_says(refusal)
+    outlook = da.bin_outlook(_entity(**entity))
+    assert outlook.fit == expected
+    assert outlook.permanent == (expected in da.PERMANENT_FITS)
+
+
+def test_the_bin_is_asked_about_what_would_really_move(monkeypatch):
+    asked = []
+    monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
+        max_bytes=GB, refuses=lambda size: asked.append(size) or ""))
+    da.bin_outlook(_entity(size_bytes=5, contained_bytes=99 * GB,
+                           contained_paths=["C:/thing/x"]))
+    assert asked == [5]
+
+
+def test_an_unreadable_policy_promises_nothing_and_does_not_raise(monkeypatch):
+    def broken(_path):
+        raise OSError("no registry")
+    monkeypatch.setattr(da, "_policy", broken)
+    assert da.bin_outlook(_entity()).fit == da.FITS
+
+
+# ── generated parts ───────────────────────────────────────────────
+
+def _part(path, kind="node_modules", size=GB, risk="Safe", **over):
+    return {"path": path, "name": path.rsplit("/", 1)[-1], "entity_type": kind,
+            "risk": risk, "size_bytes": size, **over}
+
+
+def test_only_separately_listed_tool_output_counts_as_generated():
+    project = _entity(path="C:/dev/app", entity_type="dev_project")
+    modules = _part("C:/dev/app/node_modules", size=5)
+    venv = _part("C:/dev/app/.venv", "venv", size=9)
+    world = [project, modules, venv,
+             _part("C:/dev/app/node_modules/x/.cache", "cache_folder"),
+             _part("C:/dev/app/data", "document_folder"),
+             _part("C:/dev/app/models", "dev_artifacts", risk="Review"),
+             _part("C:/dev/app-two/node_modules")]
+    assert da.generated_parts(project, world) == [venv, modules]
+    assert da.generated_parts(modules, world) == []
+
+
+@pytest.mark.parametrize("files,folder,expected", [
+    (["package.json"], "node_modules", True),
+    ([], "node_modules", False),
+    (["requirements.txt", ".venv/pyvenv.cfg"], ".venv", True),
+    (["pyproject.toml", "env/pyvenv.cfg"], "env", True),
+    ([".venv/pyvenv.cfg"], ".venv", False),
+    (["requirements.txt"], ".venv", False),       # not shown to be a venv
+    (["Cargo.toml"], "target", True),
+    (["App.csproj"], "obj", True),
+    ([], "obj", False),
+    (["build.gradle"], "build", True),
+    (["package.json"], "build", False),           # a build script is not shown
+    (["package.json"], "dist", False),
+])
+def test_can_be_rebuilt_needs_what_rebuilds_it(tmp_path, files, folder, expected):
+    (tmp_path / folder).mkdir()
+    for name in files:
+        target = tmp_path / name
+        target.parent.mkdir(exist_ok=True)
+        target.write_text("x", encoding="utf-8")
+    assert da.rebuild_confirmed(str(tmp_path / folder)) is expected
+
+
+# ── the detailed look ─────────────────────────────────────────────
+
+def test_the_sample_names_the_largest_folders_and_types(tmp_path):
+    for name, size in (("big/deep/a.mp4", 9000), ("small/b.txt", 100), ("c.iso", 3000)):
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"x" * size)
+    text = sample_folder(str(tmp_path))
+    assert text.startswith("Measured contents")
+    assert text.index("big (") < text.index("small (")
+    assert text.index(".mp4") < text.index(".iso") < text.index(".txt")
+
+
+def test_a_sample_cut_short_says_so(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "f.bin").write_bytes(b"x" * 10)
+    assert sample_folder(str(tmp_path), should_stop=lambda: True) == ""
+    calls = iter([False, True])
+    assert "Partial" in sample_folder(str(tmp_path), should_stop=lambda: next(calls))
+    assert sample_folder(str(tmp_path / "missing")) == ""
+
+
+def test_detailed_and_quick_answers_do_not_share_a_cache_slot():
+    from app.services.ai_explainer import _depth
+    assert _depth({}, "detailed") == ("detailed", "detailed")
+    prompt_length, slot = _depth({"detailed": True}, "compact")
+    assert prompt_length == "detailed"
+    assert slot not in ("compact", "standard", "detailed")
+
+
+# ── remote access is not a convenience ────────────────────────────
+
+@pytest.mark.parametrize("name,path", [
+    ("Tailscale", "C:/Program Files/Tailscale/tailscale-ipn.exe"),
+    ("AnyDesk", "C:/Program Files (x86)/AnyDesk/AnyDesk.exe"),
+    ("RustDesk", "C:/Program Files/RustDesk/rustdesk.exe"),
+])
+def test_remote_access_goes_to_review(name, path):
+    assert _classify_risk(name, path, "Vendor Inc.", "") == (
+        "Review", REMOTE_ACCESS_REASON)
+
+
+def test_a_vpn_client_goes_to_review():
+    assert _classify_risk("OpenVPN-GUI", "C:/Program Files/OpenVPN/bin/openvpn-gui.exe",
+                          "OpenVPN Inc.", "")[0] == "Review"

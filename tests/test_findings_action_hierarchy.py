@@ -74,10 +74,14 @@ def test_keep_still_reads_as_a_control(panel):
 # ── Deep Uninstall is an alternative, not a headline ──────────────
 
 @pytest.mark.parametrize("panel", _THEMES, indirect=True)
-def test_deep_uninstall_shares_the_footer_row(panel):
+def test_the_footer_is_two_rows_of_two(panel):
+    """Keep now says what it does, and the longer label no longer fits beside
+    three others at the panel's minimum width in every language."""
     ys = {n: _geom(panel, n)[1]
           for n in ("_btn_open", "_btn_copy", "_btn_keep", "_btn_uninstall")}
-    assert len(set(ys.values())) == 1, f"not one row: {ys}"
+    assert ys["_btn_open"] == ys["_btn_copy"], ys
+    assert ys["_btn_keep"] == ys["_btn_uninstall"], ys
+    assert ys["_btn_open"] < ys["_btn_keep"], ys
 
 
 @pytest.mark.parametrize("panel", _THEMES, indirect=True)
@@ -105,13 +109,12 @@ def test_move_to_recycle_bin_is_still_the_full_width_primary(panel):
     assert y < _geom(panel, "_btn_open")[1], "the primary must sit above the footer"
 
 
-def test_the_button_texts_are_unchanged(panel):
-    """Hierarchy only — no relabelling."""
+def test_the_button_texts_say_what_they_do(panel):
     assert panel._btn_recycle.text() == "Move to Recycle Bin"
     # Renamed from "Deep Uninstall": it launches the program's own
     # uninstaller and sweeps no leftovers, so the label says only that.
     assert panel._btn_uninstall.text() == "Run uninstaller"
-    assert panel._btn_keep.text() == "Keep"
+    assert panel._btn_keep.text() == "Keep · never clean up"
 
 
 # ── no rotated colours from hex alpha suffixes ────────────────────

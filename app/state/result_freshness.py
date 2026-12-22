@@ -61,3 +61,23 @@ def cleanup_gate(scan_state, now: float | None = None) -> str:
     if callable(age) and age(now) > STALE_AFTER_SECONDS:
         return STALE
     return USABLE
+
+
+def cleanup_block_reason(scan_state) -> str:
+    """One line for the detail panel when nothing may be removed, or "".
+
+    Only for results cleanup refuses. Results that are merely a day old can
+    still be cleaned from after the question _run_cleanup asks, so they are
+    not blocked here either.
+    """
+    from app.i18n import tr
+    if scan_state is None:
+        return ""
+    if cleanup_gate(scan_state) == OUTDATED:
+        return tr("Rescan required: an earlier version of Podbye made these "
+                  "results, and its safety rules have changed since.")
+    unchecked = getattr(scan_state, "restored_without_file_checks", None)
+    if callable(unchecked) and unchecked() is True:
+        return tr("Rescan required: these saved results do not include the "
+                  "file checks cleanup needs.")
+    return ""

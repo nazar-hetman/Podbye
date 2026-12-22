@@ -48,8 +48,8 @@ MB = 1024 ** 2
 
 def _entity(own, path="C:/thing", name="Thing", ai_status="none",
             explanation="", kept=(), files=None):
-    e = {"path": path, "name": name, "entity_type": "dev_project",
-         "size_bytes": own, "contained_bytes": 0,
+    e = {"path": path, "name": name, "entity_type": "cache_folder",
+         "risk": "Safe", "size_bytes": own, "contained_bytes": 0,
          "contained_paths": list(kept), "file_count": 100,
          "ai_status": ai_status, "ai_explanation": explanation}
     if files:

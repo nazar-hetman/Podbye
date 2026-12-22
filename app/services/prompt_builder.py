@@ -197,6 +197,7 @@ def build_prompt(
     size_bytes: int = -1,
     file_count: int = 0,
     folder_count: int = 0,
+    contents_sample: str = "",
 ) -> str:
     """Build a complete prompt for one finding.
 
@@ -222,7 +223,9 @@ def build_prompt(
     size_str = _size_text(size, measured, is_dir)
     facts = _facts_line(is_dir=is_dir, measured=measured, size=size_str,
                         file_count=file_count, folder_count=folder_count)
-    facts_block = f"{facts}\n" if facts else ""
+    # Ahead of the facts line, which has to stay last: see above.
+    facts_block = (f"{contents_sample}\n" if contents_sample else "") + (
+        f"{facts}\n" if facts else "")
 
     # Compact
     if length_key == "compact":
@@ -311,6 +314,7 @@ def build_entity_prompt(
     length: str = "standard",
     language: str = "English",
     size_bytes: int = -1,
+    contents_sample: str = "",
 ) -> str:
     """Build a prompt for a SmartEntity (grouped folder/content).
 
@@ -331,7 +335,9 @@ def build_entity_prompt(
     # An entity always stands for a folder, so it always gets the constraint.
     facts = _facts_line(is_dir=True, measured=measured, size=size_str,
                         file_count=file_count, folder_count=folder_count)
-    facts_block = f"{facts}\n" if facts else ""
+    # Ahead of the facts line, which has to stay last: see above.
+    facts_block = (f"{contents_sample}\n" if contents_sample else "") + (
+        f"{facts}\n" if facts else "")
 
     sample_str = ""
     if children_sample:

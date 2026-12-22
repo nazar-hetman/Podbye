@@ -73,7 +73,7 @@ def _panel(view):
 def test_the_inspector_updates_the_moment_keep_is_pressed(view, qapp):
     """This is the whole bug: the button kept saying "Keep" over a kept path
     until the item was closed and opened again."""
-    assert _panel(view)._btn_keep.text() == "Keep"
+    assert _panel(view)._btn_keep.text() == "Keep · never clean up"
     view._toggle_keep(PATH)
     qapp.processEvents()
     assert _panel(view)._btn_keep.text() == "Remove from Keep"
@@ -84,7 +84,7 @@ def test_removing_from_keep_updates_just_as_fast(view, qapp):
     qapp.processEvents()
     view._toggle_keep(PATH)
     qapp.processEvents()
-    assert _panel(view)._btn_keep.text() == "Keep"
+    assert _panel(view)._btn_keep.text() == "Keep · never clean up"
 
 
 def test_the_keep_state_is_part_of_what_makes_a_render_stale(view, qapp):
@@ -116,7 +116,7 @@ def test_the_button_names_an_action(view, qapp):
 
 
 def test_the_button_says_what_it_will_do_when_not_kept(view):
-    assert _panel(view)._btn_keep.text() == "Keep"
+    assert _panel(view)._btn_keep.text() == "Keep · never clean up"
 
 
 # -- the lock, beside the name ------------------------------------

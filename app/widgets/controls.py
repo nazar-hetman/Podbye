@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QPointF, QRect, QSize
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QLabel, QPushButton,
+                               QSizePolicy, QWidget)
 
 from app.themes.theme_manager import get_palette
 
@@ -103,6 +104,95 @@ def ask_ai_quiet_qss() -> str:
         f"border-color: {accent}; }}"
         f"QPushButton:pressed {{ background: {soft}; color: {accent}; }}"
     )
+
+
+class ConfidenceMeter(QWidget):
+    """How sure Podbye is, as four steps: Uncertain, Likely, Strong, Verified.
+
+    Decoration beside the word, never instead of it, so it is hidden rather
+    than drawn empty when there is no grade.
+    """
+
+    _STEPS = {"uncertain": 1, "likely": 2, "strong": 3, "verified": 4}
+    _BAR, _GAP = QSize(18, 4), 3
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._level = 0
+        self._tone = "text_dim"
+        self.setFixedSize(4 * self._BAR.width() + 3 * self._GAP, self._BAR.height())
+
+    def set_level(self, label: str, tone: str):
+        self._level = self._STEPS.get((label or "").strip().lower(), 0)
+        self._tone = tone
+        self.setVisible(self._level > 0)
+        self.update()
+
+    def level(self) -> int:
+        return self._level
+
+    def paintEvent(self, _event):
+        p = get_palette()
+        painter = QPainter(self)
+        for step in range(4):
+            painter.fillRect(
+                step * (self._BAR.width() + self._GAP), 0,
+                self._BAR.width(), self._BAR.height(),
+                QColor(p.get(self._tone if step < self._level else "border_alt",
+                             "#8a9b8f")))
+        painter.end()
+
+
+class ToggleSwitch(QPushButton):
+    """An on/off switch that shows a state it is told, not one it decides.
+
+    Clicking only asks. The caller makes the change, reads the result back and
+    calls :meth:`set_on`, so a refused change never leaves the switch lying.
+    The button text is the action ("Disable at startup"): it is not painted,
+    but it is what a screen reader and the tooltip announce.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._on = False
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(52, 28)
+
+    def set_on(self, on: bool):
+        self._on = bool(on)
+        self.update()
+
+    def is_on(self) -> bool:
+        return self._on
+
+    def sizeHint(self) -> QSize:
+        # The text is announced, not drawn, so it asks for no width.
+        return QSize(52, 28)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def setText(self, text: str):
+        super().setText(text)
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+
+    def paintEvent(self, _event):
+        p = get_palette()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        track = self.rect().adjusted(2, 2, -2, -2)
+        radius = track.height() / 2
+        painter.setPen(QPen(QColor(p.get("text" if self.hasFocus() else
+                                         "border_hover", "#3a5648")), 1.5))
+        painter.setBrush(QColor(p.get("safe" if self._on else "border_alt", "#2b3d33")))
+        painter.drawRoundedRect(track, radius, radius)
+        knob = track.height() - 6
+        left = track.right() - knob - 2 if self._on else track.left() + 3
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(p.get("bg_deep" if self._on else "text_dim", "#080d0a")))
+        painter.drawEllipse(left, track.top() + 3, knob, knob)
+        painter.end()
 
 
 class TacticalCheckBox(QCheckBox):

@@ -303,69 +303,66 @@ def test_selection_separates_from_an_ordinary_row_in_every_theme(theme):
         theme + ": a selected row barely differs from an unselected one")
 
 
-# -- the conclusion outranks the explanation ----------------------
+# -- the state first, one verdict, one Why -------------------------
 #
-# It has done this three ways now. The reasoning was the only boxed section,
-# which put the frame around the explanation and left the verdict looking like
-# a caption above it; the box then moved to the verdict, tinted in the accent,
-# with a rule left behind to fence off the reasoning. That made the verdict the
-# loudest thing on the screen — louder than the entry's own name — and unlike
-# anything in Findings, which states the same kind of verdict as plain prose
-# with the severity on a small outlined chip.
-#
-# So neither is boxed. The verdict leads by position and weight, the chip
-# carries the colour, and the reasoning follows it as the last section of the
-# same column.
+# The panel stacked an ON/OFF pill over an "Optional at startup" badge over a
+# BOOT IMPACT chip, then boxed an assessment that was often empty. The state is
+# now the largest thing on it, the verdict is one badge in one tinted box, and
+# everything Podbye or the model has to say is a single unboxed block.
 
 
 @pytest.mark.parametrize("theme", _THEMES)
-def test_the_verdict_is_not_a_box(qapp, theme):
+def test_only_the_state_and_the_verdict_are_boxed(qapp, theme):
     tm._current_theme_key = theme
     qapp.setStyleSheet(build_qss(theme))
     panel = st.StartupInspectorPanel()
     try:
-        qss = panel._recommendation_frame.styleSheet()
-        assert "border: none" in qss, theme + ": the verdict is boxed again"
-        assert "rgba" not in qss, theme + ": the verdict is tinted again"
-    finally:
-        panel.deleteLater()
-
-
-@pytest.mark.parametrize("theme", _THEMES)
-def test_the_assessment_is_grouped_not_fenced(qapp, theme):
-    """Reported: with every section drawn as a heading over prose, the
-    assessment blended into IMPACT, RECOMMENDATION and the metadata above it.
-
-    A left rule was the wrong answer — it fenced the block off as though it
-    came from somewhere else. It takes the same box the Findings inspector
-    gives its generated lists, which is what the rest of the app already means
-    by "this part was produced for you".
-    """
-    tm._current_theme_key = theme
-    qapp.setStyleSheet(build_qss(theme))
-    panel = st.StartupInspectorPanel()
-    try:
-        qss = panel._explanation_host.styleSheet()
-        assert "1px solid" in qss, theme + ": the assessment has no container"
-        assert "border-left" not in qss, theme + ": fenced rather than grouped"
-        assert "rgba" not in qss, theme + ": tinted like the old verdict box"
-    finally:
-        panel.deleteLater()
-
-
-def test_only_the_assessment_is_boxed(qapp):
-    """One box is a grouping; four is the wallpaper this panel started with."""
-    panel = st.StartupInspectorPanel()
-    try:
-        for frame in (panel._impact_frame, panel._recommendation_frame,
+        panel.set_entry(_entry("Grammarly"))
+        for frame in (panel._state_frame, panel._verdict_frame):
+            assert "1px solid" in frame.styleSheet()
+        for frame in (panel._explanation_host, panel._control_frame,
                       panel._action_frame):
             assert "border: none" in frame.styleSheet()
     finally:
         panel.deleteLater()
 
 
-def test_the_verdict_still_outranks_the_prose_that_supports_it(qapp):
-    """Position and weight do it now, in place of a container."""
+def test_the_state_is_the_largest_text_on_the_panel(qapp):
+    import re
+    panel = st.StartupInspectorPanel()
+    try:
+        panel.set_entry(_entry("Grammarly", enabled=True))
+        assert panel._state_lbl.text() == "ON"
+
+        def size(widget):
+            return int(re.search(r"font-size: (\d+)px", widget.styleSheet())[1])
+
+        for other in (panel._name_lbl, panel._rec_text_lbl, panel._rec_status_lbl):
+            assert size(panel._state_lbl) > size(other)
+        panel.set_entry(_entry("Grammarly", enabled=False))
+        assert panel._state_lbl.text() == "OFF"
+    finally:
+        panel.deleteLater()
+
+
+def test_the_verdict_is_said_once_and_carries_its_colour(qapp):
+    from app.widgets.pills import Badge
+    tm._current_theme_key = "forest"
+    qapp.setStyleSheet(build_qss("forest"))
+    panel = st.StartupInspectorPanel()
+    try:
+        styles = set()
+        for risk in ("Safe", "Optional", "Review"):
+            panel.set_entry(_entry("X", risk=risk))
+            assert panel._risk_badge.text() == risk.upper()
+            styles.add(panel._verdict_frame.styleSheet())
+        assert len(styles) == 3
+        assert len(panel.findChildren(Badge)) == 1
+    finally:
+        panel.deleteLater()
+
+
+def test_the_reason_outranks_the_prose_that_supports_it(qapp):
     panel = st.StartupInspectorPanel()
     try:
         assert "font-weight: 650" in panel._rec_text_lbl.styleSheet()
@@ -374,67 +371,23 @@ def test_the_verdict_still_outranks_the_prose_that_supports_it(qapp):
         panel.deleteLater()
 
 
-def test_the_verdict_colour_follows_the_verdict(qapp):
-    """A risky entry and a safe one must not read the same. The colour moved
-    from a tinted panel to the chip that states the verdict, which was already
-    the thing saying BOOT IMPACT or NEEDS REVIEW in that exact colour."""
-    from PySide6.QtGui import QColor
-
-    tm._current_theme_key = "forest"
-    qapp.setStyleSheet(build_qss("forest"))
-    panel = st.StartupInspectorPanel()
-    try:
-        for accent in (tm.PALETTES["forest"]["safe"], tm.PALETTES["forest"]["risk"]):
-            panel._apply_recommendation_style(accent)
-            assert accent in panel._rec_status_lbl.styleSheet()
-            q = QColor(accent)
-            channels = f"{q.red()}, {q.green()}, {q.blue()}"
-            assert channels in panel._rec_status_lbl.styleSheet(), "chip lost its border"
-    finally:
-        panel.deleteLater()
-
-
 # -- the panel says who is talking ---------------------------------
 
-def test_the_recommendation_is_not_attributed_to_the_model(qapp):
-    """_startup_recommendation() reads the entry's risk, whether the publisher
-    could be verified, and whether the role works at login. Rules, all of it,
-    and it answers whether AI ran or not.
-
-    Headed "AI RECOMMENDATIONS" the panel said two contradictory things on the
-    same screen: a recommendation credited to AI, above a line reading "AI
-    disabled for this entry".
-    """
-    panel = st.StartupInspectorPanel()
-    try:
-        headings = [w.text() for w in panel.findChildren(QLabel)]
-        assert "RECOMMENDATION" in headings
-        assert not any("AI RECOMMENDATION" in h for h in headings)
-    finally:
-        panel.deleteLater()
-
-
-def test_the_rules_still_speak_when_ai_is_off(qapp):
-    """Which is the point of them: the verdict does not depend on the model."""
-    entry = _entry("Grammarly", risk="Optional", ai="disabled")
+def test_the_rules_speak_and_are_named_when_ai_did_not(qapp):
+    """The verdict does not depend on the model, and is not credited to it."""
+    entry = _entry("Grammarly", risk="Optional", ai="none")
     panel = st.StartupInspectorPanel()
     try:
         panel.set_entry(entry)
 
-        assert "Recommendation" in panel._rec_text_lbl.text()
-        assert panel._rec_status_lbl.text()
-    finally:
-        panel.deleteLater()
+        assert "WHY" in [w.text() for w in panel.findChildren(QLabel)]
+        assert panel._rec_text_lbl.text() == entry.risk_reason
+        assert "Recommendation" in panel._rec_evidence_lbl.text()
+        assert panel._ai_status_lbl.full_text() == "Podbye rules"
 
-
-def test_the_assessment_section_is_named_like_findings(qapp):
-    """Both screens hold the same kind of text there — the model's when it ran,
-    the rules' when it did not — so both say PODBYE ASSESSMENT and let the
-    state beside the heading name the author."""
-    panel = st.StartupInspectorPanel()
-    try:
-        headings = [w.text() for w in panel.findChildren(QLabel)]
-        assert "PODBYE ASSESSMENT" in headings
+        panel.set_entry(_entry("Grammarly", ai="ready"))
+        assert panel._ai_status_lbl.full_text() == "AI answer"
+        assert panel._rec_text_lbl.text() == entry.risk_reason
     finally:
         panel.deleteLater()
 

@@ -23,9 +23,10 @@ from app.models.risk import RISK_ORDER
 # that says so. RISK_ORDER stays as Findings' vocabulary.
 STARTUP_RISK_ORDER = tuple(r for r in RISK_ORDER if r != "Protected")
 from app.models.startup_entry import StartupEntry
-from app.widgets.controls import (ask_ai_button_qss, ElidedLabel,
+from app.widgets.controls import (ask_ai_button_qss, ElidedLabel, ToggleSwitch,
                                   restyle_needed, style_container)
-from app.widgets.panels import Panel, apply_tactical_label, meta_caption
+from app.widgets.panels import (Panel, apply_section_header,
+                                apply_tactical_label, meta_caption)
 from app.widgets.pills import Badge
 from app.themes.theme_manager import get_palette, theme_signaller
 from app.i18n import tr
@@ -97,16 +98,40 @@ def _separator() -> QFrame:
     return line
 
 
-def _state_pill_style(enabled: bool) -> str:
-    p = get_palette()
-    fg = p.get("safe", "#7cc596") if enabled else p.get("text_dim", "#8a9b8f")
-    bg = p.get("tint_bg", "#0f1914") if enabled else "transparent"
-    border = p.get("border_alt", "#2b3d33") if enabled else p.get("border", "#213028")
-    return (
-        "font-family: 'JetBrains Mono'; font-size: 9px; letter-spacing: 1px; "
-        f"padding: 2px 7px; border-radius: 2px; border: 1px solid {border}; "
-        f"color: {fg}; background: {bg};"
-    )
+def _verdict_basis(entry: StartupEntry) -> str:
+    """What the verdict rests on: the two facts Podbye has about a program.
+
+    Not a grade. Nothing measures how sure a startup verdict is, and a meter
+    here would be an invented number.
+    """
+    publisher = (tr("No publisher named") if _startup_unknown_publisher(entry)
+                 else tr("Publisher named in the file"))
+    role = (tr("purpose not recognised")
+            if (entry.impact or "Startup item") == "Startup item"
+            else tr("known kind of program"))
+    return f"{publisher} · {role}"
+
+
+def _program_folder(entry: StartupEntry | None) -> str:
+    """The folder a detailed look may sample, or "" when none is the program's.
+
+    An executable sitting directly in Windows, in Program Files or in a drive
+    root shares that folder with everything else, so measuring it would
+    describe the wrong thing.
+    """
+    path = getattr(entry, "path", "") or ""
+    if not path or not os.path.isfile(path):
+        return ""
+    folder = os.path.normcase(os.path.dirname(os.path.abspath(path)))
+    windows = os.path.normcase(os.environ.get("SystemRoot", r"C:\Windows"))
+    shared = {os.path.normcase(os.environ[name]) for name in (
+        "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData",
+        "APPDATA", "LOCALAPPDATA", "USERPROFILE") if os.environ.get(name)}
+    if (folder in shared or folder == windows
+            or folder.startswith(windows + os.sep)
+            or os.path.dirname(folder) == folder):
+        return ""
+    return os.path.dirname(os.path.abspath(path))
 
 
 _HIGH_BOOT_IMPACT_ROLES = {
@@ -214,6 +239,13 @@ def _startup_recommendation(entry: StartupEntry) -> tuple[str, str, str, str]:
             tr("Recommendation: keep this enabled unless you are deliberately changing a security, driver, or hardware workflow."),
             tr(entry.risk_reason) or tr("This startup entry is tied to protected system or device behavior."),
             accent_risk,
+        )
+    if entry.impact == "Remote access service":
+        return (
+            tr("NEEDS REVIEW"),
+            tr("Recommendation: leave this on if you, or anyone who helps you, connects to this PC from somewhere else."),
+            tr(entry.risk_reason),
+            accent_review,
         )
     if unknown and high_impact:
         return (
@@ -333,9 +365,12 @@ class StartupAIWorker(QThread):
     queue_status = Signal(str)
     log_line = Signal(str)
 
-    def __init__(self, entries: list, settings_store, parent=None):
+    def __init__(self, entries: list, settings_store, parent=None,
+                 detailed: bool = False):
         super().__init__(parent)
         self._entries = entries
+        # "Detailed look": sample the program's own folder before asking.
+        self._detailed = detailed
         self._settings = settings_store
         self._cancel = threading.Event()
         self._publish_lock = threading.RLock()
@@ -440,6 +475,14 @@ class StartupAIWorker(QThread):
                     risk_reason=entry.risk_reason,
                     language=language,
                 )
+                folder = _program_folder(entry) if self._detailed else ""
+                if folder:
+                    from app.services.folder_sample import sample_folder
+                    sample = sample_folder(folder, should_stop=self._cancel.is_set)
+                    if sample:
+                        prompt += (f"\n\nInstall folder. {sample}\n"
+                                   "Use this to be more specific about what the "
+                                   "program does. Do not list the files.")
 
                 try:
                     ok, text = generate(endpoint, model, prompt, timeout, self._cancel)
@@ -734,6 +777,8 @@ class StartupInspectorPanel(QFrame):
         self._compact = compact
         self._ask_ai_cb = ask_ai_cb
         self._current_entry = None
+        # entry key -> the answer a detailed look produced ("" while running).
+        self._detailed_answers: dict = {}
         self.setObjectName("Panel")
         style_container(self, "background: transparent; border: none;")
 
@@ -749,7 +794,7 @@ class StartupInspectorPanel(QFrame):
         hdr.setSpacing(8)
 
         self._title_lbl = QLabel(tr("STARTUP INSPECTION"))
-        apply_tactical_label(self._title_lbl, font_size=8, letter_spacing=1)
+        apply_section_header(self._title_lbl)
         hdr.addWidget(self._title_lbl)
 
         self._selection_lbl = meta_caption(tr("// inspection"))
@@ -766,27 +811,14 @@ class StartupInspectorPanel(QFrame):
         self._name_lbl = ElidedLabel(tr("Select a startup entry"),
                                      mode=Qt.ElideMiddle)
         self._name_lbl.setStyleSheet("font-size: 13px; font-weight: 700;")
-        # Keep the name on its own line. The assessment wording is localized
-        # product copy and can be much wider than a startup name at the
-        # minimum inspector width.
         self._name_row = QHBoxLayout()
         self._name_row.setSpacing(8)
         self._name_row.addWidget(self._name_lbl, stretch=1)
         layout.addLayout(self._name_row)
 
-        # A single horizontal badge row would require the longest localized
-        # assessment plus the state label to fit beside the name. Put the two
-        # read-only states on an aligned vertical rail instead, so no locale
-        # loses meaningful status text at the supported minimum width.
-        badge_column = QVBoxLayout()
-        badge_column.setSpacing(3)
-        badge_column.setAlignment(Qt.AlignRight)
-        self._state_lbl = QLabel()
-        self._state_lbl.setAlignment(Qt.AlignCenter)
-        badge_column.addWidget(self._state_lbl, alignment=Qt.AlignRight)
-        self._risk_badge = Badge("", "info")
-        badge_column.addWidget(self._risk_badge, alignment=Qt.AlignRight)
-        layout.addLayout(badge_column)
+        self._impact_lbl = QLabel("")
+        self._impact_lbl.setWordWrap(True)
+        layout.addWidget(self._impact_lbl)
 
         self._publisher_lbl = QLabel(tr("Choose an entry on the left to inspect impact and recommendation."))
         self._publisher_lbl.setObjectName("Dim")
@@ -813,98 +845,105 @@ class StartupInspectorPanel(QFrame):
         self._meta_lbl = ElidedLabel("")
         layout.addWidget(self._meta_lbl)
 
-        # ── What it does at login ─────────────────────────────────
-        self._impact_frame = QFrame()
-        self._impact_frame.setObjectName("StartupDetailSection")
-        impact_l = QVBoxLayout(self._impact_frame)
-        impact_l.setContentsMargins(0, 6, 0, 0)
-        impact_l.setSpacing(3)
-        impact_hdr = QLabel(tr("IMPACT"))
-        apply_tactical_label(impact_hdr, font_size=8, letter_spacing=2)
-        impact_l.addWidget(impact_hdr)
-        self._impact_lbl = QLabel("—")
-        self._impact_lbl.setWordWrap(True)
-        impact_l.addWidget(self._impact_lbl)
-        self._reason_lbl = QLabel("")
-        self._reason_lbl.setWordWrap(True)
-        impact_l.addWidget(self._reason_lbl)
-        layout.addWidget(self._impact_frame)
-
-        # ── The verdict ───────────────────────────────────────────
-        self._recommendation_frame = QFrame()
-        self._recommendation_frame.setObjectName("StartupRecommendationSection")
-        rec_layout = QVBoxLayout(self._recommendation_frame)
-        rec_layout.setContentsMargins(0, 6, 0, 0)
-        rec_layout.setSpacing(3)
-
-        # Not the model's. _startup_recommendation() reads the entry's risk,
-        # whether the publisher could be verified, and whether the role does
-        # work at login — rules, every one of them, and they answer whether AI
-        # ran or not. Headed "AI RECOMMENDATIONS" it claimed otherwise, and on
-        # an entry with AI switched off the panel said both things at once: a
-        # recommendation attributed to AI, above a line reading "AI disabled
-        # for this entry".
-        rec_title = QLabel(tr("RECOMMENDATION"))
-        apply_tactical_label(rec_title, font_size=8, letter_spacing=2)
-        rec_layout.addWidget(rec_title)
-        self._rec_status_lbl = QLabel(tr("WAITING"))
-        # Stacked so translations of the heading and the verdict can each
-        # use the inspector's full width.
-        rec_layout.addWidget(self._rec_status_lbl, alignment=Qt.AlignLeft)
-
-        self._rec_text_lbl = QLabel(tr("Select a startup entry to see Podbye's recommendation."))
-        self._rec_text_lbl.setWordWrap(True)
-        rec_layout.addWidget(self._rec_text_lbl)
-
-        self._rec_evidence_lbl = QLabel("")
-        self._rec_evidence_lbl.setWordWrap(True)
-        rec_layout.addWidget(self._rec_evidence_lbl)
-
-        # ── What was read into it ─────────────────────────────────
+        # ── On or off: the most important fact on this screen ─────
         #
-        # The same shape as the Findings inspector's reasoning block: a
-        # heading, a state beside it saying where the words came from, the
-        # on-demand button, and the prose. It used to be fenced off behind a
-        # left rule, which made it look like a component borrowed from another
-        # screen rather than the last section of this one.
+        # The word is large and always here. The switch beside it moves: on a
+        # Review entry it goes under the reasons, so they are read first.
+        self._state_frame = QFrame()
+        self._state_frame.setObjectName("StartupStateBlock")
+        self._state_row = QHBoxLayout(self._state_frame)
+        self._state_row.setContentsMargins(10, 9, 10, 9)
+        self._state_row.setSpacing(10)
+        state_text = QVBoxLayout()
+        state_text.setSpacing(1)
+        self._state_caption = QLabel(tr("Starts with Windows"))
+        self._state_caption.setObjectName("Dim")
+        self._state_caption.setWordWrap(True)
+        state_text.addWidget(self._state_caption)
+        self._state_lbl = QLabel()
+        state_text.addWidget(self._state_lbl)
+        self._state_row.addLayout(state_text, stretch=1)
+        layout.addWidget(self._state_frame)
+
+        # ── How to change it ──────────────────────────────────────
+        self._control_frame = QFrame()
+        self._control_frame.setObjectName("StartupDetailSection")
+        control_layout = QVBoxLayout(self._control_frame)
+        control_layout.setContentsMargins(0, 2, 0, 2)
+        control_layout.setSpacing(6)
+        # Where the switch sits on a Review entry, with the words it stands for.
+        self._switch_row_host = QWidget()
+        self._switch_row = QHBoxLayout(self._switch_row_host)
+        self._switch_row.setContentsMargins(0, 0, 0, 0)
+        self._switch_row.setSpacing(10)
+        self._switch_caption = QLabel("")
+        self._switch_caption.setWordWrap(True)
+        self._switch_row.addWidget(self._switch_caption, stretch=1)
+        control_layout.addWidget(self._switch_row_host)
+        # Podbye's own switch, for the sources it can change without asking
+        # for administrator rights. Everything else goes to Task Manager, and
+        # says why. The switch shows what Windows reported, never the click.
+        self._toggle_btn = ToggleSwitch()
+        self._toggle_btn.setVisible(False)
+        self._toggle_btn.clicked.connect(self._on_toggle_clicked)
+        self._switch_row.addWidget(self._toggle_btn, alignment=Qt.AlignVCenter)
+
+        # Set per entry: what Podbye may do here depends on where the entry
+        # lives, and one fixed sentence cannot be true for all of them.
+        self._change_note = QLabel("")
+        self._change_note.setObjectName("Dim")
+        self._change_note.setWordWrap(True)
+        self._change_note.setStyleSheet("font-size: 11px;")
+        control_layout.addWidget(self._change_note)
+        self._tm_btn = QPushButton(tr("Change in Task Manager ↗"))
+        self._tm_btn.setObjectName("Subtle")
+        self._tm_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
+        self._tm_btn.setCursor(Qt.PointingHandCursor)
+        self._tm_btn.clicked.connect(self._on_change_clicked)
+        control_layout.addWidget(self._tm_btn, alignment=Qt.AlignLeft)
+        layout.addWidget(self._control_frame)
+
+        # ── The verdict, once ─────────────────────────────────────
+        self._verdict_frame = QFrame()
+        self._verdict_frame.setObjectName("StartupVerdictBlock")
+        verdict_row = QHBoxLayout(self._verdict_frame)
+        verdict_row.setContentsMargins(10, 9, 10, 9)
+        verdict_row.setSpacing(12)
+        self._risk_badge = Badge("", "info")
+        verdict_row.addWidget(self._risk_badge, alignment=Qt.AlignVCenter)
+        self._rec_status_lbl = QLabel("")
+        self._rec_status_lbl.setWordWrap(True)
+        verdict_row.addWidget(self._rec_status_lbl, stretch=1)
+        layout.addWidget(self._verdict_frame)
+
+        # ── Why ───────────────────────────────────────────────────
+        #
+        # One block, the same as the Findings inspector: Podbye's reason
+        # first, what it suggests, then the longer text. The label beside the
+        # heading says who wrote that text, the model or the rules.
         self._explanation_host = QFrame()
         self._explanation_host.setObjectName("StartupDetailReasoning")
         expl_layout = QVBoxLayout(self._explanation_host)
-        expl_layout.setContentsMargins(0, 6, 0, 0)
-        expl_layout.setSpacing(3)
-
+        expl_layout.setContentsMargins(0, 4, 0, 4)
+        expl_layout.setSpacing(5)
         expl_hdr_row = QHBoxLayout()
         expl_hdr_row.setSpacing(8)
-        # The same heading Findings gives this section, for the same reason:
-        # what is under it may be the model's or may be the rules standing in
-        # for it, and the state beside it is what says which. "AI REASONING"
-        # would have been the mislabel above it in a smaller font.
-        expl_hdr = QLabel(tr("PODBYE ASSESSMENT"))
-        apply_tactical_label(expl_hdr, font_size=8, letter_spacing=2)
+        expl_hdr = QLabel(tr("WHY"))
+        apply_section_header(expl_hdr)
         expl_hdr_row.addWidget(expl_hdr)
-        # Says which of the two wrote what is below: the model, or the rules
-        # standing in for it. Elided, because "AI unavailable · using fallback
-        # explanation" is 156px of fixed text in a header that also holds a
-        # caption and a button — three fixed widths that together set the
-        # panel's minimum above the sidebar it lives in.
+        # Elided, because "AI unavailable · using fallback explanation" is
+        # wider than a narrow panel can give it.
         self._ai_status_lbl = ElidedLabel()
         self._ai_status_lbl.setObjectName("Muted")
-        expl_hdr_row.addWidget(self._ai_status_lbl)
-        expl_hdr_row.addStretch()
-        # On-demand "Ask AI" — explain this one entry even when startup AI is
-        # off. It has its own compact line: localized assessment headings plus
-        # localized action labels otherwise form three fixed-width controls in
-        # a narrow inspector header.
-        self._ask_ai_btn = QPushButton(tr("Ask AI"))
-        self._ask_ai_btn.setCursor(Qt.PointingHandCursor)
-        self._ask_ai_btn.setStyleSheet(ask_ai_button_qss())
-        self._ask_ai_btn.setVisible(False)
-        self._ask_ai_btn.clicked.connect(self._on_ask_ai_clicked)
+        expl_hdr_row.addWidget(self._ai_status_lbl, stretch=1)
         expl_layout.addLayout(expl_hdr_row)
-        ask_ai_row = QHBoxLayout()
-        ask_ai_row.addStretch()
-        ask_ai_row.addWidget(self._ask_ai_btn)
-        expl_layout.addLayout(ask_ai_row)
+
+        self._rec_text_lbl = QLabel("")
+        self._rec_text_lbl.setWordWrap(True)
+        expl_layout.addWidget(self._rec_text_lbl)
+        self._rec_evidence_lbl = QLabel("")
+        self._rec_evidence_lbl.setWordWrap(True)
+        expl_layout.addWidget(self._rec_evidence_lbl)
 
         # A QTextEdit, as the Findings inspector uses for the same kind of
         # content, because generated prose can contain a token no line break
@@ -930,7 +969,14 @@ class StartupInspectorPanel(QFrame):
             self._fit_explanation_height)
         expl_layout.addWidget(self._explanation_lbl)
 
-        layout.addWidget(self._recommendation_frame)
+        # On-demand "Ask AI" — explain this one entry even when startup AI is
+        # off. With an answer on screen it becomes "Detailed look".
+        self._ask_ai_btn = QPushButton(tr("Ask AI"))
+        self._ask_ai_btn.setCursor(Qt.PointingHandCursor)
+        self._ask_ai_btn.setStyleSheet(ask_ai_button_qss())
+        self._ask_ai_btn.setVisible(False)
+        self._ask_ai_btn.clicked.connect(self._on_ask_ai_clicked)
+        expl_layout.addWidget(self._ask_ai_btn, alignment=Qt.AlignLeft)
         layout.addWidget(self._explanation_host)
 
         # Footer actions, matching the Findings inspector. There used to be a
@@ -966,48 +1012,7 @@ class StartupInspectorPanel(QFrame):
         self._copy_btn.clicked.connect(self._on_copy_path)
         file_actions.addRow(self._open_btn, self._copy_btn)
 
-        # The one route to an actual change. The row used to carry a
-        # Disable button that changed nothing outside Podbye's memory; this
-        # is where the change is really made, offered next to the entry the
-        # user has just read about.
-        # Podbye's own switch, for the two sources it can change without
-        # asking for administrator rights. Everything else still goes to
-        # Task Manager, and says why.
-        self._toggle_btn = QPushButton("")
-        self._toggle_btn.setObjectName("Subtle")
-        self._toggle_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
-        self._toggle_btn.setCursor(Qt.PointingHandCursor)
-        self._toggle_btn.setVisible(False)
-        self._toggle_btn.clicked.connect(self._on_toggle_clicked)
-
-        self._tm_btn = QPushButton(tr("Change in Task Manager ↗"))
-        self._tm_btn.setObjectName("Subtle")
-        self._tm_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
-        self._tm_btn.setCursor(Qt.PointingHandCursor)
-        self._tm_btn.clicked.connect(self._on_change_clicked)
-        # Its own line, like the Task Manager hand-off below it. The comment
-        # on file_actions above says why: three actions do not fit side by side
-        # in this panel at the application's minimum width, and the translated
-        # labels are wider still. Putting the switch beside the hand-off gave
-        # the panel a 360px minimum inside a 279px viewport, in every language
-        # except English.
-        toggle_action = QHBoxLayout()
-        toggle_action.addWidget(self._toggle_btn)
-        toggle_action.addStretch()
-        task_manager_action = QHBoxLayout()
-        task_manager_action.addWidget(self._tm_btn)
-        task_manager_action.addStretch()
         action_layout.addLayout(file_actions)
-        action_layout.addLayout(toggle_action)
-        action_layout.addLayout(task_manager_action)
-
-        # Set per entry: what Podbye may do here depends on where the entry
-        # lives, and one fixed sentence cannot be true for all of them.
-        self._change_note = QLabel("")
-        self._change_note.setObjectName("Muted")
-        self._change_note.setWordWrap(True)
-        self._change_note.setStyleSheet("font-size: 9px;")
-        action_layout.addWidget(self._change_note)
 
         self._action_frame.setVisible(False)
         layout.addWidget(self._action_frame)
@@ -1033,19 +1038,39 @@ class StartupInspectorPanel(QFrame):
             return
         self.toggle_requested.emit(entry, not entry.enabled)
 
+    def _place_controls(self, below_why: bool):
+        """Put the switch beside the state, or under the reasons for a Review."""
+        layout = self.layout()
+        target, other = ((self._switch_row, self._state_row) if below_why
+                         else (self._state_row, self._switch_row))
+        if target.indexOf(self._toggle_btn) < 0:
+            other.removeWidget(self._toggle_btn)
+            target.addWidget(self._toggle_btn, alignment=Qt.AlignVCenter)
+        layout.removeWidget(self._control_frame)
+        after = self._explanation_host if below_why else self._state_frame
+        layout.insertWidget(layout.indexOf(after) + 1, self._control_frame)
+
     def _sync_change_controls(self, entry):
         """Show the switch only where Podbye can really operate it."""
         from app.services import startup_control as sc
 
         supported = sc.is_supported(entry.source)
+        below_why = entry.risk == "Review"
+        self._place_controls(below_why)
         self._toggle_btn.setVisible(supported)
+        self._switch_row_host.setVisible(supported and below_why)
+        self._toggle_btn.set_on(entry.enabled)
         if supported:
-            self._toggle_btn.setText(
-                tr("Enable at startup") if not entry.enabled
-                else tr("Disable at startup"))
-            self._change_note.setText(tr(
-                "Podbye switches this the way Windows does - the entry is kept, "
-                "so turning it back on restores it exactly."))
+            action = (tr("Enable at startup") if not entry.enabled
+                      else tr("Disable at startup"))
+            self._toggle_btn.setText(action)
+            self._switch_caption.setText(action)
+            self._change_note.setText(
+                tr("Turning it off only stops it opening at sign-in. Nothing "
+                   "is uninstalled, and turning it back on restores the entry "
+                   "exactly.") if entry.enabled else
+                tr("It opens only when you start it. Turning it on restores "
+                   "the entry exactly as it was."))
         else:
             self._change_note.setText(
                 tr(sc.describe_unsupported(entry.source)) + " "
@@ -1082,35 +1107,22 @@ class StartupInspectorPanel(QFrame):
         self._header_row.setVisible(visible)
 
     def _apply_section_styles(self):
-        """One grammar for the whole panel.
+        """One grammar for the whole panel, shared with the Findings inspector.
 
-        It carried four competing treatments at once: a two-column property
-        table with a phantom key column, a tinted bordered box around the
-        verdict, a left rule fencing off the reasoning, and plain rows for
-        everything else. Now every section is a tactical heading over its text,
-        and colour is the only thing that varies — carried by the risk badge
-        and the verdict chip, which is where Findings puts it too.
+        Two small boxes, for the state and for the verdict; everything else is
+        a heading over its text.
         """
         p = get_palette()
         text = p.get("text", "#d6e2da")
         dim = p.get("text_dim", "#8a9b8f")
         faint = p.get("text_faint", "#57685e")
         flat = "background: transparent; border: none;"
-        for frame in (self._impact_frame, self._recommendation_frame,
+        for frame in (self._control_frame, self._explanation_host,
                       self._action_frame):
             frame.setStyleSheet(f"QFrame#{frame.objectName()} {{ {flat} }}")
-        # The assessment is the one block here whose text is generated rather
-        # than composed from the entry's own fields, and with every section
-        # drawn as a heading over prose it had nothing to separate it from the
-        # metadata above. It takes the box the Findings inspector gives its
-        # generated lists, which is the container the rest of the app already
-        # means by "this part was produced for you".
-        self._explanation_host.setStyleSheet(
-            f"QFrame#{self._explanation_host.objectName()} {{ "
-            f"background: transparent; border: 1px solid "
-            f"{p.get('border', '#213028')}; border-radius: 2px; }}")
-        if self._explanation_host.layout():
-            self._explanation_host.layout().setContentsMargins(10, 9, 10, 9)
+        self._state_caption.setStyleSheet(f"{flat} font-size: 11px; color: {dim};")
+        self._switch_caption.setStyleSheet(
+            f"{flat} font-size: 12px; font-weight: 650; color: {text};")
         self._name_lbl.setStyleSheet(
             f"{flat} font-family: 'JetBrains Mono'; font-size: 15px; "
             f"font-weight: bold; color: {text};")
@@ -1126,10 +1138,8 @@ class StartupInspectorPanel(QFrame):
         self._impact_lbl.setStyleSheet(
             f"{flat} font-family: 'JetBrains Mono'; font-size: 12px; "
             f"color: {text};")
-        for lbl in (self._reason_lbl, self._rec_evidence_lbl):
-            lbl.setStyleSheet(
-                f"{flat} font-family: 'JetBrains Mono'; font-size: 10px; "
-                f"color: {dim};")
+        self._rec_evidence_lbl.setStyleSheet(
+            f"{flat} font-size: 12px; color: {dim};")
         # padding: 0 — the app-wide sheet gives every QTextEdit 12px of it for
         # the input fields it was written for, and this is prose in a card.
         self._explanation_lbl.setStyleSheet(
@@ -1138,7 +1148,7 @@ class StartupInspectorPanel(QFrame):
         self._ai_status_lbl.setStyleSheet(
             f"{flat} font-family: 'JetBrains Mono'; font-size: 10px; "
             f"color: {dim};")
-        self._apply_recommendation_style(dim)
+        self._apply_state_and_verdict_style()
 
     def _fit_explanation_height(self, _size=None):
         """Grow the assessment to its text, with a two-line floor.
@@ -1157,27 +1167,34 @@ class StartupInspectorPanel(QFrame):
             chrome = 0
         edit.setFixedHeight(max(int(doc.size().height()), two_lines) + chrome + 2)
 
-    def _apply_recommendation_style(self, accent: str):
-        """The verdict's colour, on the chip that states it.
-
-        The section used to be a panel tinted in this accent with a border
-        around it — the only filled box on the screen, louder than the entry's
-        own name, and unlike anything in Findings, which carries the same
-        verdict on a small outlined chip and leaves the prose plain. Nothing is
-        lost by dropping the fill: the chip was already the thing saying
-        BOOT IMPACT or NEEDS REVIEW, in this exact colour.
-        """
+    def _apply_state_and_verdict_style(self):
+        """The state is the loudest thing here; the verdict colours its box."""
         p = get_palette()
-        border = _rgba(accent, 130)
+        entry = self._current_entry
+        on = bool(entry is not None and entry.enabled)
+        safe = p.get("safe", "#7cc596")
+        line = _rgba(safe, 110) if on else p.get("border_alt", "#2b3d33")
+        self._state_frame.setStyleSheet(
+            "QFrame#StartupStateBlock { background: transparent; "
+            f"border: 1px solid {line}; border-radius: 2px; }}")
+        self._state_lbl.setStyleSheet(
+            "background: transparent; border: none; "
+            "font-family: 'JetBrains Mono'; font-size: 24px; font-weight: bold; "
+            f"color: {safe if on else p.get('text_dim', '#8a9b8f')};")
+        tone = p.get({"Safe": "safe", "Optional": "optional"}.get(
+            getattr(entry, "risk", ""), "review"), "#d8b46a")
+        self._verdict_frame.setStyleSheet(
+            "QFrame#StartupVerdictBlock { background: transparent; "
+            f"border: 1px solid {_rgba(tone, 90)}; border-radius: 2px; }}")
         self._rec_status_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {accent}; padding: 1px 6px; border: 1px solid {border}; "
-            "border-radius: 2px; background: transparent;"
-        )
+            "background: transparent; border: none; "
+            "font-family: 'JetBrains Mono'; font-size: 10px; "
+            f"color: {p.get('text_dim', '#8a9b8f')};")
         self._rec_text_lbl.setStyleSheet(
-            f"background: transparent; border: none; font-size: 12px; "
+            f"background: transparent; border: none; font-size: 13px; "
             f"font-weight: 650; color: {p.get('text', '#d6e2da')};"
         )
+
     @staticmethod
     def _has_ai_answer(entry: StartupEntry | None) -> bool:
         return bool(entry is not None
@@ -1199,21 +1216,41 @@ class StartupInspectorPanel(QFrame):
             and entry.ai_status not in ("analyzing", "pending")
         )
 
+    def _shows_detailed(self, entry: StartupEntry) -> bool:
+        """True when the answer on screen came from a detailed look."""
+        return (self._has_ai_answer(entry)
+                and self._detailed_answers.get(entry.key) == entry.ai_explanation)
+
     def _sync_ask_ai_button(self, entry: StartupEntry | None):
         again = self._has_ai_answer(entry)
+        if again and self._detailed_answers.get(entry.key) == "":
+            self._detailed_answers[entry.key] = entry.ai_explanation
+        deeper = (again and not self._shows_detailed(entry)
+                  and bool(_program_folder(entry)))
         self._ask_ai_btn.setVisible(self._ask_ai_visible_for(entry))
-        self._ask_ai_btn.setText(tr("Ask again") if again else tr("Ask AI"))
+        self._ask_ai_btn.setText(
+            tr("Detailed look") if deeper
+            else tr("Ask again") if again else tr("Ask AI"))
         self._ask_ai_btn.setToolTip(
-            tr("Generate a new explanation and replace the saved one")
+            tr("Measures the largest subfolders and file types, then asks the "
+               "AI again. Takes longer.") if deeper
+            else tr("Generate a new explanation and replace the saved one")
             if again else "")
 
     def _on_ask_ai_clicked(self):
         """Explain just the selected startup entry on demand."""
-        if not (self._current_entry and self._ask_ai_cb):
+        entry = self._current_entry
+        if not (entry and self._ask_ai_cb):
             return
-        reason = self._ask_ai_cb(self._current_entry)
+        detailed = (self._ask_ai_btn.text() == tr("Detailed look")
+                    or self._shows_detailed(entry))
+        reason = self._ask_ai_cb(entry, True) if detailed else self._ask_ai_cb(entry)
         if reason:
             return  # couldn't start (e.g. no model) — handled by the callback
+        if detailed:
+            self._detailed_answers[entry.key] = ""
+        else:
+            self._detailed_answers.pop(entry.key, None)
         self._ask_ai_btn.setVisible(False)
         self._ai_status_lbl.setText(tr("Queued for AI explanation"))
 
@@ -1238,26 +1275,24 @@ class StartupInspectorPanel(QFrame):
         self._sync_change_button(entry)
         if entry is None:
             # The invitation, and nothing else. It used to draw the whole
-            # skeleton with nothing in it — IMPACT over a dash, a WAITING chip
-            # over "select an entry", an assessment heading over a placeholder
-            # — while quietly hiding the two buttons, so the panel looked both
+            # skeleton with nothing in it, while quietly hiding the two buttons, so the panel looked both
             # full and broken at once. A section with no subject is not shown.
             self._selection_lbl.setText(tr("// inspection"))
             self._name_lbl.setText(tr("Select a startup entry"))
             self._publisher_lbl.setText(tr("Choose an entry on the left to inspect impact and recommendation."))
             self._state_lbl.setText("")
-            self._state_lbl.setStyleSheet("")
-            self._risk_badge.setVisible(False)
+            self._impact_lbl.setText("")
             self._meta_lbl.setText("")
             self._path_lbl.setText("")
-            for section in (self._impact_frame, self._recommendation_frame,
+            for section in (self._impact_lbl, self._state_frame,
+                            self._control_frame, self._verdict_frame,
                             self._explanation_host, self._action_frame):
                 section.setVisible(False)
             return
 
         self._selection_lbl.setText(tr("// selected"))
-        for section in (self._impact_frame, self._recommendation_frame,
-                        self._explanation_host):
+        for section in (self._state_frame, self._control_frame,
+                        self._verdict_frame, self._explanation_host):
             section.setVisible(True)
         # Actions operate on the launch path, so they only make sense once
         # there is one to act on.
@@ -1265,16 +1300,15 @@ class StartupInspectorPanel(QFrame):
         self._sync_change_controls(entry)
         self._name_lbl.setText(entry.name)
         self._publisher_lbl.setText(entry.publisher_display)
-        self._state_lbl.setText(tr(entry.status_label).upper())
-        self._state_lbl.setStyleSheet(_state_pill_style(entry.enabled))
-        self._risk_badge.setVisible(True)
-        self._risk_badge.set_badge(_startup_risk_label(entry.risk),
+        self._state_lbl.setText(
+            (tr("On") if entry.enabled else tr("Off")).upper())
+        self._risk_badge.set_badge(tr(entry.risk).upper(),
                                    _RISK_VARIANT.get(entry.risk, "info"))
-        rec_status, rec_text, rec_evidence, rec_accent = _startup_recommendation(entry)
-        self._rec_status_lbl.setText(rec_status)
-        self._rec_text_lbl.setText(rec_text)
-        self._rec_evidence_lbl.setText(rec_evidence)
-        self._apply_recommendation_style(rec_accent)
+        self._rec_status_lbl.setText(_verdict_basis(entry))
+        _status, advice, evidence, _accent = _startup_recommendation(entry)
+        self._rec_text_lbl.setText(tr(entry.risk_reason) or evidence)
+        self._rec_evidence_lbl.setText(advice)
+        self._apply_state_and_verdict_style()
         self._ai_status_lbl.setText({
             "pending": tr("Queued for AI explanation"),
             "analyzing": tr("Analyzing startup behavior…"),
@@ -1283,7 +1317,9 @@ class StartupInspectorPanel(QFrame):
             "failed": tr("AI unavailable · using fallback explanation"),
             "disabled": tr("AI disabled for this entry"),
             "unconfigured": tr("No AI model configured · not analyzed"),
-        }.get(entry.ai_status, ""))
+        }.get(entry.ai_status, "")
+            or (tr("AI answer") if self._has_ai_answer(entry)
+                else tr("Podbye rules")))
         if entry.ai_status == "failed" and entry.ai_error:
             from app.services.ai_explainer import explain_ai_error
             self._ai_status_lbl.setToolTip(explain_ai_error(entry.ai_error))
@@ -1301,10 +1337,9 @@ class StartupInspectorPanel(QFrame):
             meta.append(tr("updated {date}", date=entry.target_modified_display))
         self._meta_lbl.setText("  ·  ".join(m for m in meta if m))
         self._meta_lbl.setToolTip(_rail_tooltip(entry) if _target_is_stale(entry) else "")
-        self._impact_lbl.setText(tr(entry.impact) if entry.impact else "—")
+        self._impact_lbl.setText(tr(entry.impact) if entry.impact else "")
+        self._impact_lbl.setVisible(bool(entry.impact))
         self._path_lbl.setText(entry.path or entry.command or "—")
-        self._reason_lbl.setText(
-            tr(entry.risk_reason) or tr(entry.recommendation) or "")
 
     def update_entry(self, entry: StartupEntry):
         self.set_entry(entry)
@@ -1361,7 +1396,7 @@ class StartupRightSidebar(QFrame):
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
         title = QLabel(tr("STARTUP INSPECTION"))
-        apply_tactical_label(title, font_size=8, letter_spacing=1)
+        apply_section_header(title)
         hdr.addWidget(title)
         self._meta = meta_caption(tr("// details"))
         hdr.addWidget(self._meta)
@@ -2254,7 +2289,7 @@ class StartupsScreen(QWidget):
         self._ai_worker.start()
         self.background_work_changed.emit()
 
-    def _on_ask_ai_startup(self, entry: StartupEntry) -> str:
+    def _on_ask_ai_startup(self, entry: StartupEntry, detailed: bool = False) -> str:
         """On-demand AI for a single startup entry — runs even when startup AI
         is switched off. Returns "" when queued, or a reason code otherwise."""
         if not self._settings_store:
@@ -2274,7 +2309,8 @@ class StartupsScreen(QWidget):
         entry.ai_status = "pending"
         entry.ai_explanation = ""
         entry.ai_error = ""
-        worker = StartupAIWorker([entry], self._settings_store, parent=self)
+        worker = StartupAIWorker([entry], self._settings_store, parent=self,
+                                 detailed=detailed)
         worker.entry_updated.connect(self._on_ai_entry_updated)
         worker.queue_status.connect(self._on_queue_status)
         # Keep a reference so the QThread isn't collected mid-run, and drop it

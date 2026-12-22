@@ -42,7 +42,7 @@ KB = 1024
 
 def _entity(own, kept=0, kept_paths=(), path="C:/thing"):
     return {"path": path, "name": "Thing", "entity_type": "browser_profile",
-            "size_bytes": own, "contained_bytes": kept,
+            "risk": "Safe", "size_bytes": own, "contained_bytes": kept,
             "contained_paths": list(kept_paths), "file_count": 500}
 
 

@@ -57,6 +57,8 @@ class ContentRow:
     # a detail, this one is the accounting. Flagged rather than matched by
     # label so the panel does not have to recognise a translated string.
     residual: bool = False
+    # A short fact shown after the name, already translated.
+    note: str = ""
 
     @property
     def is_other(self) -> bool:
