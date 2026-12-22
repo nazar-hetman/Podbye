@@ -150,8 +150,10 @@ def _norm(path: str) -> str:
 MAX_ITEM_DEPTH = 3
 
 
-def child_entities(entity: dict, everything: list) -> list:
-    """The entities that live directly inside *entity*.
+def child_entities(entity: dict, everything: list,
+                   max_depth: int | None = MAX_ITEM_DEPTH) -> list:
+    """The entities that live directly inside *entity*, *max_depth* folders
+    down at most (None: however deep).
 
     "Directly" in entity terms, not path terms: a child whose nearest
     entity-ancestor is something else belongs to that one instead, so a
@@ -169,24 +171,19 @@ def child_entities(entity: dict, everything: list) -> list:
     inside = []
     for other in everything:
         path = _norm(other.get("path", ""))
-        if not path or path == root or not path.startswith(root + "/"):
-            continue
-        # A bucket's path is the folder its files sit in, not a subtree it
-        # owns; two buckets in one folder are not each other's children.
-        if other.get("removable_file_paths"):
+        if path.startswith(root + "/"):
             inside.append((path, other))
-            continue
-        inside.append((path, other))
 
+    # A bucket's path is the folder its files sit in, not a subtree it owns, so
+    # nothing is a child of one. Looked up folder by folder: a workspace held
+    # 2,717 findings, and comparing each with every other is 7 million tests.
+    owners = {path for path, other in inside if not other.get("removable_file_paths")}
     kept = []
     for path, other in inside:
-        nearer = any(
-            p != path and path.startswith(p + "/") and not o.get("removable_file_paths")
-            for p, o in inside
-        )
-        if nearer:
+        steps = path[len(root) + 1:].split("/")
+        if any(f"{root}/{'/'.join(steps[:n])}" in owners for n in range(1, len(steps))):
             continue
-        if path[len(root) + 1:].count("/") + 1 > MAX_ITEM_DEPTH:
+        if max_depth is not None and len(steps) > max_depth:
             continue
         kept.append(other)
     kept.sort(key=lambda e: -int(e.get("size_bytes", 0) or 0))
@@ -194,7 +191,8 @@ def child_entities(entity: dict, everything: list) -> list:
 
 
 def items_summary(entity: dict, everything: list, exclude=None,
-                  restrict_to=None, total_bytes=None) -> Contents:
+                  restrict_to=None, total_bytes=None,
+                  max_depth: int | None = MAX_ITEM_DEPTH) -> Contents:
     """The ITEMS section: what lives inside, each its own decision.
 
     Its own total, deliberately. A parent's size has its children subtracted
@@ -209,7 +207,7 @@ def items_summary(entity: dict, everything: list, exclude=None,
     is left is what the parts list does not already say.
     """
     from app.i18n import tr_count
-    children = child_entities(entity, everything)
+    children = child_entities(entity, everything, max_depth)
     if restrict_to is not None:
         # Exactly the findings that survive removing this one. Without it the
         # section counted every nested finding within MAX_ITEM_DEPTH while the

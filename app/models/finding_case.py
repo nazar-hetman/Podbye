@@ -162,44 +162,6 @@ def is_leftover(entity: dict) -> bool:
     return bool(entity.get("leftover")) and is_program(entity)
 
 
-def has_way_out(entity: dict) -> bool:
-    """True when this program is removed some other way than by its folder.
-
-    Recycling the folder instead breaks the program and leaves its services,
-    shortcuts and Windows entry behind, so nothing may offer it. In Program
-    Files that holds even where Podbye found no uninstaller: only an installer
-    puts things there. A name match alone is believed only where installers
-    work; C:/ffmpeg may be a copy of what Windows lists, or not.
-    """
-    from app.services.uninstaller import uninstaller_is_runnable
-    if not is_program(entity) or is_leftover(entity):
-        return False
-    path = entity.get("path", "")
-    return bool(
-        entity.get("programs_inside") or entity.get("own_uninstaller")
-        or uninstaller_is_runnable(entity.get("uninstall_string") or "")
-        or _in_program_files(path)
-        or entity.get("listed_in_windows") and in_install_root(path))
-
-
-def folder_is_all(entity: dict) -> bool:
-    """True for a program that can only go by removing its folder."""
-    return (is_program(entity) and not is_leftover(entity)
-            and not has_way_out(entity))
-
-
-def folder_removal_note(entity: dict) -> str:
-    """What removing a program's folder does and does not do."""
-    if entity.get("entity_type") == "game":
-        return tr("This is not an uninstall. The game stops working, and its "
-                  "launcher still shows it as installed.")
-    if in_install_root(entity.get("path", "")) or entity.get("listed_in_windows"):
-        return tr("This is not an uninstall. The program stops working, and its "
-                  "settings, shortcuts and any entry in Windows' list stay behind.")
-    return tr("Removes the program and everything saved in its folder. Settings "
-              "it keeps elsewhere stay.")
-
-
 def leaves_through_windows(entity: dict) -> bool:
     """True when Windows' list of installed apps is where this is removed.
 
@@ -425,8 +387,7 @@ def _type_text(entity: dict) -> tuple[str, str]:
                 tr("Keep the source. Only parts that tools generated are worth clearing."))
     if kind == "dev_workspace":
         return (tr("A folder that holds several separate projects."),
-                tr("There is nothing here to remove as one piece. Open a project "
-                   "inside and decide about it on its own."))
+                tr("Podbye never removes it as one piece, so it has no checkbox."))
     if kind == "development_environment":
         return (tr("A toolkit that development tools and projects rely on."),
                 tr("Projects that use it stop working without it."))
@@ -484,7 +445,8 @@ def _program_text(entity: dict) -> tuple[str, str]:
                 tr("Use its uninstaller. Deleting the folder would leave its "
                    "settings and shortcuts behind."))
     if kind == "game":
-        return (tr("The launcher that installed it keeps its own record of it."),
+        return (tr("No registered uninstaller found. The launcher that installed "
+                   "it keeps its own record of it."),
                 tr("Uninstall it from its launcher, so the launcher knows it is gone."))
     if inside > 1:
         return (tr("Windows lists {n} installed programs inside this folder.", n=inside),
@@ -495,18 +457,24 @@ def _program_text(entity: dict) -> tuple[str, str]:
                        "an uninstaller."),
                     tr("The uninstaller also clears settings and shortcuts that "
                        "deleting the folder would leave behind."))
-        return (tr("Not in Windows' app list, and Podbye found no uninstaller."),
-                tr("Removing the folder removes the program and anything saved "
-                   "inside it."))
-    if kind == "development_environment":
-        return _type_text(entity)
+        return _no_uninstaller()
+    if kind == "development_environment" and not leaves_through_windows(entity):
+        return _no_uninstaller()
     if entity.get("listed_in_windows"):
         return (tr("Windows lists a program with this name, but Podbye found no "
-                   "uninstaller that belongs to this folder."),
-                tr("Look for the program in Windows' list of installed apps."))
+                   "uninstaller registered for this folder."),
+                tr("Look for the program in Windows Settings > Apps."))
     return (tr("It is where programs are installed, but Podbye found no "
-               "uninstaller that belongs to it."),
-            tr("Look for the program in Windows' list of installed apps."))
+               "uninstaller registered for it."),
+            tr("Look for the program in Windows Settings > Apps, maybe under "
+               "another name."))
+
+
+def _no_uninstaller() -> tuple[str, str]:
+    return (tr("No registered uninstaller found for this program."),
+            tr("Check Windows Settings > Apps first: it may be listed under "
+               "another name. If it is not there, open its folder in Explorer, "
+               "save what is yours and delete it there."))
 
 
 def _group_text(entity: dict) -> tuple[str, str]:
@@ -535,10 +503,9 @@ def describe(entity: dict) -> tuple[str, str]:
     if entity.get("is_group"):
         return _group_text(entity)
     if is_program(entity) and entity.get("risk") != "Protected":
-        what, meaning = _program_text(entity)
-        known = stored_reason(entity)
-        return (what if entity.get("uninstall_string") or is_leftover(entity)
-                else known or what), meaning
+        # How it can be removed, always: a reason the scan stored says what it
+        # is, and used to take the place of "no uninstaller was found".
+        return _program_text(entity)
     what, meaning = _type_text(entity)
     return stored_reason(entity) or what, meaning
 
@@ -555,8 +522,8 @@ def not_identified(entity: dict) -> bool:
 
 
 def goes_alone(entity: dict) -> bool:
-    """True for a program: its folder is moved after a question about that one
-    program, never as one of several."""
+    """True for a program: Podbye never moves its folder, whether or not it
+    found an uninstaller. Its own or the user's own hands remove it."""
     return is_program(entity) and not is_leftover(entity)
 
 

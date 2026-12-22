@@ -352,7 +352,7 @@ def test_findings_too_deep_to_list_are_still_accounted_for():
 def test_only_a_row_that_opens_something_has_an_arrow(view):
     near = _entity(path="C:/none/p/lib", name="lib", category="Dev Artifacts")
     deep = _entity(path="C:/none/p/a/b/c/d/e/f/g/h", category="Dev Artifacts")
-    project = _entity(path="C:/none/p", name="p", entity_type="dev_workspace",
+    project = _entity(path="C:/none/p", name="p", entity_type="application_data",
                       category="Dev Artifacts", contained_bytes=9 * GB,
                       contained_paths=[near["path"], deep["path"]])
     view.set_category("Dev Artifacts", [project, near, deep])

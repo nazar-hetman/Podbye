@@ -177,7 +177,8 @@ def test_it_says_why_instead_of_just_missing(view):
     panel = v._detail_widget
 
     assert "separate projects" in panel._rec_text_lbl.text()
-    assert "Open a project inside" in panel._rec_evidence_lbl.text()
+    assert "no checkbox" in panel._rec_evidence_lbl.text()
+    assert "What's inside" in panel._bottom_lbl.text()
 
 
 def test_a_project_inside_is_still_actionable(view):

@@ -213,37 +213,44 @@ def test_a_program_with_a_way_out_is_never_recycled(panel, path, kind, known):  
     assert panel._btn_open.isEnabled(), "whoever insists still has the folder"
 
 
-@pytest.mark.parametrize("path,kind,known,says", [
-    (LOCAL + "Discord", "portable_app", {}, "This is not an uninstall."),
-    ("C:/ffmpeg", "application", {"listed_in_windows": True}, "This is not an uninstall."),
-    ("D:/Games/Thing", "game", {}, "its launcher still shows it"),
-    ("D:/tools/Thing", "portable_app", {}, "Removes the program and everything saved"),
-    ("D:/tools/sdk", "development_environment", {}, "Removes the program and everything"),
+@pytest.mark.parametrize("path,kind,known", [
+    (LOCAL + "Discord", "portable_app", {}),
+    ("C:/ffmpeg", "application", {"listed_in_windows": True}),
+    ("D:/tools/Thing", "portable_app", {}),
+    ("D:/tools/Thing", "application", {}),
+    ("D:/tools/sdk", "development_environment", {}),
+    (PF + "Fortinet", "application", {}),
+    (PF + "SDK", "development_environment", {}),
 ])
-def test_with_no_other_way_the_folder_goes_after_a_question(panel, path, kind, known, says):  # noqa: F811
+def test_no_uninstaller_is_said_and_the_way_out_is_named(panel, path, kind, known):  # noqa: F811
+    """A row without a checkbox leads somewhere, and never to the Recycle Bin."""
+    panel._windows_apps_cb = lambda: None
     panel.populate(_program(path, kind, **known))
-    assert panel._btn_recycle.text().startswith("Remove program folder…")
-    assert says in panel._recycle_step.note.text()
-    assert "Recycle Bin" in panel._recycle_step.note.text()
+    said = panel._rec_text_lbl.text() + " " + panel._rec_evidence_lbl.text()
+    assert "uninstaller" in said and "registered" in said
+    assert "Windows Settings > Apps" in said
+    assert panel._btn_recycle.isHidden() and panel._recycle_step.isHidden()
+    assert panel._btn_primary.text() == "Open Installed apps" or "folder in Explorer" in said
+    assert panel._btn_open.isEnabled() and not panel._btn_open.isHidden()
 
 
-@pytest.mark.parametrize("answer,moved", [(QMessageBox.No, 0), (QMessageBox.Yes, 1)])
-def test_the_question_names_the_consequence_and_defaults_to_no(
-        view, monkeypatch, answer, moved):  # noqa: F811
-    asked = []
-    monkeypatch.setattr(QMessageBox, "question",
-                        lambda *args: asked.append(args) or answer)
-    shown = _open(view, _program(LOCAL + "Discord", "portable_app"))
-    shown._btn_recycle.click()
-    assert len(asked) == 1 and len(view.cleaned) == moved
-    assert "This is not an uninstall." in asked[0][2]
-    assert asked[0][-1] == QMessageBox.No
+def test_a_reason_the_scan_stored_does_not_hide_that(panel):  # noqa: F811
+    panel.populate(_program("D:/tools/Thing", "portable_app",
+                            reason_key="Something the scan noticed", reason_args={}))
+    assert panel._rec_text_lbl.text() == "No registered uninstaller found for this program."
+
+
+def test_a_game_without_an_uninstaller_goes_to_its_launcher(panel):  # noqa: F811
+    panel.populate(_program("D:/Games/Thing", "game"))
+    assert panel._rec_text_lbl.text().startswith("No registered uninstaller found.")
+    assert "launcher" in panel._bottom_lbl.text() and panel._btn_recycle.isHidden()
 
 
 def test_cleanup_refuses_an_installed_program_however_it_got_there(qapp):
     v = fd.CategoryDetailView()
     v._scan_state = SimpleNamespace(session_context=None)
-    assert v._run_cleanup([_entity(), _program(PF + "Fortinet")]) is False
+    for path in (PF + "Fortinet", "D:/tools/Thing"):
+        assert v._run_cleanup([_entity(), _program(path)]) is False
     v.deleteLater()
 
 
@@ -264,8 +271,6 @@ def _gap(panel, upper, lower):  # noqa: F811
 
 
 @pytest.mark.parametrize("entity,first,second", [
-    (_program("C:/ffmpeg", listed_in_windows=True), "Opens Windows' own list",
-     "This is not an uninstall."),
     (_entity(path=LOCAL + "Packages/Clip", entity_type="application_data", risk="Review"),
      "Opens Windows' own list", "Only resets the app"),
     (PROJECT, "Opens the generated parts", "Moves to the Recycle Bin."),
@@ -286,7 +291,8 @@ def test_two_buttons_have_a_line_each_right_under_them(panel, qapp, entity, firs
 def test_a_rescan_is_said_only_at_the_button_it_stops(panel):  # noqa: F811
     panel._windows_apps_cb = lambda: None
     panel.state.blocked = "Scan first."
-    panel.populate(_program("C:/ffmpeg", listed_in_windows=True))
+    panel.populate(_entity(path=LOCAL + "Packages/Clip", entity_type="application_data",
+                           risk="Review"))
     assert panel._btn_primary.isEnabled() and not panel._btn_recycle.isEnabled()
     assert panel._primary_step.note.text().startswith("Opens Windows' own list")
     assert panel._recycle_step.note.text() == "Scan first."

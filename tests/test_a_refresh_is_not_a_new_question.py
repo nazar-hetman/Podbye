@@ -531,8 +531,7 @@ def test_the_visible_and_hidden_counts_still_add_up(panel, walks):
 
 def test_expanding_shows_everything_including_the_residual(panel, walks):
     p = _six_row_truncated(panel, walks)
-    p._contents_expanded = True
-    p._render_contents()
+    p._btn_contents_more.click()
     labels = _labels(p)
 
     assert "Other data" in labels

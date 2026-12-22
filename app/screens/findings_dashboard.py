@@ -2318,6 +2318,7 @@ class _PreallocDetailPanel(QWidget):
         recycle_parts_cb: Callable | None = None,
         windows_apps_cb: Callable | None = None,
         open_bin_cb: Callable | None = None,
+        whole_scan_cb: Callable | None = None,
         blocked_cb: Callable | None = None,
         parent=None,
         compact: bool = False,
@@ -2344,6 +2345,8 @@ class _PreallocDetailPanel(QWidget):
         # Opens Windows' own list of installed apps.
         self._windows_apps_cb = windows_apps_cb
         self._open_bin_cb = open_bin_cb
+        # Every finding of the scan, not only those of the open category.
+        self._whole_scan_cb = whole_scan_cb
         # "" when these results may be cleaned from, else one line saying why not.
         self._blocked_cb = blocked_cb
         self._compact = compact
@@ -2362,7 +2365,7 @@ class _PreallocDetailPanel(QWidget):
         # Contents state: what was measured, whether the tail is unfolded,
         # which files of a collection are ticked, and the walk in flight.
         self._contents = None
-        self._contents_expanded = False
+        self._contents_pages = self._contents_hidden = 0
         self._checked_files: set = set()
         self._file_selection_active = False
         self._contents_worker = None
@@ -2911,7 +2914,7 @@ class _PreallocDetailPanel(QWidget):
         """Put the buttons, their order and the text above them in step."""
         entity = self._current_entity or {}
         destructive = self._destructive_action(entity)
-        offered = destructive in ("recycle", "folder")
+        offered = destructive == "recycle"
         blocked = self._blocked_reason() if destructive else ""
         parts, chosen = (self._parts_scope() if destructive == "parts" else ([], False))
         if destructive == "parts":
@@ -2951,8 +2954,7 @@ class _PreallocDetailPanel(QWidget):
         size = deletion_scope_bytes(self._as_ticked(entity))
         if self._there_now[0] and self._there_now[0] == entity.get("path", ""):
             size = min(size, self._there_now[1])
-        text = (tr("Remove program folder…") if destructive == "folder"
-                else tr("Delete permanently…") if self._for_good
+        text = (tr("Delete permanently…") if self._for_good
                 else tr("Move to Recycle Bin"))
         self._btn_recycle.setText(
             f"{text} · {_format_size(size)}" if size > 0 else text)
@@ -3040,15 +3042,12 @@ class _PreallocDetailPanel(QWidget):
                           "what is removed."),
             "review" if blocked else "text_dim", shrink=bool(blocked))
 
-        if destructive == "folder":
-            does = finding_case.folder_removal_note(entity) + " " + tr(
-                "Podbye asks first, then moves the folder to the Recycle Bin.")
-        elif finding_case.is_store_data(entity):
+        if finding_case.is_store_data(entity):
             does = tr("Only resets the app, which stays installed.") + " " + in_bin
         else:
             does = tr("Tick the files you want to remove.") if nothing_ticked else in_bin
         self._recycle_step.offer(
-            destructive in ("recycle", "folder"), off or does,
+            destructive == "recycle", off or does,
             "review" if off else warn, shrink=bool(off))
 
     def _on_recycle(self):
@@ -3105,6 +3104,8 @@ class _PreallocDetailPanel(QWidget):
     # ── Contents ──────────────────────────────────────
 
     _CONTENT_ROWS_SHOWN = 5
+    # How many more each click adds. A folder of projects can hold thousands.
+    _CONTENT_PAGE = 50
 
     def _contents_inputs(self, entity: dict, mode: str) -> tuple:
         """Everything that can change what a walk of this entity would find.
@@ -3160,7 +3161,7 @@ class _PreallocDetailPanel(QWidget):
 
         self._contents_inputs_seen = inputs
         self._stop_contents_walk()
-        self._contents_expanded = False
+        self._contents_pages = 0
         # Per-selection state for the deeper walk. Cleared here so moving to
         # another row cannot inherit the previous one's escalation.
         self._deep_walk_for = ""
@@ -3179,7 +3180,12 @@ class _PreallocDetailPanel(QWidget):
             self._hide_contents()
             return
 
-        world = self._entities_cb() if self._entities_cb else []
+        # Everything the scan found, for a folder of projects: what is inside it
+        # is filed under other categories too, and each of those has to open.
+        workspace = entity.get("entity_type") == "dev_workspace"
+        source = self._whole_scan_cb if workspace else None
+        source = source or self._entities_cb
+        world = source() if source else []
         # Things that live inside win over parts that explain: if real
         # entities sit within this one, they are what a person needs to see,
         # and each is its own decision rather than a component of this.
@@ -3198,7 +3204,8 @@ class _PreallocDetailPanel(QWidget):
         kept = excluded_paths(entity)
         items = (items_summary(entity, world, exclude=self._shown_as_parts(),
                                restrict_to=kept or None,
-                               total_bytes=contained_bytes(entity) if kept else None)
+                               total_bytes=contained_bytes(entity) if kept else None,
+                               **({"max_depth": None} if workspace else {}))
                  if world else None)
         if mode == MODE_NONE and not items:
             # A single file, or a folder with nothing inside worth naming.
@@ -3475,7 +3482,7 @@ class _PreallocDetailPanel(QWidget):
         self._consequence_lbl.setVisible(False)
 
     def _destructive_action(self, entity: dict) -> str:
-        """"recycle", "uninstall", "parts", "folder", or "" — what this panel offers.
+        """"recycle", "uninstall", "parts" or "" — what this panel offers.
 
         The single source for both the button and the wording above the
         contents. They were computed separately for one release and
@@ -3512,12 +3519,9 @@ class _PreallocDetailPanel(QWidget):
         # Copies on different drives, or not all accounted for: shown only.
         if inspection_only(entity):
             return ""
-        # Nor is an installed program: without its folder it is broken, not
-        # gone. Where nothing else can remove it, the folder still may, after a
-        # question of its own.
-        if finding_case.has_way_out(entity):
-            return ""
-        return "folder" if finding_case.folder_is_all(entity) else "recycle"
+        # Nor is a program, whether or not an uninstaller was found: without
+        # its folder it is broken, not gone. The panel says where to look.
+        return "" if finding_case.goes_alone(entity) else "recycle"
 
     def _action_header(self, action: str) -> str:
         """What the section is about to do, in the words of the button.
@@ -3684,7 +3688,7 @@ class _PreallocDetailPanel(QWidget):
         # Only what the headline button would do. Offered underneath, removal is
         # a possibility and not something the preview may announce.
         action = self._destructive_action(entity)
-        if (action in ("recycle", "folder")
+        if (action == "recycle"
                 and self._decide_primary(entity) != PRIMARY_RECYCLE
                 or action and self._blocked_reason()):
             action = ""
@@ -3745,8 +3749,8 @@ class _PreallocDetailPanel(QWidget):
             shown = [ContentRow(label=tr("Measuring contents…"))]
             hidden = 0
         else:
-            shown = (contents.rows if self._contents_expanded
-                     else contents.rows[:self._CONTENT_ROWS_SHOWN])
+            shown = contents.rows[:self._CONTENT_ROWS_SHOWN
+                                  + self._contents_pages * self._CONTENT_PAGE]
             hidden = len(contents.rows) - len(shown)
             # The residual is appended last and the cap takes from the end, so
             # the one row that closes the accounting is the first one dropped.
@@ -3872,13 +3876,20 @@ class _PreallocDetailPanel(QWidget):
         # this is, or which of two branches.
         self._contents_title.setVisible(is_items or is_files or bool(action_header))
 
-        self._btn_contents_more.setVisible(bool(hidden) or self._contents_expanded)
+        # As drawn: a row may have been added to those that were measured.
+        self._contents_hidden = hidden
+        self._btn_contents_more.setVisible(bool(hidden or self._contents_pages))
         self._btn_contents_more.setText(
-            tr("Show less") if self._contents_expanded
-            else tr("+{n} more", n=hidden))
+            tr("+{n} more", n=hidden) if hidden else tr("Show less"))
 
         consequence = ("" if is_files and not tickable
                        else removal_consequence(self._current_entity, contents))
+        if (is_items and entity.get("entity_type") == "dev_workspace"
+                and own_bytes(entity) > 0):
+            # Real: 381 GB in the header above a list of 38 GB.
+            consequence = tr(
+                "{size} more is in files that belong to none of these. Open the "
+                "folder in Explorer to see them.", size=_format_size(own_bytes(entity)))
         self._consequence_lbl.setText(consequence)
         self._consequence_lbl.setVisible(bool(consequence))
         self._apply_contents_style()
@@ -3936,7 +3947,8 @@ class _PreallocDetailPanel(QWidget):
         super().closeEvent(event)
 
     def _on_contents_more(self):
-        self._contents_expanded = not self._contents_expanded
+        """A page more, or back to the first few once everything is listed."""
+        self._contents_pages = self._contents_pages + 1 if self._contents_hidden else 0
         self._render_contents()
 
     def _on_content_toggled(self, path: str, checked: bool):
@@ -4108,7 +4120,7 @@ class _PreallocDetailPanel(QWidget):
         # Read before the contents, whose heading depends on both.
         self._generated = generated
         self._bin_outlook = (bin_outlook(entity)
-                             if self._destructive_action(entity) in ("recycle", "folder")
+                             if self._destructive_action(entity) == "recycle"
                              else BinOutlook())
 
         name = entity.get("name", "Unknown")
@@ -4182,7 +4194,7 @@ class _PreallocDetailPanel(QWidget):
         actionability = _entity_actionability(entity)
         is_group = bool(entity.get("is_group"))
         destructive = self._destructive_action(entity)
-        self._state_scope(entity, destructive in ("recycle", "folder"))
+        self._state_scope(entity, destructive == "recycle")
         self._btn_open.setEnabled(has_path and entity.get("gone") not in (MISSING, OFFLINE))
         self._btn_copy.setEnabled(has_path)
 
@@ -4232,6 +4244,7 @@ class RightSidebar(QFrame):
         recycle_parts_cb: Callable | None = None,
         windows_apps_cb: Callable | None = None,
         open_bin_cb: Callable | None = None,
+        whole_scan_cb: Callable | None = None,
         blocked_cb: Callable | None = None,
         scrolls: bool = True,
         parent=None,
@@ -4307,6 +4320,7 @@ class RightSidebar(QFrame):
             recycle_parts_cb=recycle_parts_cb,
             windows_apps_cb=windows_apps_cb,
             open_bin_cb=open_bin_cb,
+            whole_scan_cb=whole_scan_cb,
             blocked_cb=blocked_cb,
             compact=True,
         )
@@ -5182,8 +5196,7 @@ class CategoryDetailView(QFrame):
         list_hdr.addStretch()
         list_outer.addLayout(list_hdr)
         # A missing checkbox reads as a fault unless somebody says why.
-        self._no_box_lbl = QLabel(tr(
-            "Programs have no checkbox. Open one to see how to remove it."))
+        self._no_box_lbl = QLabel("")
         self._no_box_lbl.setWordWrap(True)
         self._no_box_lbl.setContentsMargins(14, 0, 14, 10)
         self._no_box_lbl.setVisible(False)
@@ -5234,6 +5247,7 @@ class CategoryDetailView(QFrame):
             recycle_parts_cb=self._clean_parts,
             windows_apps_cb=self._open_windows_apps,
             open_bin_cb=self._open_recycle_bin,
+            whole_scan_cb=self._whole_scan,
             blocked_cb=self._cleanup_blocked_reason,
         )
         self._detail_widget = self._right_sidebar.detail_widget
@@ -5347,10 +5361,8 @@ class CategoryDetailView(QFrame):
         self._ai_summary_lbl.setVisible(bool(msg))
 
         self._no_box_lbl.setStyleSheet(text_qss("note"))
-        self._no_box_lbl.setVisible(any(
-            finding_case.is_program(e) and not finding_case.is_leftover(e)
-            and normalize_risk(e.get("risk", "Review")) != "Protected"
-            for e in entities))
+        self._no_box_lbl.setText(self._why_no_box(entities))
+        self._no_box_lbl.setVisible(bool(self._no_box_lbl.text()))
         self._model.set_entities(entities)
         self._rebuild_entity_rows()
         left_out = self._found - len(entities)
@@ -5358,6 +5370,21 @@ class CategoryDetailView(QFrame):
             "The {n:,} smallest items are not listed or searched here.", n=left_out))
         self._cap_lbl.setVisible(left_out > 0)
         self._update_footer()
+
+    @staticmethod
+    def _why_no_box(entities: list) -> str:
+        """Why some rows here have no checkbox, and what to do with them."""
+        open_to = [e for e in entities
+                   if normalize_risk(e.get("risk", "Review")) != "Protected"]
+        lines = []
+        if any(map(finding_case.goes_alone, open_to)):
+            lines.append(tr("Programs have no checkbox. Open one to see how to "
+                            "remove it."))
+        if any(e.get("entity_type") == "dev_workspace" for e in open_to):
+            lines.append(tr("Folders that hold several projects have no checkbox. "
+                            "Open one, then a project under “What's inside”, to "
+                            "decide about it."))
+        return "\n".join(lines)
 
     def _on_model_data_changed(self, top_left, bottom_right, roles):
         if roles and Qt.CheckStateRole not in roles:
@@ -5533,6 +5560,8 @@ class CategoryDetailView(QFrame):
         if panel is None or not key:
             return
         row = self._model.row_for_key(key)
+        if row < 0:
+            panel._check_btn.setVisible(False)    # no row here to tick
         panel.set_armed(row >= 0 and self._model.is_checked(row))
         panel.set_file_selection(self._model.file_selection(row) if row >= 0 else None)
 
@@ -5545,6 +5574,26 @@ class CategoryDetailView(QFrame):
         row = self._model.row_for_key(key) if key else -1
         return self._model.get_entity(row) if row >= 0 else None
 
+    def _whole_scan(self) -> list:
+        """Every entity of the scan, whatever its category."""
+        if getattr(self._scan_state, "has_entities", False):
+            return self._scan_state.display_items()
+        return self._all_entities()
+
+    def _finding_by_key(self, key: str) -> dict | None:
+        """The finding with this key, listed on this page or not.
+
+        What is inside a folder of projects is filed under other categories
+        too, and a long category lists only its largest.
+        """
+        entity = self._entity_by_key(key)
+        if entity is not None or not key:
+            return entity
+        found = next((e for e in self._whole_scan() if item_key(e) == key), None)
+        if found is None:
+            return None
+        return finding_case.prepare(dict(found, _session_context=self._session_context))
+
     def _drill_into(self, key: str):
         """Inspect an item that lives inside whatever is on screen now.
 
@@ -5552,7 +5601,7 @@ class CategoryDetailView(QFrame):
         is no key here that is not already something Podbye has a verdict
         about. That is what keeps this from turning into a file browser.
         """
-        entity = self._entity_by_key(key)
+        entity = self._finding_by_key(key)
         if entity is None:
             return
         if self._inspected_key:
@@ -5608,7 +5657,7 @@ class CategoryDetailView(QFrame):
                 self._sync_row_selection()
                 self._inspect_parent()
             return
-        entity = self._entity_by_key(self._inspect_trail.pop())
+        entity = self._finding_by_key(self._inspect_trail.pop())
         if entity is not None:
             self._show_detail_sidebar(entity, keep_trail=True)
             return
@@ -5621,7 +5670,7 @@ class CategoryDetailView(QFrame):
     def _trail_names(self) -> list:
         return [entity.get("name") or entity.get("path", "")
                 for key in self._inspect_trail
-                if (entity := self._entity_by_key(key)) is not None]
+                if (entity := self._finding_by_key(key)) is not None]
 
     def _show_detail_sidebar(self, entity: dict, keep_trail: bool = False,
                              review_rows: list | None = None):
@@ -5854,15 +5903,6 @@ class CategoryDetailView(QFrame):
         return False
 
     def _show_selected_cleanup(self, entity: dict):
-        if finding_case.goes_alone(entity):
-            answer = QMessageBox.question(
-                self, tr("Remove program folder"),
-                tr("Move the folder of {name} to the Recycle Bin?",
-                   name=entity.get("name", ""))
-                + "\n\n" + finding_case.folder_removal_note(entity),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if answer != QMessageBox.Yes:
-                return
         if self._run_cleanup([entity]):
             if item_key(entity) == self._selected_key:
                 self._selected_key = ""
@@ -5910,7 +5950,7 @@ class CategoryDetailView(QFrame):
                 tr("The Recycle Bin is being emptied. Wait for that to finish, "
                    "then try again."))
             return False
-        if any(finding_case.has_way_out(item) for item in items):
+        if any(map(finding_case.goes_alone, items)):
             return False        # no button or tick leads here
         context = self._session_context
         if (context is None or context != self._scan_state.session_context
@@ -6537,7 +6577,7 @@ class CategoryDetailView(QFrame):
             and is_kept(self._model.get_entity(row).get("path", ""))])
         inspected = self._inspected_key
         self._rebuild_entity_rows()
-        entity = self._entity_by_key(inspected)
+        entity = self._finding_by_key(inspected)
         if entity is not None:
             self._show_detail_sidebar(entity, keep_trail=True)
 
@@ -6562,9 +6602,11 @@ class CategoryDetailView(QFrame):
             entity = dict(entity, _session_context=self._session_context)
         entity = finding_case.prepare(entity)
         row_idx = self._model.update_entity_by_path(entity)
-        if row_idx < 0:
-            return
         key = item_key(entity)
+        if row_idx < 0:
+            if key == self._inspected_key and not self._review_rows:
+                self._show_detail_sidebar(entity, keep_trail=True)
+            return
         row = self._row_widgets.get(key)
         if row:
             checked = self._model.is_checked(row_idx)
@@ -6593,6 +6635,11 @@ class CategoryDetailView(QFrame):
                 entity = finding_case.prepare(entity)
                 changed[item_key(entity)] = entity
         if not changed:
+            if self._inspected_key in keys and not self._review_rows:
+                # Opened from a folder of projects; it has no row here.
+                entity = self._finding_by_key(self._inspected_key)
+                if entity is not None:
+                    self._show_detail_sidebar(entity, keep_trail=True)
             return
         self.entities = [changed.get(item_key(e), e) for e in self.entities]
         rows = self._model.replace_entities(changed)
@@ -7658,7 +7705,8 @@ class FindingsDashboard(QWidget):
         except Exception:
             return
         cat_norm = canonical_category(entity.get("category"))
-        if cat_norm != self._current_category:
+        if (cat_norm != self._current_category
+                and item_key(entity) != self._category_view._inspected_key):
             return
         self._category_view.update_entity(entity)
         

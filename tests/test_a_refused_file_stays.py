@@ -269,8 +269,7 @@ def test_making_the_plan_removes_nothing_even_when_the_bin_has_room(big, refuses
     assert plan.errors_by_path[str(big)] == engine.BIN_TAKES_IT
 
 
-def test_the_program_folder_question_never_turns_into_deletion(monkeypatch):
-    """"Remove program folder…" ends at the bin's refusal."""
+def test_a_program_is_never_offered_for_permanent_deletion(monkeypatch):
     monkeypatch.setattr(da, "_drive_refusal", lambda _p: "no_recycle_bin")
     program = {"path": "E:/Tools/Thing", "name": "Thing", "entity_type": "portable_app",
                "risk": "Review", "size_bytes": 5}

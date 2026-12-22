@@ -17,6 +17,7 @@ from app.models.detail_actions import (
     PRIMARY_OPEN_BIN, PRIMARY_RECYCLE, PRIMARY_RECYCLE_PARTS,
     PRIMARY_REVIEW_PARTS, PRIMARY_SHOW_UNINSTALLER, PRIMARY_UNINSTALL,
     PRIMARY_WINDOWS_APPS)
+from app.models.deletion_scope import excluded_paths
 from app.models.duplicate_copies import incomplete, inspection_only, spans_volumes
 from app.models.risk import normalize_risk
 from app.services.ai_answer import KEEP, PARTS, REMOVE, UNINSTALL
@@ -126,17 +127,22 @@ def _advice(entity: dict, lead: str, refused: bool) -> tuple[str, bool]:
                   "in its launcher."), False
     if finding_case.is_program(entity):
         if finding_case.in_install_root(entity.get("path", "")):
-            return tr("Looks like installed software, but Windows does not list "
-                      "it. Check its folder for your own files first."), False
-        return tr("A program without an uninstaller. If you don't need it, check "
-                  "its folder for your own files first."), False
+            return tr("Looks like installed software, but no registered "
+                      "uninstaller was found. Look in Windows Settings > Apps, "
+                      "then in its folder."), False
+        return tr("No registered uninstaller found. If you don't need this "
+                  "program, look in Windows Settings > Apps, then in its folder."), False
     if lead == PRIMARY_REVIEW_PARTS:
         return tr("Your project. Keep it, and clear only the parts tools made."), False
     if kind == "dev_project":
         return tr("Your project. Keep it. This scan found no separate parts to "
                   "clear in it."), False
     if kind == "dev_workspace":
-        return tr("Several projects in one folder. Decide about each one on its own."), False
+        if excluded_paths(entity):
+            return tr("Several projects in one folder. Open one under “What's "
+                      "inside” to decide about it."), False
+        return tr("Several projects in one folder. This scan listed none of them "
+                  "separately, so look at them in Explorer."), False
     if lead == PRIMARY_RECYCLE_PARTS:
         if entity.get("parts_review"):
             return tr("Tick what you no longer need. Your source files are not listed."), True
