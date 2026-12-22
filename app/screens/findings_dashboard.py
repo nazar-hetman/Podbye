@@ -6131,7 +6131,8 @@ class CategoryDetailView(QFrame):
             "group_locations": group_locations(group),
             "is_group": True,
             **{key: representative.get(key, "none" if key == "ai_status" else "")
-               for key in ("ai_status", "ai_explanation", "ai_error", "ai_language", "ai_model")},
+               for key in ("ai_status", "ai_explanation", "ai_error", "ai_language", "ai_model",
+                           "ai_advice")},
             "ai_detailed": representative.get("ai_detailed") or {},
         }
 

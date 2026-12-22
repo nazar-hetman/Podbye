@@ -236,7 +236,7 @@ def test_detailed_and_quick_answers_do_not_share_a_cache_slot():
     from app.services.ai_explainer import _depth
     assert _depth({}, "detailed") == ("detailed", "detailed")
     prompt_length, slot = _depth({"detailed": True}, "compact")
-    assert prompt_length == "detailed"
+    assert prompt_length == "compact", "how long an answer is stays the user's setting"
     assert slot not in ("compact", "standard", "detailed")
 
 

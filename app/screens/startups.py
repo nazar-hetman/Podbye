@@ -355,8 +355,9 @@ Rules:
 - Never say "can disable" or "may affect system performance" without naming the specific feature.
 - Do not be alarmist for vendor utilities that are purely optional. \
 Clearly separate Windows-critical from vendor-convenient.
-- If this is a security component (antivirus, VPN, firewall), state that disabling \
-reduces active protection.
+- If this is an antivirus or firewall, state that disabling it reduces protection.
+- If this is a VPN or remote-access tool, state that disabling it can cut off anyone \
+who connects to this PC from elsewhere, and do not call it safe to disable.
 - Tone: practical and direct, written for a knowledgeable home user.\
 """
 
@@ -419,6 +420,7 @@ class StartupAIWorker(QThread):
                 self.entry_updated.emit(entry)
 
     def run(self):
+        from app.services.ai_answer import checked
         from app.services.ollama_client import (
             AI_ERROR_OFFLINE, _port_is_open, ai_error_kind, detect_backend, generate)
         from app.services.ai_explainer import _AI_GLOBAL_LOCK
@@ -497,13 +499,15 @@ class StartupAIWorker(QThread):
                     sample = sample_folder(folder, should_stop=self._cancel.is_set)
                     if sample:
                         prompt += (f"\n\nInstall folder. {sample}\n"
-                                   "Use this to be more specific. Also say, in one or "
-                                   "two sentences: whether the program looks actively "
-                                   "used, judging by the dates, and what takes the most "
-                                   "space in its folder. Do not list the files.")
+                                   "Add one or two sentences on what these measurements "
+                                   "show about the program and what takes the most space "
+                                   "in its folder. Do not judge whether the program is "
+                                   "used, and do not list the files.")
 
                 try:
-                    ok, text = generate(endpoint, model, prompt, timeout, self._cancel)
+                    ok, text = checked(
+                        lambda asked: generate(endpoint, model, asked, timeout, self._cancel),
+                        prompt, language)
                 except Exception as exc:
                     ok, text = False, str(exc)
 

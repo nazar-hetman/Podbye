@@ -1463,7 +1463,6 @@
   "Programs that use them would have to download them again.": "Los programas que los usan tendrían que descargarlos de nuevo.",
   "Projects that use it stop working without it.": "Los proyectos que lo usan dejan de funcionar sin él.",
   "Quick": "Rápido",
-  "Reads the folder first: its largest subfolders, file types and how recently they changed. Says what takes the space and which of it can go.": "Primero lee la carpeta: subcarpetas mayores, tipos de archivo y cambios recientes. Dice qué ocupa espacio y qué se puede quitar.",
   "Reads the startup list again. The AI is asked only about entries that have no answer yet.": "Vuelve a leer la lista de inicio. Solo se pregunta a la IA por las entradas sin respuesta.",
   "Remove it if you are done with it or can download it again.": "Quítalo si ya no lo necesitas o puedes volver a descargarlo.",
   "Removing it can reset the program or lose what you made in it.": "Quitarlo puede restablecer el programa o perder lo que creaste en él.",
@@ -1496,7 +1495,6 @@
   "Uninstall the app in Windows to remove it. Deleting this folder only resets the app.": "Desinstala la aplicación en Windows para quitarla. Borrar esta carpeta solo la restablece.",
   "Uninstall the ones you do not need from Windows' list, one by one.": "Desinstala una a una las que no necesites desde la lista de Windows.",
   "Use its uninstaller. Deleting the folder would leave its settings and shortcuts behind.": "Usa su desinstalador. Borrar la carpeta dejaría sus ajustes y accesos directos.",
-  "Uses the name, location and size. Says what this is and whether you need it.": "Usa el nombre, la ubicación y el tamaño. Dice qué es y si lo necesitas.",
   "Uses the name, publisher and path. Says what this program does at sign-in.": "Usa el nombre, el editor y la ruta. Dice qué hace el programa al iniciar sesión.",
   "Videos.": "Vídeos.",
   "Windows Settings did not open.": "No se abrió la Configuración de Windows.",
@@ -1534,5 +1532,10 @@
   "{n} files no longer there": "{n} archivos ya no están",
   "{n} files no longer there.__one": "{n} archivo ya no está",
   "One copy": "Una copia",
-  "Offline": "Sin conexión"
+  "Offline": "Sin conexión",
+  "The model answered twice in a mix of languages, so Podbye did not keep the answer. A larger model does this less often.": "El modelo respondió dos veces mezclando idiomas, así que Podbye no guardó la respuesta. A un modelo más grande le ocurre menos.",
+  "Goes by the name, place and size only. Says what this is and what happens if you remove it.": "Se basa solo en el nombre, la ubicación y el tamaño. Dice qué es y qué pasa si lo quitas.",
+  "Measures the folder first. Says what takes the space and which of it can be made again.": "Primero mide la carpeta. Dice qué ocupa el espacio y qué parte se puede volver a crear.",
+  "from what is on the disk": "según lo que hay en el disco",
+  "from the name, place and size": "según el nombre, la ubicación y el tamaño"
 }

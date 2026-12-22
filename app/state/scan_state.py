@@ -124,6 +124,7 @@ def _entity_from_dict(ed: dict) -> SmartEntity:
         ai_model=ed.get("ai_model", ""),
         ai_language=ed.get("ai_language", ""),
         ai_updated_at=ed.get("ai_updated_at", 0.0),
+        ai_advice=ed.get("ai_advice", ""),
         ai_detailed=saved_detail(ed.get("ai_detailed")),
         summary=ed.get("summary", ""),
         cloud_sync_provider=ed.get("cloud_sync_provider", ""),
@@ -1410,6 +1411,7 @@ class ScanState(QObject):
                         e.ai_explanation = old.ai_explanation
                         e.ai_model = old.ai_model
                         e.ai_language = old.ai_language
+                        e.ai_advice = old.ai_advice
                         e.ai_error = old.ai_error
                         carried += 1
                     if old and old.ai_detailed.get("text") and not e.ai_detailed:

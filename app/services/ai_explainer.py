@@ -28,6 +28,7 @@ from app.models.item_key import item_key
 from app.models.ai_answers import is_stand_in, land, stand_in
 from app.models.finding import Finding, _format_size
 from app.models.smart_entity import SmartEntity
+from app.services.ai_answer import WRONG_ALPHABET, checked, split_advice
 from app.services.ollama_client import AI_ERROR_OFFLINE, abort_requests, ai_error_kind, generate
 from app.services.prompt_builder import build_prompt, build_entity_prompt
 
@@ -106,7 +107,7 @@ def _depth(context: dict, length: str) -> tuple[str, str]:
     overwrites the quick answer and a later quick pass never returns it.
     """
     if context.get("detailed"):
-        return "detailed", "detailed+contents-2"
+        return length, f"{length}+contents-3"
     return length, length
 
 
@@ -182,6 +183,9 @@ def explain_ai_error(error: str) -> str:
     from app.i18n import tr
     from app.services import ollama_client as oc
 
+    if error == WRONG_ALPHABET:
+        return tr("The model answered twice in a mix of languages, so Podbye "
+                  "did not keep the answer. A larger model does this less often.")
     kind = oc.ai_error_kind(error)
     sentence = {
         oc.AI_ERROR_OFFLINE: tr("The AI server is not answering. Start it, or check the "
@@ -527,7 +531,8 @@ class AIExplainer(QObject):
             if item.ai_explanation and item.ai_status in ("ready", "done"):
                 self._replaced[key] = {
                     name: getattr(item, name) for name in
-                    ("ai_explanation", "ai_model", "ai_language")}
+                    ("ai_explanation", "ai_model", "ai_language", "ai_advice")
+                    if hasattr(item, name)}
             item.ai_status = "pending"
             item.ai_explanation = ""
             item.ai_error = ""
@@ -581,8 +586,9 @@ class AIExplainer(QObject):
             if not self._current_request(request):
                 return
             for name in ("ai_status", "ai_explanation", "ai_error", "ai_model",
-                         "ai_language", "ai_updated_at"):
-                setattr(request.item, name, getattr(result, name))
+                         "ai_language", "ai_updated_at", "ai_advice"):
+                if hasattr(result, name):     # a Finding has no ai_advice
+                    setattr(request.item, name, getattr(result, name))
             if result.ai_status in ("ready", "failed", "cancelled"):
                 if result.ai_status == "ready":
                     self._replaced.pop(self._context_key(request.item), None)
@@ -846,14 +852,14 @@ class AIExplainer(QObject):
         self.log_line.emit(f"[ai] analyzing {finding.name}")
 
         t0 = time.time()
-        ok, result = generate(
+        ok, result = checked(lambda text: generate(
             endpoint=endpoint,
             model=model,
-            prompt=prompt,
+            prompt=text,
             timeout=timeout,
             cancel_flag=request.run.cancel,
             options=_gen_options(length),
-        )
+        ), prompt, language)
         duration = time.time() - t0
 
         if not self._current_request(request):
@@ -927,7 +933,7 @@ class AIExplainer(QObject):
             cached = _load_entity_cached(entity, model, tone, cache_length, language)
             if cached:
                 entity.ai_status = "ready"
-                entity.ai_explanation = cached
+                entity.ai_explanation, entity.ai_advice = split_advice(cached)
                 entity.ai_model = model
                 entity.ai_language = language
                 entity.ai_updated_at = time.time()
@@ -965,14 +971,14 @@ class AIExplainer(QObject):
         self.log_line.emit(f"[ai] analyzing {entity.name}")
 
         t0 = time.time()
-        ok, result = generate(
+        ok, result = checked(lambda text: generate(
             endpoint=endpoint,
             model=model,
-            prompt=prompt,
+            prompt=text,
             timeout=timeout,
             cancel_flag=request.run.cancel,
             options=_gen_options(length),
-        )
+        ), prompt, language)
         duration = time.time() - t0
 
         if not self._current_request(request):
@@ -982,7 +988,7 @@ class AIExplainer(QObject):
 
         if ok:
             entity.ai_status = "ready"
-            entity.ai_explanation = result
+            entity.ai_explanation, entity.ai_advice = split_advice(result)
             entity.ai_language = language
             entity.ai_updated_at = time.time()
             self.log_line.emit(

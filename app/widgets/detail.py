@@ -266,8 +266,8 @@ class AnswerBox(QWidget):
     def __init__(self, parent=None, quick_reads: str = ""):
         super().__init__(parent)
         self._quick_reads = quick_reads or tr(
-            "Uses the name, location and size. Says what this is and "
-            "whether you need it.")
+            "Goes by the name, place and size only. Says what this is and "
+            "what happens if you remove it.")
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 6, 0, 0)
         column.setSpacing(LINE_GAP)
@@ -382,8 +382,11 @@ class AnswerBox(QWidget):
                     else tr("Reasoning will appear when analysis finishes."))
         elif answered:
             language = (state.get("language") or "").strip()
-            caption = (tr("AI answer · {lang}").format(lang=language) if language
-                       else tr("AI answer · original language unknown"))
+            caption = " · ".join(filter(None, (
+                tr("AI answer · {lang}").format(lang=language) if language
+                else tr("AI answer · original language unknown"),
+                "" if not self._deep else tr("from what is on the disk") if detailed
+                else tr("from the name, place and size"))))
             if state.get("error"):
                 note = (tr("Stopped. This is still the saved answer.")
                         if state["error"] == "cancelled" else
@@ -400,9 +403,8 @@ class AnswerBox(QWidget):
         elif status == "unconfigured":
             caption = tr("No AI model configured · not analyzed")
         elif self._deep and self._can_ask:
-            note = (tr("Reads the folder first: its largest subfolders, file types and "
-                       "how recently they changed. Says what takes the space and which "
-                       "of it can go.") if detailed else
+            note = (tr("Measures the folder first. Says what takes the space and which "
+                       "of it can be made again.") if detailed else
                     self._quick_reads)
         self.caption.setText(caption)
         self.caption.setVisible(bool(caption))

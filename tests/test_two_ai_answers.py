@@ -157,7 +157,7 @@ def test_looking_at_a_view_runs_nothing(box):
     assert box.text.toPlainText() == "Quick." and box.button.text() == "Ask again"
     box.tabs[aa.DETAILED].click()
     assert box.requests == []
-    assert box.text.isHidden() and "largest subfolders" in box.note.text()
+    assert box.text.isHidden() and "what takes the space" in box.note.text()
     assert box.button.text() == "Run detailed analysis"
     box.button.click()
     assert box.requests == [(aa.DETAILED, False)]

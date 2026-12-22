@@ -27,7 +27,8 @@ def stand_in(item):
     twin.ai_status = saved.get("status", "none")
     twin.ai_explanation = saved.get("text", "")
     twin.ai_error = saved.get("error", "")
-    for name, key in (("ai_model", "model"), ("ai_language", "language")):
+    for name, key in (("ai_model", "model"), ("ai_language", "language"),
+                      ("ai_advice", "advice")):
         if hasattr(twin, name):
             setattr(twin, name, saved.get(key, ""))
     twin._detail_of = item
@@ -47,6 +48,8 @@ def land(item):
         "status": item.ai_status, "text": item.ai_explanation,
         "error": item.ai_error, "model": getattr(item, "ai_model", ""),
         "language": getattr(item, "ai_language", "")}
+    if getattr(item, "ai_advice", ""):
+        owner.ai_detailed["advice"] = item.ai_advice
     return owner
 
 
@@ -64,6 +67,18 @@ def answers_of(entity: dict) -> dict:
         QUICK: {"status": entity.get("ai_status", "none"),
                 "text": entity.get("ai_explanation", ""),
                 "error": entity.get("ai_error", ""),
-                "language": entity.get("ai_language", "")},
+                "language": entity.get("ai_language", ""),
+                "advice": entity.get("ai_advice", "")},
         DETAILED: dict(entity.get("ai_detailed") or {}),
     }
+
+
+def advice_of(entity: dict) -> str:
+    """The more careful of the two answers' advice, or "" when neither gave any.
+
+    Answers saved before the models were asked for one say nothing here.
+    """
+    from app.services.ai_answer import ADVICE
+    given = {answer.get("advice", "") for answer in answers_of(entity).values()
+             if answer.get("text")}
+    return next((word for word in ADVICE if word in given), "")
