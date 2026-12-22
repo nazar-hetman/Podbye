@@ -132,6 +132,24 @@ def _fixtures_live_on_a_qualified_filesystem(monkeypatch):
     monkeypatch.setattr(recycle_bin, "volume_filesystem", lambda _path: "NTFS")
 
 
+@pytest.fixture(autouse=True)
+def _invented_paths_count_as_there(request, monkeypatch):
+    """Findings asks whether what it lists is still on disk.
+
+    Nearly every fixture path is invented, so all of them would be marked
+    "not found" the moment a background thread got round to it. The tests of
+    that check ask for the fixture ``real_presence``.
+    """
+    if "real_presence" not in request.fixturenames:
+        from app.state.scan_state import ScanState
+        monkeypatch.setattr(ScanState, "look_for_missing", lambda self, keys=None: None)
+
+
+@pytest.fixture
+def real_presence():
+    """Let results be checked against the disk in this test."""
+
+
 def _local_ai_ports():
     from urllib.parse import urlsplit
     from app.services.ollama_client import LOCAL_CANDIDATE_ENDPOINTS

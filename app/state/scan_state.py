@@ -226,6 +226,9 @@ class ScanState(QObject):
     ui_refresh = Signal()
     analysis_failed = Signal(str)
     _entity_failed_internal = Signal(int, str)
+    # Keys of the items whose place on disk turned out to have changed.
+    presence_changed = Signal(object)
+    _presence_found = Signal(int, object)
 
     # Emitted when scan starts (target path)
     scan_started = Signal(str)
@@ -269,6 +272,7 @@ class ScanState(QObject):
         self._scan_error = ""
         self._analysis_generation = 0
         self._entity_failed_internal.connect(self._on_entity_failure, Qt.QueuedConnection)
+        self._presence_found.connect(self._on_presence_found, Qt.QueuedConnection)
         self._findings: list[Finding] = []
         self._dict_cache: list[dict] = []
         self._dict_cache_dirty: bool = True
@@ -339,6 +343,10 @@ class ScanState(QObject):
         # find_by_path() call and dropped whenever findings/entities change.
         self._path_index: dict | None = None
         self._key_index: dict | None = None
+
+        # {item key: Presence} for items that are not as the scan left them.
+        # Laid over what is shown; never written into the results themselves.
+        self._presence: dict = {}
 
         # In-flight background session saves. Daemon threads are killed
         # abruptly at interpreter exit, so shutdown joins these to make sure a
@@ -796,6 +804,7 @@ class ScanState(QObject):
         self._known_paths.clear()
         self._resume_baseline_count = 0
         self._restored_unchecked = False
+        self._presence = {}
         self._session_id = str(uuid.uuid4())[:8]
         self._start_time = time.time()
         from app.services.entity_detector import CLASSIFIER_VERSION
@@ -964,6 +973,63 @@ class ScanState(QObject):
         found = self._key_index.get(key)
         return None if found is AMBIGUOUS else found
 
+    # ── still on disk? ────────────────────────────────────────
+
+    def as_shown(self, item) -> dict:
+        """*item* as a display dict, corrected by what is on disk now."""
+        shown = item.to_dict()
+        if not self._presence:
+            return shown
+        from app.models.item_key import item_key
+        from app.services.still_there import overlay
+        return overlay(shown, self._presence.get(item_key(item)))
+
+    def look_for_missing(self, keys=None):
+        """Check, off the UI thread, which items are still where they were.
+
+        All of them when no *keys* are given: right after a saved scan is
+        opened. A category asks again for its own rows each time it is opened.
+        The live items are what is asked about, never the dicts on screen,
+        which already leave out the files found missing last time.
+        """
+        from app.services.still_there import answer, question
+        items = (self._entities or self._findings if keys is None
+                 else filter(None, map(self.find_by_key, keys)))
+        asked = [question(item) for item in items]
+        generation = self._analysis_generation
+
+        def _look():
+            drives: dict = {}
+            found = {}
+            for one in asked:
+                if generation != self._analysis_generation:
+                    return
+                if one[0]:
+                    found[one[0]] = answer(one, drives)
+            try:
+                self._presence_found.emit(generation, found)
+            except RuntimeError:
+                pass         # the window closed while this was looking
+
+        if asked:
+            threading.Thread(target=_look, daemon=True, name="still-there").start()
+
+    def _on_presence_found(self, generation: int, found: dict):
+        from app.services.still_there import Presence
+        if generation != self._analysis_generation:
+            return
+        changed = {key for key, presence in found.items()
+                   if self._presence.get(key, Presence()) != presence}
+        if not changed:
+            return
+        for key in changed:
+            if found[key] == Presence():
+                self._presence.pop(key, None)
+            else:
+                self._presence[key] = found[key]
+        self._dict_cache_dirty = self._entity_dict_dirty = True
+        self.presence_changed.emit(changed)
+
     def _invalidate_path_index(self):
         self._path_index = self._key_index = None
 
@@ -998,7 +1064,7 @@ class ScanState(QObject):
 
         if self._dict_cache_dirty:
             t0 = time.time()
-            self._dict_cache = [f.to_dict() for f in self._findings]
+            self._dict_cache = [self.as_shown(f) for f in self._findings]
             self._dict_cache.sort(key=lambda d: d["size_bytes"], reverse=True)
             self._dict_cache_dirty = False
             elapsed_ms = (time.time() - t0) * 1000
@@ -1012,7 +1078,7 @@ class ScanState(QObject):
         """Return entities as dicts, sorted by size descending. Cached."""
         if self._entity_dict_dirty:
             t0 = time.time()
-            self._entity_dict_cache = [e.to_dict() for e in self._entities]
+            self._entity_dict_cache = [self.as_shown(e) for e in self._entities]
             self._entity_dict_cache.sort(key=lambda d: d["size_bytes"], reverse=True)
             self._entity_dict_dirty = False
             elapsed_ms = (time.time() - t0) * 1000
@@ -1048,7 +1114,7 @@ class ScanState(QObject):
             if f_cat == cat_norm:
                 total += 1
                 if len(matched_dicts) < limit:
-                    matched_dicts.append(f.to_dict())
+                    matched_dicts.append(self.as_shown(f))
         return matched_dicts, total
 
     def display_count(self) -> int:
@@ -1066,7 +1132,8 @@ class ScanState(QObject):
                 if cat not in result:
                     result[cat] = {"count": 0, "size_bytes": 0}
                 result[cat]["count"] += 1
-                result[cat]["size_bytes"] += e.size_bytes
+                result[cat]["size_bytes"] += (
+                    self.as_shown(e)["size_bytes"] if self._presence else e.size_bytes)
             return result
         result = {}
         for cat in self._cat_counts:
@@ -1688,6 +1755,7 @@ class ScanState(QObject):
         ) and not any(f.scan_stamp for f in self._findings)
         self._set_phase(phase)
         self.session_restored.emit()
+        self.look_for_missing()
 
     def restore_from_session(self, data: dict):
         """Restore findings/entities from a saved session snapshot.

@@ -1523,5 +1523,16 @@
   "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye solo puede usar la Papelera en unidades NTFS, así que no moverá esto.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye quitó tus marcas porque estos elementos cambiaron. Marca lo que aún quieras quitar.",
   "Nothing is ticked, so nothing would be removed.": "No hay nada marcado, así que no se quitaría nada.",
-  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Puede formar parte de un acceso remoto o una VPN: desactívalo solo si nunca te conectas a este PC a distancia"
+  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Puede formar parte de un acceso remoto o una VPN: desactívalo solo si nunca te conectas a este PC a distancia",
+  "No longer found at this path": "Ya no está en esta ruta",
+  "It took {size} when this scan was made. It takes up no space now, so there is nothing to remove.": "Ocupaba {size} cuando se hizo este análisis. Ahora no ocupa espacio, así que no hay nada que quitar.",
+  "It takes up no space now, so there is nothing to remove.": "Ahora no ocupa espacio, así que no hay nada que quitar.",
+  "This drive is not connected": "Esta unidad no está conectada",
+  "Podbye cannot tell whether this is still there. Connect the drive and open these results again.": "Podbye no puede saber si sigue ahí. Conecta la unidad y vuelve a abrir estos resultados.",
+  "Only one copy is left": "Solo queda una copia",
+  "The other copies are no longer where this scan found them, so there is no extra copy to remove.": "Las otras copias ya no están donde las encontró este análisis, así que no hay ninguna copia sobrante que quitar.",
+  "{n} files no longer there": "{n} archivos ya no están",
+  "{n} files no longer there.__one": "{n} archivo ya no está",
+  "One copy": "Una copia",
+  "Offline": "Sin conexión"
 }

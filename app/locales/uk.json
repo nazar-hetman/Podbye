@@ -1779,5 +1779,16 @@
   "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye працює з Кошиком лише на дисках NTFS, тож не переміщуватиме це.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye зняв ваші позначки, бо ці елементи змінилися. Позначте те, що досі хочете вилучити.",
   "Nothing is ticked, so nothing would be removed.": "Нічого не позначено, тож нічого не буде вилучено.",
-  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Може бути частиною віддаленого доступу або VPN — вимикайте, лише якщо ніколи не підключаєтеся до цього ПК віддалено"
+  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Може бути частиною віддаленого доступу або VPN — вимикайте, лише якщо ніколи не підключаєтеся до цього ПК віддалено",
+  "No longer found at this path": "За цим шляхом більше нічого немає",
+  "It took {size} when this scan was made. It takes up no space now, so there is nothing to remove.": "Під час сканування це займало {size}. Зараз воно не займає місця, тож вилучати нічого.",
+  "It takes up no space now, so there is nothing to remove.": "Зараз воно не займає місця, тож вилучати нічого.",
+  "This drive is not connected": "Цей диск не підключено",
+  "Podbye cannot tell whether this is still there. Connect the drive and open these results again.": "Podbye не може визначити, чи воно ще там. Підключіть диск і відкрийте ці результати знову.",
+  "Only one copy is left": "Залишилася лише одна копія",
+  "The other copies are no longer where this scan found them, so there is no extra copy to remove.": "Інших копій уже немає там, де їх знайшло сканування, тож зайвої копії для вилучення немає.",
+  "{n} files no longer there": "{n} файлів уже немає",
+  "{n} files no longer there.__one": "{n} файлу вже немає",
+  "One copy": "Одна копія",
+  "Offline": "Не підключено"
 }

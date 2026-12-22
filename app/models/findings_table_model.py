@@ -252,6 +252,19 @@ class FindingsTableModel(QAbstractTableModel):
                 first = row
         return first
 
+    def replace_entities(self, changed: dict) -> list[int]:
+        """Swap in ``{item key: entity}`` and return the rows touched."""
+        rows = []
+        for key, entity in changed.items():
+            row = self.row_for_key(key)
+            if row >= 0:
+                self._entities[row] = entity
+                rows.append(row)
+        if rows:
+            self.dataChanged.emit(self.index(min(rows), 0),
+                                  self.index(max(rows), self.columnCount() - 1), [])
+        return rows
+
     def row_for_key(self, key: str) -> int:
         """The one row with this item key, or -1 for none and for several."""
         rows = [row for row in self.rows_for_path(key.rpartition("|")[0])

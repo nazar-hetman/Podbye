@@ -1783,5 +1783,16 @@
   "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye ne peut utiliser la Corbeille que sur les lecteurs NTFS et ne déplacera donc pas ceci.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye a retiré vos coches car ces éléments ont changé. Cochez ce que vous voulez toujours supprimer.",
   "Nothing is ticked, so nothing would be removed.": "Rien n'est coché, donc rien ne serait supprimé.",
-  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Fait peut-être partie d'un accès à distance ou d'un VPN : à désactiver seulement si vous ne vous connectez jamais à ce PC à distance"
+  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Fait peut-être partie d'un accès à distance ou d'un VPN : à désactiver seulement si vous ne vous connectez jamais à ce PC à distance",
+  "No longer found at this path": "Introuvable à cet emplacement",
+  "It took {size} when this scan was made. It takes up no space now, so there is nothing to remove.": "Cet élément occupait {size} lors de l'analyse. Il n'occupe plus d'espace, il n'y a donc rien à supprimer.",
+  "It takes up no space now, so there is nothing to remove.": "Il n'occupe plus d'espace, il n'y a donc rien à supprimer.",
+  "This drive is not connected": "Ce lecteur n'est pas connecté",
+  "Podbye cannot tell whether this is still there. Connect the drive and open these results again.": "Podbye ne peut pas savoir si c'est toujours là. Connectez le lecteur et rouvrez ces résultats.",
+  "Only one copy is left": "Il ne reste qu'une copie",
+  "The other copies are no longer where this scan found them, so there is no extra copy to remove.": "Les autres copies ne sont plus là où cette analyse les a trouvées ; il n'y a donc aucune copie en trop à supprimer.",
+  "{n} files no longer there": "{n} fichiers ont disparu",
+  "{n} files no longer there.__one": "{n} fichier a disparu",
+  "One copy": "Une copie",
+  "Offline": "Hors ligne"
 }

@@ -327,7 +327,7 @@ def rebuild_confirmed(path: str, names_in=_names_in) -> bool:
 
 def can_look_deeper(entity: dict) -> bool:
     """True when there is one folder to sample for a detailed answer."""
-    if (entity.get("is_group") or not entity.get("path")
+    if (entity.get("is_group") or not entity.get("path") or entity.get("gone")
             or entity.get("is_dir") is False
             or entity.get("entity_type") == "duplicate_group"
             or file_paths_of(entity)):

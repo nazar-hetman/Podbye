@@ -109,7 +109,8 @@ def prepare(entity: dict) -> dict:
 
 def with_uninstaller(entity: dict, find=None) -> dict:
     """*entity* with the uninstaller Windows lists for its folder, if one is."""
-    if not is_program(entity) or entity.get("risk") == "Protected":
+    if (not is_program(entity) or entity.get("risk") == "Protected"
+            or entity.get("gone")):
         return entity
     if find is None:
         from app.services.uninstall_lookup import find_uninstaller as find
@@ -340,7 +341,7 @@ def can_tick(entity: dict, kept: bool | None = None) -> bool:
     from app.services.uninstaller import uninstaller_is_runnable
     action = entity.get("actionability") or actionability_for_type(
         entity.get("entity_type", ""), normalize_risk(entity.get("risk", "Review")))
-    if (action in ("protected", "kept") or kept
+    if (entity.get("gone") or action in ("protected", "kept") or kept
             or entity.get("entity_type") == "dev_workspace"
             or is_program(entity)
             and uninstaller_is_runnable(entity.get("uninstall_string") or "")):

@@ -57,6 +57,7 @@ from app.models.entity_grouping import (group_entities, group_label,
                                         group_locations, location_label,
                                         owner_key)
 from app.models.reasons import translate_reason
+from app.services.still_there import LAST_COPY, MISSING, OFFLINE
 from app.services.keep_list import (is_kept, kept_root_for, keep as keep_path,
                                     unkeep as unkeep_path, can_keep,
                                     display_name as keep_display_name)
@@ -611,6 +612,8 @@ def _entity_scale_text(entity: dict) -> str:
     time within a day of their modification time, median gap 0.0 days. Printing
     it regardless dresses the modification date up as something it is not.
     """
+    if entity.get("gone"):
+        return ""            # every figure here describes something that is gone
     bits = [entity.get("size", "") or _format_size(entity.get("size_bytes", 0))]
     files = int(entity.get("file_count", 0) or 0)
     folders = int(entity.get("folder_count", 0) or 0)
@@ -620,6 +623,9 @@ def _entity_scale_text(entity: dict) -> str:
         bits.append(_files_text(files))
     if folders:
         bits.append(_folders_text(folders))
+    if missing := int(entity.get("gone_files", 0) or 0):
+        bits.append(tr_count("{n} files no longer there", missing,
+                             singular="{n} file no longer there", n=missing))
 
     modified = entity.get("first_seen", "")
     accessed = entity.get("last_access", "")
@@ -636,6 +642,8 @@ def _entity_scale_text(entity: dict) -> str:
 
 
 def _entity_contains_text(entity: dict) -> str:
+    if entity.get("gone"):
+        return _gone_lines(entity)[0]
     if entity.get("is_group"):
         return _group_contains_text(entity)
     if entity.get("entity_type") == "duplicate_group":
@@ -738,6 +746,8 @@ def _entity_actionability(entity: dict) -> str:
     Keep long after the scan that produced this dict, and can unmark it just as
     easily, so it is read live from the keep list on every call.
     """
+    if entity.get("gone"):
+        return "missing"
     if is_kept(entity.get("path", "")):
         return "kept"
     return entity.get("actionability") or actionability_for_type(
@@ -752,6 +762,8 @@ def _part_reason_text(entity: dict) -> str:
     same evidence the inspector opens with, so arming something never requires
     a second click to find out what it is.
     """
+    if entity.get("gone"):
+        return _gone_lines(entity)[0]
     if is_kept(entity.get("path", "")):
         root = kept_root_for(entity.get("path", ""))
         leaf = keep_display_name(root)
@@ -776,6 +788,8 @@ def _part_scale_text(entity: dict) -> str:
     A kept path keeps its own sentence: that one is not a repeat, and it is the
     reason the row offers no checkbox.
     """
+    if entity.get("gone"):
+        return _gone_lines(entity)[0]
     if is_kept(entity.get("path", "")):
         return _part_reason_text(entity)
     file_count = int(entity.get("file_count", 0) or 0)
@@ -972,6 +986,25 @@ def _removal_method_text(entity: dict) -> str:
     return tr(method) if method else tr("Review before removing")
 
 
+def _gone_lines(entity: dict) -> tuple[str, str]:
+    """What the Why block says about something that is not there any more."""
+    state = entity.get("gone")
+    if state == LAST_COPY:
+        return (tr("Only one copy is left"),
+                tr("The other copies are no longer where this scan found them, "
+                   "so there is no extra copy to remove."))
+    if state == OFFLINE:
+        return (tr("This drive is not connected"),
+                tr("Podbye cannot tell whether this is still there. Connect the "
+                   "drive and open these results again."))
+    size = entity.get("saved_size", "")
+    return (tr("No longer found at this path"),
+            tr("It took {size} when this scan was made. It takes up no space "
+               "now, so there is nothing to remove.", size=size)
+            if size and size != "—" else
+            tr("It takes up no space now, so there is nothing to remove."))
+
+
 def _why_lines(entity: dict) -> tuple[str, str]:
     """``(first line, second line)`` of the Why block.
 
@@ -979,6 +1012,8 @@ def _why_lines(entity: dict) -> tuple[str, str]:
     what it is looking at, or will not touch it, that leads, because it changes
     how the rest should be read.
     """
+    if entity.get("gone"):
+        return _gone_lines(entity)
     if entity.get("parts_review"):
         return tr(
             "Tools created these folders. Tick the ones you no longer "
@@ -1008,9 +1043,13 @@ def _why_lines(entity: dict) -> tuple[str, str]:
 
 def _verdict_caption(entity: dict) -> str:
     """The words beside the badge: how sure Podbye is of what this is."""
+    if entity.get("gone"):
+        return ""
     if entity.get("is_group"):
         counts = {}
         for part in entity.get("group_parts") or []:
+            if part.get("gone"):
+                continue
             risk = normalize_risk(part.get("risk", "Review"))
             counts[risk] = counts.get(risk, 0) + 1
         return " · ".join(f"{counts[risk]} {tr(risk).lower()}"
@@ -2821,7 +2860,7 @@ class _PreallocDetailPanel(QWidget):
             bin_fit=self._bin_outlook.fit,
             through_windows=(
                 self._windows_apps_cb is not None
-                and _entity_actionability(entity) not in ("protected", "kept")
+                and _entity_actionability(entity) not in ("protected", "kept", "missing")
                 and finding_case.leaves_through_windows(entity)),
             files_chosen=bool(self._file_selection_active and self._checked_files))
 
@@ -3007,7 +3046,7 @@ class _PreallocDetailPanel(QWidget):
             deep=can_look_deeper(entity),
             # A group is a way of listing things. Unless one of them is the
             # folder itself there is nothing an answer could be kept with.
-            can_ask=(self._ask_ai_cb is not None
+            can_ask=(self._ask_ai_cb is not None and not entity.get("gone")
                      and not entity.get("parts_review")
                      and (not is_group or bool(entity.get("has_root", True)))))
 
@@ -3043,7 +3082,7 @@ class _PreallocDetailPanel(QWidget):
         return (entity.get("path", ""), mode,
                 tuple(part.get("path", "") for part in self._generated),
                 bool(entity.get("is_group")), entity.get("name", ""),
-                self._shown_as_parts(),
+                self._shown_as_parts(), entity.get("gone", ""),
                 tuple(excluded_paths(entity)), tuple(file_paths_of(entity)))
 
     def _populate_contents(self, entity: dict):
@@ -3084,6 +3123,9 @@ class _PreallocDetailPanel(QWidget):
         self._contents_file_paths = []
         self._contents_exclude = []
 
+        if entity.get("gone"):
+            self._hide_contents()
+            return
         if entity.get("is_group") and self._parts:
             # A group is the parts listed above and nothing else. Measuring the
             # folder they share put a second, larger total under the first:
@@ -3410,7 +3452,7 @@ class _PreallocDetailPanel(QWidget):
         # Quick Cleanup may select in bulk, not about whether a person may
         # remove one folder they are looking at.
         if (not path or path == "—"
-                or _entity_actionability(entity) in ("protected", "kept")):
+                or _entity_actionability(entity) in ("protected", "kept", "missing")):
             return ""
         # A program's own uninstaller, and only that: recycling the install
         # tree leaves its registry entries behind. Only a program can have one;
@@ -4014,7 +4056,9 @@ class _PreallocDetailPanel(QWidget):
         # second button and the button read as a label. The row above the
         # inspector says the same thing, because two badges disagreeing about
         # one path is what makes a screen untrustworthy.
-        if is_kept(path):
+        if entity.get("gone"):
+            self._risk_badge.set_badge(_gone_badge(entity).upper(), "locked")
+        elif is_kept(path):
             self._risk_badge.set_badge(tr("Kept").upper(), "locked")
         else:
             self._risk_badge.set_badge(tr(risk).upper(), _status_variant(risk))
@@ -4067,7 +4111,7 @@ class _PreallocDetailPanel(QWidget):
         # disabled, with the reason in a tooltip nobody saw.
         self._btn_uninstall.setVisible(destructive == "uninstall")
         self._btn_uninstall.setEnabled(destructive == "uninstall")
-        self._btn_open.setEnabled(has_path)
+        self._btn_open.setEnabled(has_path and entity.get("gone") not in (MISSING, OFFLINE))
         self._btn_copy.setEnabled(has_path)
 
         # The checked state itself comes from the model, through set_armed().
@@ -4081,7 +4125,7 @@ class _PreallocDetailPanel(QWidget):
         # back out, so it says so.
         kept_now = actionability == "kept"
         can_offer = (self._keep_cb is not None and has_path and not is_group
-                     and actionability != "protected"
+                     and actionability not in ("protected", "missing")
                      and (kept_now or can_keep(path)))
         self._btn_keep.setVisible(can_offer)
         # "Remove from Keep" names the list it acts on. "Stop keeping" read as
@@ -4367,7 +4411,11 @@ class ThingRow(QFrame):
         self._thing = thing
         self._name_lbl.setText(thing.get("name") or tr("Unknown"))
         risk = normalize_risk(thing.get("risk", "Review"))
-        self._risk_badge.set_badge(tr(risk), _status_variant(risk))
+        parts = thing.get("parts") or []
+        if parts and all(part.get("gone") for part in parts):
+            self._risk_badge.set_badge(_gone_badge(parts[0]), "locked")
+        else:
+            self._risk_badge.set_badge(tr(risk), _status_variant(risk))
         self._meta_lbl.setText(thing.get("meta", ""))
         self._size_lbl.setText(_format_size(thing.get("size_bytes", 0)))
         self.refresh_armed()
@@ -4494,6 +4542,11 @@ class ThingRow(QFrame):
         self.refresh_armed()
 
 
+def _gone_badge(entity: dict) -> str:
+    return (tr("One copy") if entity.get("gone") == LAST_COPY
+            else tr("Offline") if entity.get("gone") == OFFLINE else tr("Not found"))
+
+
 class PartRow(QFrame):
     """One selectable part in the right pane — the only place arming happens.
 
@@ -4570,7 +4623,9 @@ class PartRow(QFrame):
         self.setToolTip(_part_reason_text(entity))
 
         action = _entity_actionability(entity)
-        if action == "kept":
+        if action == "missing":
+            self._risk_badge.set_badge(_gone_badge(entity), "locked")
+        elif action == "kept":
             # "locked", not a risk colour: Keep is the user's own decision,
             # not a warning about the files. "Kept" because this reports what
             # is true of the path, not what pressing something would do.
@@ -4664,6 +4719,8 @@ def _group_risk(group: dict) -> str:
     entities = list(group.get("members") or [])
     if group.get("root") is not None:
         entities.append(group["root"])
+    # What is gone cannot make the rest any riskier.
+    entities = [e for e in entities if not e.get("gone")] or entities
     worst, worst_idx = "Safe", -1
     for e in entities:
         risk = normalize_risk(e.get("risk", "Review"))
@@ -5156,6 +5213,12 @@ class CategoryDetailView(QFrame):
             f"letter-spacing: 3px; color: {color};"
         )
 
+    def _show_total(self):
+        total_size = sum(e.get("size_bytes", 0) for e in self.entities)
+        self._stats_lbl.setText(tr_count(
+            "// {n} items · {size}", len(self.entities), singular="// {n} item · {size}",
+            n=len(self.entities), size=_format_size(total_size)))
+
     def set_category(self, category: str, entities: list, cap_notice: str = ""):
         """Set the category and entities to display."""
         self._session_context = getattr(self._scan_state, "session_context", None)
@@ -5175,10 +5238,7 @@ class CategoryDetailView(QFrame):
         self._title_lbl.setText(tr(category).upper())
         self._apply_title_color()
 
-        total_size = sum(e.get("size_bytes", 0) for e in entities)
-        self._stats_lbl.setText(tr_count(
-            "// {n} items · {size}", len(entities), singular="// {n} item · {size}",
-            n=len(entities), size=_format_size(total_size)))
+        self._show_total()
 
         ai_analyzed = sum(1 for e in entities if e.get("ai_status") in ("ready", "done"))
         ai_pending = sum(1 for e in entities if e.get("ai_status") in ("pending", "analyzing", "stopping"))
@@ -6360,6 +6420,38 @@ class CategoryDetailView(QFrame):
         elif key == self._inspected_key:
             self._show_detail_sidebar(entity, keep_trail=True)
 
+    def update_presence(self, keys, entities: list):
+        """Rebind the rows in *keys* from *entities*, keeping place and ticks.
+
+        A tick on something that may no longer go is taken away by the model as
+        Podbye's own doing, so it does not read as the user's choice.
+        """
+        changed = {}
+        for entity in entities:
+            if item_key(entity) in keys:
+                if self._session_context is not None:
+                    entity = dict(entity, _session_context=self._session_context)
+                entity = finding_case.prepare(entity)
+                changed[item_key(entity)] = entity
+        if not changed:
+            return
+        self.entities = [changed.get(item_key(e), e) for e in self.entities]
+        rows = self._model.replace_entities(changed)
+        self._model.reset_rows([row for row in rows if not finding_case.can_tick(
+            self._model.get_entity(row))])
+        self._proxy.invalidate()
+        self._show_total()
+        self._refresh_select_all_label()
+        self._rebuild_entity_rows()
+        self._update_selection_display()
+        shown = self._detail_widget._current_entity or {}
+        if self._review_rows or not self._inspected_key:
+            return
+        if shown.get("is_group"):
+            self._inspect_parent()
+        elif self._inspected_key in changed:
+            self._show_detail_sidebar(changed[self._inspected_key], keep_trail=True)
+
     def _part_trail(self) -> list:
         """The crumb over a selected part: the thing it belongs to.
 
@@ -7022,6 +7114,8 @@ class FindingsDashboard(QWidget):
         ss.scan_finished.connect(self._on_scan_finished)
         ss.entities_ready.connect(self._on_entities_ready)
         ss.session_restored.connect(self._on_session_restored)
+        if hasattr(ss, "presence_changed"):
+            ss.presence_changed.connect(self._on_presence_changed)
         ss.skipped_entries_updated.connect(self._on_skipped_updated)
         ss.ui_refresh.connect(self._on_ui_refresh)
         ss.ai_finding_updated.connect(self._on_ai_finding_updated)
@@ -7298,6 +7392,9 @@ class FindingsDashboard(QWidget):
         self._current_category = category
         self._viewed_categories.add(category)
         self._sync_partial_notice()
+        look = getattr(self._scan_state, "look_for_missing", None)
+        if callable(look):
+            look([item_key(entity) for entity in entities])
 
     def open_category(self, category_name: str) -> bool:
         """Open Findings directly to a specific category (called from Analyze category click)."""
@@ -7383,7 +7480,9 @@ class FindingsDashboard(QWidget):
         if self._current_view != "category" or not self._current_category:
             return
         try:
-            entity = item.to_dict() if hasattr(item, "to_dict") else dict(item)
+            as_shown = getattr(self._scan_state, "as_shown", None)
+            entity = (dict(item) if not hasattr(item, "to_dict")
+                      else as_shown(item) if callable(as_shown) else item.to_dict())
         except Exception:
             return
         cat_norm = canonical_category(entity.get("category"))
@@ -7391,6 +7490,16 @@ class FindingsDashboard(QWidget):
             return
         self._category_view.update_entity(entity)
         
+    def _on_presence_changed(self, keys):
+        """Some items are not where the scan found them. Say so in place."""
+        self._last_category_data = None
+        if self._current_view == "category" and self._current_category:
+            self._category_view.update_presence(
+                keys, self._get_entities_for_category(self._current_category)[0])
+        else:
+            self._pending_refresh = True
+            self._do_refresh()
+
     def _do_refresh(self):
         """Perform the actual refresh (called after debounce delay)."""
         if not self._pending_refresh:

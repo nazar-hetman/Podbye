@@ -1533,5 +1533,16 @@
   "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye może używać Kosza tylko na dyskach NTFS, więc tego nie przeniesie.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye usunął zaznaczenia, bo te elementy się zmieniły. Zaznacz to, co nadal chcesz usunąć.",
   "Nothing is ticked, so nothing would be removed.": "Nic nie zaznaczono, więc nic nie zostanie usunięte.",
-  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Może być częścią zdalnego dostępu lub VPN — wyłącz tylko, jeśli nigdy nie łączysz się z tym komputerem zdalnie"
+  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Może być częścią zdalnego dostępu lub VPN — wyłącz tylko, jeśli nigdy nie łączysz się z tym komputerem zdalnie",
+  "No longer found at this path": "Nie ma już nic pod tą ścieżką",
+  "It took {size} when this scan was made. It takes up no space now, so there is nothing to remove.": "Podczas skanowania zajmowało to {size}. Teraz nie zajmuje miejsca, więc nie ma czego usuwać.",
+  "It takes up no space now, so there is nothing to remove.": "Teraz nie zajmuje miejsca, więc nie ma czego usuwać.",
+  "This drive is not connected": "Ten dysk nie jest podłączony",
+  "Podbye cannot tell whether this is still there. Connect the drive and open these results again.": "Podbye nie może ustalić, czy to nadal tam jest. Podłącz dysk i otwórz te wyniki ponownie.",
+  "Only one copy is left": "Została tylko jedna kopia",
+  "The other copies are no longer where this scan found them, so there is no extra copy to remove.": "Pozostałych kopii nie ma już tam, gdzie znalazło je skanowanie, więc nie ma zbędnej kopii do usunięcia.",
+  "{n} files no longer there": "{n} plików już nie ma",
+  "{n} files no longer there.__one": "{n} pliku już nie ma",
+  "One copy": "Jedna kopia",
+  "Offline": "Odłączony"
 }
