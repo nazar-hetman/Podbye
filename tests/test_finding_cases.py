@@ -82,6 +82,29 @@ def test_two_uninstallers_for_one_folder_are_not_guessed_between(runnable):
     assert ul.find_uninstaller("C:/P/X", entries[1].command, entries).entry is entries[1]
 
 
+def test_a_command_windows_no_longer_lists_for_this_folder_is_not_run(runnable):
+    """What the scan recorded, alone or listed for another place, is no match."""
+    command = '"C:\\P\\Acme\\unins.exe"'
+    assert ul.find_uninstaller("C:/P/Acme", command, []) == ul.Match()
+    moved = _listed("Acme", command, "D:\\Acme")
+    assert ul.find_uninstaller("C:/P/Acme", command, [moved]).entry is None
+    launcher = _listed("Suite", '"C:\\P\\Acme\\bin\\setup.exe" /x Acme')
+    assert ul.find_uninstaller("C:/P/Acme", launcher.command, [launcher]).entry is None
+
+
+@pytest.mark.parametrize("reason,label", [
+    ("Installed application from registry: Acme", "Likely"),
+    ("Steam game installation", "Verified")])
+def test_only_a_current_entry_verifies_a_program(runnable, reason, label):
+    app = _app(confidence_label="Verified", risk_reason=reason, uninstall_string="old")
+    entry = _listed("Acme", '"C:\\Program Files\\Acme\\u.exe"')
+    assert fc.with_uninstaller(
+        app, lambda *_: ul.Match(None, 2, True))["confidence_label"] == label
+    changed = fc.with_uninstaller(app, lambda *_: ul.Match(entry, 1, True))
+    assert (changed["confidence_label"], changed["uninstall_string"]) == (
+        "Verified", entry.command)
+
+
 # ── the case decides ──────────────────────────────────────────────
 
 def test_windows_own_folders_are_protected():

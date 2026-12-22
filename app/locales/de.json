@@ -1630,5 +1630,7 @@
   "Identical files on different drives — one may be a backup, so Podbye proposes nothing here": "Identische Dateien auf verschiedenen Laufwerken – eine kann eine Sicherung sein, daher schlägt Podbye hier nichts vor",
   "newest copy": "neueste Kopie",
   "older copy": "ältere Kopie",
-  "same date as the newest": "gleiches Datum wie die neueste"
+  "same date as the newest": "gleiches Datum wie die neueste",
+  "Nothing was started": "Es wurde nichts gestartet",
+  "Windows' app list has changed: this uninstaller is no longer registered for this folder. Look for {name} in Installed apps.": "Die App-Liste von Windows hat sich geändert: Dieses Deinstallationsprogramm ist für diesen Ordner nicht mehr registriert. Suchen Sie {name} unter „Installierte Apps“."
 }

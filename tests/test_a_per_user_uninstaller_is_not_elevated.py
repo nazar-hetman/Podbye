@@ -143,8 +143,10 @@ def test_a_scan_saved_before_beta9_keeps_the_elevated_launch():
 def test_deep_uninstall_elevates_only_what_needs_it(qapp, monkeypatch, real_exe, scope, elevated):
     from PySide6.QtWidgets import QMessageBox
     from app.screens import findings_dashboard as fd
-    from app.services import uninstaller
+    from app.services import uninstall_lookup, uninstaller
     calls, questions = [], []
+    monkeypatch.setattr(uninstall_lookup, "_read_registry", lambda: [
+        uninstall_lookup._make("App", f'"{real_exe}"', scope, "C:/x")])
 
     def fake_launch(command, _executor=None, *, elevate=True):
         calls.append(elevate)

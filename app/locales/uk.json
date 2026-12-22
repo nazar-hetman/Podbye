@@ -1726,7 +1726,7 @@
   "Look inside before you decide.": "Загляньте всередину, перш ніж вирішувати.",
   "Scan this location again first.": "Спершу проскануйте це місце ще раз.",
   "Installed software. If you don't need it, run its uninstaller.": "Встановлена програма. Якщо вона не потрібна, запустіть її деінсталятор.",
-  "Looks like installed software. If you don't need it, remove it through Installed apps.": "Схоже на встановлену програму. Якщо вона не потрібна, вилучіть її через «Установлені програми».",
+  "Looks like installed software. If you don't need it, remove it through Installed apps.": "Схоже на встановлену програму. Якщо вона не потрібна, вилучіть її через «Інстальовані програми».",
   "Looks like installed software. If you don't need it, run the uninstaller in its folder.": "Схоже на встановлену програму. Якщо вона не потрібна, запустіть деінсталятор у її папці.",
   "A program without an uninstaller. If you don't need it, check its folder for your own files first.": "Програма без деінсталятора. Якщо вона не потрібна, спершу перевірте, чи немає в її папці ваших файлів.",
   "Your project. Keep it, and clear only the parts tools made.": "Ваш проєкт. Збережіть його й очистьте лише те, що створили інструменти.",
@@ -1745,7 +1745,7 @@
   "The AI says to keep this, Podbye's rules say it can go.": "ШІ радить це залишити, а за правилами Podbye його можна вилучити.",
   "The AI takes this for an installed program, Podbye's rules do not.": "ШІ вважає це встановленою програмою, а правила Podbye — ні.",
   "The AI says only parts of this can go, Podbye's rules say all of it can.": "ШІ каже, що вилучити можна лише частину, а за правилами Podbye — усе.",
-  "Belongs to an installed app. If you don't need the app, uninstall it through Installed apps.": "Належить установленій програмі. Якщо вона не потрібна, вилучіть її через «Установлені програми».",
+  "Belongs to an installed app. If you don't need the app, uninstall it through Installed apps.": "Належить установленій програмі. Якщо вона не потрібна, вилучіть її через «Інстальовані програми».",
   "Looks like installed software, but Windows does not list it. Check its folder for your own files first.": "Схоже на встановлену програму, але Windows її не показує. Спершу перевірте, чи немає в папці ваших файлів.",
   "Tick what you no longer need. Your source files are not listed.": "Позначте те, що вже не потрібне. Ваших вихідних файлів тут немає.",
   "Safe to remove, but Podbye cannot put it in the Recycle Bin.": "Можна безпечно вилучити, але Podbye не може перемістити це в Кошик.",
@@ -1902,5 +1902,7 @@
   "Identical files on different drives — one may be a backup, so Podbye proposes nothing here": "Однакові файли на різних дисках — один може бути резервною копією, тож Podbye тут нічого не пропонує",
   "newest copy": "найновіша копія",
   "older copy": "старіша копія",
-  "same date as the newest": "та сама дата, що й у найновішої"
+  "same date as the newest": "та сама дата, що й у найновішої",
+  "Nothing was started": "Нічого не запущено",
+  "Windows' app list has changed: this uninstaller is no longer registered for this folder. Look for {name} in Installed apps.": "Список програм Windows змінився: цей деінсталятор більше не зареєстровано для цієї теки. Знайдіть {name} у «Інстальованих програмах»."
 }

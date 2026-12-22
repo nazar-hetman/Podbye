@@ -5986,9 +5986,25 @@ class CategoryDetailView(QFrame):
             )
             return
 
+        # The list is read again here: since these results were shown, the
+        # program may have been removed, moved or replaced by another version.
+        from app.services import uninstall_lookup
+        uninstall_lookup.reset_cache()
+        entry = uninstall_lookup.find_uninstaller(
+            entity.get("path", ""), uninstall_cmd).entry
+        if entry is None or entry.command != uninstall_cmd:
+            QMessageBox.information(
+                self, tr("Nothing was started"),
+                tr("Windows' app list has changed: this uninstaller is no longer "
+                   "registered for this folder. Look for {name} in Installed "
+                   "apps.").format(name=name))
+            self.update_entity(entity)
+            return
+        name = entry.name or name
+
         # Installed for this account only (HKCU): no administrator needed,
         # and elevating would run it as whoever approves the prompt.
-        per_user = entity.get("uninstall_scope") == "user"
+        per_user = entry.scope == "user"
         if per_user:
             question = tr("Run the official uninstaller for {name}?\n\n"
                           "This launches the application's own uninstaller. It "

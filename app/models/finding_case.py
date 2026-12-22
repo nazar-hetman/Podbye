@@ -292,7 +292,12 @@ def with_uninstaller(entity: dict, find=None) -> dict:
         changed["uninstall_scope"] = found.scope or entity.get("uninstall_scope", "")
         # Listed by Windows is what "verified" means for a program.
         changed["confidence_label"] = "Verified"
-    elif not match.listed and not match.inside:
+    elif (changed.get("confidence_label") == "Verified"
+          and _reason_key(entity).startswith("Installed application from registry")):
+        # The scan verified it by an entry this folder does not have now, or
+        # by that of a program somewhere inside it.
+        changed["confidence_label"] = "Likely"
+    if not found and not match.listed and not match.inside:
         path = entity.get("path", "")
         changed["own_uninstaller"] = own_uninstaller(path)
         if (not changed["own_uninstaller"] and holds_no_program(path)

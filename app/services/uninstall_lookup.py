@@ -132,6 +132,10 @@ def find_uninstaller(path: str, stored_command: str = "",
     uninstall Office. A command that lives in the folder but whose entry names
     a different location is not this folder's either; that is how every Steam
     game registers steam.exe, and one of them names no location at all.
+
+    *stored_command* is what the scan recorded. It only chooses between several
+    entries for this very folder. Taken on its own it would run what Windows no
+    longer lists, or lists for another place.
     """
     folder = _norm(path)
     if folder.count("/") < 1:
@@ -152,8 +156,4 @@ def find_uninstaller(path: str, stored_command: str = "",
     stored = next((e for e in exact if e.command == stored_command), None)
     if stored or len(exact) == 1:
         return Match(stored or exact[0], count, True)
-    if (stored_command and count <= 1 and "://" not in stored_command
-            and uninstaller_is_runnable(stored_command)):
-        known = next((e for e in entries if e.command == stored_command), None)
-        return Match(known or Entry("", stored_command, ""), count, True)
     return Match(None, count, listed)
