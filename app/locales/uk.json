@@ -1892,5 +1892,8 @@
   "Its name and path match no kind of program Podbye knows.": "Назва й шлях не збігаються з жодним відомим Podbye видом програм.",
   "Turning it off only stops it opening at sign-in. Nothing is uninstalled, and you can turn it on again here.": "Після вимкнення вона лише не відкриватиметься під час входу. Нічого не видаляється, і тут її можна ввімкнути знову.",
   "It opens only when you start it. Turn it on to let Windows open it at sign-in again.": "Відкривається, лише коли ви її запускаєте. Увімкніть, щоб Windows знову відкривала її під час входу.",
-  "Programs make these files again when they need them, so their next start can be slower.": "Програми створюють ці файли знову за потреби, тож наступний запуск може бути повільнішим."
+  "Programs make these files again when they need them, so their next start can be slower.": "Програми створюють ці файли знову за потреби, тож наступний запуск може бути повільнішим.",
+  "Nothing was changed: another program is registered under this name now. Check what it is first.": "Нічого не змінено: під цією назвою тепер зареєстровано іншу програму. Спершу з'ясуйте, що це.",
+  "Nothing was changed: Windows no longer lists this entry.": "Нічого не змінено: у Windows цього запису вже немає.",
+  "Nothing was changed: Podbye could not read the startup list again.": "Нічого не змінено: Podbye не вдалося перечитати список автозапуску."
 }

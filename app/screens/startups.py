@@ -22,7 +22,7 @@ from app.models.risk import RISK_ORDER
 # never refuse to. Everything Windows or a vendor owns is Review with a reason
 # that says so. RISK_ORDER stays as Findings' vocabulary.
 STARTUP_RISK_ORDER = tuple(r for r in RISK_ORDER if r != "Protected")
-from app.models.ai_answers import DETAILED, QUICK, land, stand_in
+from app.models.ai_answers import DETAILED, QUICK, is_stand_in, land, stand_in
 from app.models.startup_entry import StartupEntry
 from app.widgets.controls import (ElidedLabel, ToggleSwitch,
                                   restyle_needed, style_container)
@@ -1337,6 +1337,7 @@ class StartupsScreen(QWidget):
         # Rows are rebound, not rebuilt — see _rebuild_entry_list. The pool
         # outlives every filter change and every re-analysis.
         self._row_pool: list = []
+        self._summary_labels: list = []     # (number, unit) of each card
         # Set the first time the page is opened, so a detection that finds
         # nothing does not restart on every visit.
         self._first_detection_started = False
@@ -1483,24 +1484,38 @@ class StartupsScreen(QWidget):
         self._scroll.setWidget(content)
         self._reapply_filters(initial=True)
 
-    def _build_summary(self, layout: QVBoxLayout):
+    def _summary_figures(self) -> list:
+        """(number, what it counts) for each card, in their order."""
         entries = self._entries
         total = len(entries)
         enabled = sum(1 for e in entries if e.enabled)
         needs_review = sum(1 for e in entries if e.risk == "Review")
         optional_count = sum(1 for e in entries if e.risk == "Optional")
 
+        return [(str(total), tr("detected")),
+                (str(enabled), tr("of {total}", total=total)),
+                (str(needs_review), tr("need review")),
+                (str(optional_count), tr("manual launch is fine"))]
+
+    def _refresh_summary(self):
+        """The cards count the same list the rows are drawn from."""
+        for (number, unit), (value, said) in zip(self._summary_labels,
+                                                 self._summary_figures()):
+            number.setText(value)
+            unit.setText(said)
+
+    def _build_summary(self, layout: QVBoxLayout):
         p = get_palette()
         cards_row = QHBoxLayout()
         cards_row.setSpacing(8)
+        self._summary_labels = []
 
-        for hdr, val, unit, color in [
-            (tr("TOTAL ENTRIES"), str(total), tr("detected"), ""),
-            (tr("ENABLED"), str(enabled), tr("of {total}", total=total), ""),
-            (tr("NEEDS REVIEW"), str(needs_review),
-             tr("need review"), p.get("review", "#d8b46a")),
-            (tr("OPTIONAL AT STARTUP"), str(optional_count), tr("manual launch is fine"), p.get("accent", "#7ab8d4")),
-        ]:
+        for (hdr, color), (val, unit) in zip([
+            (tr("TOTAL ENTRIES"), ""),
+            (tr("ENABLED"), ""),
+            (tr("NEEDS REVIEW"), p.get("review", "#d8b46a")),
+            (tr("OPTIONAL AT STARTUP"), p.get("accent", "#7ab8d4")),
+        ], self._summary_figures()):
             card = Panel()
             cl = card.with_layout(vertical=True, margins=(14, 10, 14, 10), spacing=2)
 
@@ -1524,6 +1539,7 @@ class StartupsScreen(QWidget):
             vrow.addWidget(u)
             vrow.addStretch()
             cl.addLayout(vrow)
+            self._summary_labels.append((n, u))
             cards_row.addWidget(card, stretch=1)
 
         layout.addLayout(cards_row)
@@ -1823,6 +1839,13 @@ class StartupsScreen(QWidget):
         if not selected_visible:
             self._selected_key = None
             self._clear_detail_sidebar()
+            return
+        # The list may have been read again since the panel was filled. What it
+        # says, and the entry its switch acts on, must be the row's own.
+        selected = next(e for e in self._filtered if e.key == self._selected_key)
+        panel = getattr(self._right_sidebar, "detail_widget", None)
+        if panel is not None and panel._current_entry is not selected:
+            self._right_sidebar.set_entry(selected)
 
     def _select_entry(self, key: str):
         entry = next((e for e in self._filtered if e.key == key), None)
@@ -1872,12 +1895,16 @@ class StartupsScreen(QWidget):
         """
         from app.services import startup_control as sc
 
+        if sc.is_supported(entry.source) and not self._still_registered(entry):
+            return
         code, detail = sc.set_enabled(entry, enable)
         if code == sc.OK:
             confirmed = sc.read_state(entry)
             if confirmed is not None:
                 entry.enabled = confirmed
             self._refresh_one_entry(entry)
+            self._refresh_summary()
+            self._reapply_filters()
             return
 
         if code == sc.UNSUPPORTED:
@@ -1895,6 +1922,38 @@ class StartupsScreen(QWidget):
         panel = getattr(self._right_sidebar, "detail_widget", None)
         if panel is not None:
             panel._change_note.setText(message)
+
+    def _still_registered(self, entry) -> bool:
+        """True when Windows still has *entry* as it was shown.
+
+        Windows switches a registration by its name, whatever program is behind
+        it by now. So the list is read again at the click. When something else
+        answers to that name, or nothing does, the new list is shown and
+        nothing is changed.
+        """
+        from app.services.startup_detector import detect_startup_entries
+        try:
+            found = detect_startup_entries()
+        except Exception:
+            found = None
+        if found is not None:
+            if any(e.identity == entry.identity for e in found):
+                return True
+            self._show_found(found)
+        panel = getattr(self._right_sidebar, "detail_widget", None)
+        if panel is not None:
+            note = (tr("Nothing was changed: another program is registered under "
+                       "this name now. Check what it is first.")
+                    if found and any(e.key == entry.key for e in found) else
+                    tr("Nothing was changed: Windows no longer lists this entry.")
+                    if found is not None else
+                    tr("Nothing was changed: Podbye could not read the startup "
+                       "list again."))
+            if panel._current_entry is None:
+                panel._publisher_lbl.setText(note)
+            else:
+                panel._change_note.setText(note)
+        return False
 
     def _refresh_one_entry(self, entry):
         """Redraw the row and the inspector for one entry, in place."""
@@ -2065,18 +2124,19 @@ class StartupsScreen(QWidget):
         except Exception:
             return                      # a refresh nobody asked for must not break the page
 
-        # Carry the AI work across for entries that are still here. Matching is
-        # by key, which is what the row widgets and the selection are keyed on.
-        self._carry_answers(found)
+        self._show_found(found)
 
+    def _show_found(self, found: list):
+        """Put a new reading of the list on screen, with everything drawn from
+        the old one: answers, cards, rows and the open entry.
+
+        Nothing is cleared first: the rows on screen are replaced by the
+        rebuilt list, so reopening does not blank a list mid-read.
+        """
+        self._carry_answers(found)
         self._entries = found
-        # Nothing is cleared first: the rows on screen are replaced by the
-        # rebuilt list, so reopening does not blank a list mid-read.
+        self._refresh_summary()
         self._reapply_filters()
-        # The selected entry may have been uninstalled between visits.
-        if self._selected_key and self._selected_key not in {e.key for e in self._entries}:
-            self._selected_key = None
-            self._clear_detail_sidebar()
 
     _AI_FIELDS = ("ai_status", "ai_explanation", "ai_error", "ai_language",
                   "ai_detailed")
@@ -2087,10 +2147,10 @@ class StartupsScreen(QWidget):
         Not when the entry starts something else now: an answer about the old
         program under the same name would vouch for the new one.
         """
-        previous = {e.key: e for e in self._entries}
+        previous = {e.identity: e for e in self._entries}
         for entry in found:
-            old = previous.get(entry.key)
-            if old is None or (old.command, old.path) != (entry.command, entry.path):
+            old = previous.get(entry.identity)
+            if old is None:
                 continue
             for name in self._AI_FIELDS:
                 setattr(entry, name, getattr(old, name))
@@ -2181,7 +2241,7 @@ class StartupsScreen(QWidget):
             return "no-model"
         for old in self._live_workers():
             if old.isRunning() and any(
-                    e is entry or detailed and getattr(e, "_detail_of", None) is entry
+                    e.identity == entry.identity and (detailed or not is_stand_in(e))
                     for e in old._entries):
                 old.cancel()
         # Queued until the worker holds the AI slot; it says "analyzing" when
@@ -2211,15 +2271,36 @@ class StartupsScreen(QWidget):
         worker.deleteLater()
         self.background_work_changed.emit()
 
-    def _on_ai_entry_updated(self, entry: StartupEntry):
-        entry = land(entry)
-        # The list may have been read again while the model was answering, and
-        # then the answer belongs to the entry that replaced this one.
-        current = next((e for e in self._entries if e.key == entry.key), entry)
-        if current is not entry:
-            for name in self._AI_FIELDS:
-                setattr(current, name, getattr(entry, name))
-            entry = current
+    def _asked_again(self, item: StartupEntry) -> bool:
+        """True when a later request for the same answer is under way."""
+        newest = None
+        for worker in self._live_workers():         # in the order they started
+            if worker._cancel.is_set():
+                continue
+            for other in worker._entries:
+                if (other.identity == item.identity
+                        and is_stand_in(other) == is_stand_in(item)):
+                    newest = other
+        return newest is not None and newest is not item
+
+    def _on_ai_entry_updated(self, item: StartupEntry):
+        """Give an answer, or word of one, to the entry it was asked about.
+
+        The list may have been read again while the model was answering. The
+        same entry is then another object, and takes over the one answer that
+        was asked for. An entry that is gone, or starts something else now,
+        gets nothing.
+        """
+        if self._asked_again(item):
+            return
+        entry = next((e for e in self._entries if e.identity == item.identity), None)
+        if entry is None:
+            return
+        asked = land(item)
+        if asked is not entry:
+            for name in (("ai_detailed",) if is_stand_in(item) else
+                         ("ai_status", "ai_explanation", "ai_error", "ai_language")):
+                setattr(entry, name, getattr(asked, name))
         row = self._row_widgets.get(entry.key)
         if row is not None:
             row.update_entry(entry)

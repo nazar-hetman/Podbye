@@ -61,6 +61,17 @@ class StartupEntry:
         return f"{self.source}|{self.name.lower()}"
 
     @property
+    def identity(self) -> tuple:
+        """What has to match before anything said or done about one reading of
+        this entry may be carried to another: same registration, same program.
+
+        ``key`` names the registration. An installer can put another program
+        behind it, and an answer or a switch meant for the old one must not
+        reach the new one.
+        """
+        return self.key, self.command, self.path
+
+    @property
     def status_label(self) -> str:
         return "Enabled" if self.enabled else "Disabled"
 

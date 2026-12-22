@@ -1895,5 +1895,8 @@
   "Its name and path match no kind of program Podbye knows.": "Son nom et son chemin ne correspondent à aucun type de programme connu de Podbye.",
   "Turning it off only stops it opening at sign-in. Nothing is uninstalled, and you can turn it on again here.": "La désactivation empêche seulement l'ouverture à la connexion. Rien n'est désinstallé, et vous pouvez la réactiver ici.",
   "It opens only when you start it. Turn it on to let Windows open it at sign-in again.": "Il ne s'ouvre que lorsque vous le lancez. Activez-le pour que Windows l'ouvre à nouveau à la connexion.",
-  "Programs make these files again when they need them, so their next start can be slower.": "Les programmes recréent ces fichiers au besoin ; leur prochain démarrage peut donc être plus lent."
+  "Programs make these files again when they need them, so their next start can be slower.": "Les programmes recréent ces fichiers au besoin ; leur prochain démarrage peut donc être plus lent.",
+  "Nothing was changed: another program is registered under this name now. Check what it is first.": "Rien n'a été modifié : un autre programme est maintenant enregistré sous ce nom. Vérifiez d'abord ce que c'est.",
+  "Nothing was changed: Windows no longer lists this entry.": "Rien n'a été modifié : Windows ne répertorie plus cette entrée.",
+  "Nothing was changed: Podbye could not read the startup list again.": "Rien n'a été modifié : Podbye n'a pas pu relire la liste de démarrage."
 }

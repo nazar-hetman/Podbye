@@ -1644,5 +1644,8 @@
   "Its name and path match no kind of program Podbye knows.": "Nazwa i ścieżka nie pasują do żadnego rodzaju programu znanego Podbye.",
   "Turning it off only stops it opening at sign-in. Nothing is uninstalled, and you can turn it on again here.": "Wyłączenie tylko zapobiega otwieraniu przy logowaniu. Nic nie jest odinstalowywane i można to tu ponownie włączyć.",
   "It opens only when you start it. Turn it on to let Windows open it at sign-in again.": "Otwiera się tylko po ręcznym uruchomieniu. Włącz, aby Windows znów otwierał go przy logowaniu.",
-  "Programs make these files again when they need them, so their next start can be slower.": "Programy tworzą te pliki ponownie w razie potrzeby, więc następne uruchomienie może być wolniejsze."
+  "Programs make these files again when they need them, so their next start can be slower.": "Programy tworzą te pliki ponownie w razie potrzeby, więc następne uruchomienie może być wolniejsze.",
+  "Nothing was changed: another program is registered under this name now. Check what it is first.": "Nic nie zmieniono: pod tą nazwą jest teraz zarejestrowany inny program. Najpierw sprawdź, co to jest.",
+  "Nothing was changed: Windows no longer lists this entry.": "Nic nie zmieniono: w systemie Windows nie ma już tego wpisu.",
+  "Nothing was changed: Podbye could not read the startup list again.": "Nic nie zmieniono: Podbye nie mógł ponownie odczytać listy autostartu."
 }
