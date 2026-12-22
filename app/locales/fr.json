@@ -1889,5 +1889,6 @@
   "Nothing is being read.": "Aucune lecture en cours.",
   "Reading {path}": "Lecture de {path}",
   "Compare {drive} too": "Comparer aussi {drive}",
-  "Duplicate comparison · {drive} {percent}%": "Comparaison de doublons · {drive} {percent}%"
+  "Duplicate comparison · {drive} {percent}%": "Comparaison de doublons · {drive} {percent}%",
+  "Outside {folder}": "Hors de {folder}"
 }

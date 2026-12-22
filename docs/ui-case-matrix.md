@@ -209,8 +209,29 @@ counted above, are folders left by Podbye's own test runs.
 
 A folder that holds one folder is passed through until there is more than one
 thing, and the panel names the place: "in 1.0\msvc_x86_64". Findings with a row
-of their own do not count as a second thing. A second child stops it, however
-small, so MEmu still shows one row of 40.1 GB beside 78 MB of other data.
+of their own do not count as a second thing.
+
+A folder that holds 90% of the whole is opened as well, and what lies beside it
+becomes the last row. MEmu now lists "MemuHyperv VMs 36.2 GB, image 3.7 GB,
+Other, Outside MEmu 78 MB". Measured on 313 folders of the all-drives scan:
+
+| Opened from | Folders opened | Still one row with 90% or more | Most in the "Outside" row |
+|---|---|---|---|
+| never (before) | 0 | 100 | none |
+| 95% | 41 | 69 | 5% |
+| **90%** | 54 | 55 | 9% |
+| 80% | 73 | 55 | 19% |
+
+Below 90% more folders open but no more of the one-row lists go away. The share
+is of the whole folder at every level, not of the level above.
+
+It stops where the next level says less:
+
+- A folder of many small files is not opened. "photos 16.5 GB" would have become
+  "Other 15.5 GB".
+- A part with a name of its own, such as Steam's "Installed games", stays closed.
+- A walk that ran out of time opens nothing, because the biggest folder so far
+  may be nothing special.
 
 ### One line per button
 

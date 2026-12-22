@@ -1886,5 +1886,6 @@
   "Nothing is being read.": "Зараз нічого не читається.",
   "Reading {path}": "Читається {path}",
   "Compare {drive} too": "Порівняти й {drive}",
-  "Duplicate comparison · {drive} {percent}%": "Порівняння дублікатів · {drive} {percent}%"
+  "Duplicate comparison · {drive} {percent}%": "Порівняння дублікатів · {drive} {percent}%",
+  "Outside {folder}": "Поза {folder}"
 }

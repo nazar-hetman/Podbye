@@ -122,8 +122,9 @@ def test_a_rule_matches_relative_to_the_entity(tmp_path):
 def test_the_tail_is_rolled_into_one_row(tmp_path):
     root = tmp_path / "many"
     root.mkdir()
-    (root / "big").mkdir()
-    (root / "big" / "f").write_bytes(b"x" * 10_000)
+    for name in ("big", "bigger"):        # one alone would be opened instead
+        (root / name).mkdir()
+        (root / name / "f").write_bytes(b"x" * 5_000)
     for i in range(12):
         sub = root / f"tiny{i}"
         sub.mkdir()

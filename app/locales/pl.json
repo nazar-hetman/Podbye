@@ -1638,5 +1638,6 @@
   "Nothing is being read.": "Nic nie jest odczytywane.",
   "Reading {path}": "Odczyt: {path}",
   "Compare {drive} too": "Porównaj też {drive}",
-  "Duplicate comparison · {drive} {percent}%": "Porównywanie duplikatów · {drive} {percent}%"
+  "Duplicate comparison · {drive} {percent}%": "Porównywanie duplikatów · {drive} {percent}%",
+  "Outside {folder}": "Poza {folder}"
 }

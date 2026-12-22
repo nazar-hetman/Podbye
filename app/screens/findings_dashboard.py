@@ -3775,7 +3775,7 @@ class _PreallocDetailPanel(QWidget):
                 meta.append(tr("PARTIAL"))
         if contents.inside and not measuring:
             # "1.0" alone was the whole list for gstreamer. The rows are from
-            # the first folder with more than one thing in it, named here.
+            # the folder that holds (nearly) everything, named here.
             meta.append(tr("in {folder}", folder=contents.inside.replace("/", os.sep)))
         if is_files or is_items:
             listed = contents.deeper + sum(not r.residual for r in contents.rows)

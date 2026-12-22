@@ -240,11 +240,63 @@ def test_a_single_subfolder_is_passed_through(tmp_path):
     assert all((tmp_path / r.path[len(str(tmp_path)) + 1:]).is_dir() for r in found.rows)
 
 
-def test_a_file_beside_the_folder_stops_there(tmp_path):
+def test_what_counts_beside_the_folder_stops_there(tmp_path):
     _fill(tmp_path / "1.0", bin=700, lib=300)
-    (tmp_path / "readme.txt").write_bytes(b"x" * 100)
+    (tmp_path / "data.bin").write_bytes(b"x" * 150)
     found = walk_contents(str(tmp_path))
-    assert found.inside == "" and {r.label for r in found.rows} == {"1.0", "readme.txt"}
+    assert found.inside == "" and {r.label for r in found.rows} == {"1.0", "data.bin"}
+
+
+def test_a_folder_with_nearly_everything_is_opened(tmp_path):
+    """Real: Microvirt listed "MEmu, 40.1 GB" beside 78 MB."""
+    _fill(tmp_path / "MEmu", VMs=890, image=90)
+    (tmp_path / "MEmu" / "MEmu.exe").write_bytes(b"x" * 15)
+    _fill(tmp_path, hypervisor=5)
+    found = walk_contents(str(tmp_path))
+    assert found.inside == "MEmu"
+    assert [(r.label, r.size_bytes) for r in found.rows] == [
+        ("VMs", 890), ("image", 90), ("MEmu.exe", 15), ("Outside MEmu", 5)]
+    assert found.total_bytes == sum(r.size_bytes for r in found.rows) == 1000
+    assert found.total_files == sum(r.file_count for r in found.rows) == 4
+    assert found.rows[-1].residual and not found.rows[-1].path
+    assert all((tmp_path / r.path[len(str(tmp_path)) + 1:]).exists() for r in found.rows[:-1])
+
+
+def test_the_share_is_of_the_whole_at_every_level(tmp_path):
+    """95% of 95% of 95% is 86%: too much would go into the last line."""
+    here = tmp_path
+    for size in (50, 48, 45):
+        here.mkdir(exist_ok=True)
+        (here / "beside").write_bytes(b"x" * size)
+        here = here / "deeper"
+    _fill(here, a=457, b=400)
+    assert walk_contents(str(tmp_path)).inside == "deeper/deeper"
+
+
+def test_a_folder_of_many_small_files_is_not_opened(tmp_path):
+    """Real: "photos, 16.9 GB" would have become "Other, 15.9 GB"."""
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    for number in range(200):
+        (photos / f"DSC{number}.JPG").write_bytes(b"x" * 10)
+    (tmp_path / "list.txt").write_bytes(b"x")
+    found = walk_contents(str(tmp_path))
+    assert found.inside == "" and found.rows[0].label == "photos"
+
+
+def test_a_named_part_is_never_opened(tmp_path):
+    _fill(tmp_path / "steamapps" / "common" / "Game", data=990)
+    _fill(tmp_path, logs=10)
+    found = walk_contents(str(tmp_path), rules=(("steamapps/common", "Installed games"),))
+    assert [r.label for r in found.rows] == ["Installed games", "logs"]
+
+
+def test_a_walk_cut_short_opens_nothing(tmp_path):
+    _fill(tmp_path / "big", a=900, b=90)
+    _fill(tmp_path, other=5)
+    calls = iter(range(100))
+    found = walk_contents(str(tmp_path), should_stop=lambda: next(calls) >= 4)
+    assert found.truncated and found.inside == ""
 
 
 def test_a_finding_of_its_own_does_not_count_as_a_second_child(tmp_path):

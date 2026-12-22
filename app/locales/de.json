@@ -1614,5 +1614,6 @@
   "Nothing is being read.": "Es wird nichts gelesen.",
   "Reading {path}": "Liest {path}",
   "Compare {drive} too": "Auch {drive} vergleichen",
-  "Duplicate comparison · {drive} {percent}%": "Duplikatvergleich · {drive} {percent}%"
+  "Duplicate comparison · {drive} {percent}%": "Duplikatvergleich · {drive} {percent}%",
+  "Outside {folder}": "Außerhalb von {folder}"
 }
