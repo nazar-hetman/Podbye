@@ -40,6 +40,10 @@ def wait_ui(qapp, check):
 
 
 def snapshot(root, identity="fixture"):
+    # Real files: the comparison looks at each one before it reads any.
+    for name in ("a.bin", "b.bin"):
+        with (root / name).open("wb") as handle:
+            handle.truncate(10 * 1024**2)
     return {"session_id": identity, "target": str(root), "status": "completed",
             "findings": [{"path": str(root / name), "name": name, "size_bytes": 10 * 1024**2}
                          for name in ("a.bin", "b.bin")]}
@@ -92,7 +96,7 @@ def test_active_hash_is_visible_and_timeout_does_not_disown_worker(
     entered, release = Event(), Event()
     reached = []
 
-    def slow_hash(path, should_stop):
+    def slow_hash(path, should_stop, on_read=None):
         reached.append(path)
         entered.set()
         release.wait(4)
@@ -108,7 +112,8 @@ def test_active_hash_is_visible_and_timeout_does_not_disown_worker(
         window._navigate("History")
         qapp.processEvents()
         assert window._is_busy()
-        assert window._sidebar._status_lbl.text() == "Duplicate comparison · 0/2"
+        assert window._sidebar._status_lbl.text().startswith("Duplicate comparison · ")
+        assert not window._duplicate_strip.isHidden()
         assert not analyze.stop_background_work(5)
         assert worker.parent() is analyze and worker.isRunning()
         assert "Stopping duplicate comparison" in window._shell_status_text()
@@ -124,7 +129,7 @@ def test_foreign_session_does_not_receive_a_queued_duplicate_group(
         window, tmp_path, monkeypatch, qapp):
     entered, release = Event(), Event()
 
-    def slow_hash(path, should_stop):
+    def slow_hash(path, should_stop, on_read=None):
         entered.set()
         release.wait(4)
         return "same hash"
@@ -149,7 +154,7 @@ def test_foreign_session_does_not_receive_a_queued_duplicate_group(
 def test_history_timeout_preserves_active_session_and_worker(window, tmp_path, monkeypatch, qapp):
     entered, release = Event(), Event()
 
-    def slow_hash(path, should_stop):
+    def slow_hash(path, should_stop, on_read=None):
         entered.set()
         release.wait(4)
         return None
@@ -212,7 +217,7 @@ for path in paths:
 entered, released, drained = Event(), Event(), Event()
 original_hash = dedup._hash_file
 
-def hash_fixture(path, should_stop):
+def hash_fixture(path, should_stop, on_read=None):
     assert Path(path) in paths
     entered.set()
     if mode in ("active", "cancelled", "finishes-in-dialog"):
@@ -224,7 +229,7 @@ def hash_fixture(path, should_stop):
             time.sleep(.15)
             drained.set()
             return None
-    return original_hash(path, should_stop)
+    return original_hash(path, should_stop, on_read)
 
 dedup._hash_file = hash_fixture
 shown = []

@@ -201,6 +201,7 @@ class AnalyzeScreen(QWidget):
         self._dup_worker = None
         self._dup_context = None
         self._dup_progress = None
+        self._dup_memory = None      # of the last comparison: _start_duplicate_detection
         self._grouping_context = None
         self._start_time = 0.0
         self._selected_folder = ""
@@ -1462,17 +1463,61 @@ class AnalyzeScreen(QWidget):
         return ""
 
     def duplicate_activity(self) -> str:
+        from app.services.duplicate_detector import READING
         from app.services.workers import _is_running
+        from app.widgets.duplicate_strip import drive_name, share
 
-        worker = self._dup_worker
+        worker, progress = self._dup_worker, self._dup_progress
         if worker is None or not _is_running(worker):
             return ""
         if worker.cancel_requested:
             return tr("Stopping duplicate comparison…")
-        if self._dup_progress is not None:
-            done, total = self._dup_progress
-            return tr("Duplicate comparison · {done:,}/{total:,}", done=done, total=total)
-        return tr("Duplicate comparison")
+        if worker.is_paused:
+            return tr("Duplicate comparison paused")
+        if progress is None:
+            return tr("Duplicate comparison")
+        if progress.phase == READING:
+            return tr("Duplicate comparison · {drive} {percent}%",
+                      drive=drive_name(progress.drive), percent=int(100 * share(progress)))
+        return tr("Duplicate comparison · {done:,}/{total:,}",
+                  done=progress.files, total=progress.total_files)
+
+    # What the strip above the screens shows, and what its buttons do.
+
+    def duplicate_work(self) -> tuple:
+        return self._dup_worker, self._dup_progress
+
+    def duplicate_result(self) -> tuple:
+        """(Result, drive asked for, groups it added) for the results on screen."""
+        memory = self._dup_memory
+        if (memory is None or self._scan_state is None
+                or memory["context"] != self._scan_state.session_context):
+            return None, "", 0
+        return memory["result"], memory["asked"], memory["added"]
+
+    def can_compare(self) -> bool:
+        return bool(self._scan_state and self._scan_state.findings
+                    and not self._scan_state.is_running and self._dup_worker is None)
+
+    def pause_duplicates(self, pause: bool):
+        if self._dup_worker is not None:
+            (self._dup_worker.pause if pause else self._dup_worker.resume)()
+            self.duplicate_activity_changed.emit()
+
+    def stop_duplicates(self):
+        self._stop_duplicate_detection()
+
+    def compare_drive(self, drive: str):
+        """Read *drive* as well, which the automatic comparison left out."""
+        result = self.duplicate_result()[0]
+        if result is not None:
+            self._start_duplicate_detection(result.read | {drive}, asked=drive)
+
+    def compare_again(self):
+        """Go on after a stop. What was read before is not read again."""
+        result, asked, _added = self.duplicate_result()
+        if result is not None:
+            self._start_duplicate_detection(result.read, asked=asked)
 
     def _stop_duplicate_detection(self):
         from app.services.workers import _is_running, _request_stop
@@ -1731,8 +1776,12 @@ class AnalyzeScreen(QWidget):
 
         self._start_duplicate_detection()
 
-    def _start_duplicate_detection(self):
-        """Launch DuplicateDetector in background after entity detection completes."""
+    def _start_duplicate_detection(self, include=(), asked: str = ""):
+        """Compare large files in the background, after grouping or on request.
+
+        *include* names the slow drives to read as well. The run that follows a
+        scan has none: reading a USB drive in full is the user's call.
+        """
         if (not self._scan_state or self._dup_worker is not None
                 or getattr(self.window(), "_shutting_down", False)):
             return
@@ -1744,11 +1793,18 @@ class AnalyzeScreen(QWidget):
         store = getattr(self._scan_state, "_settings_store", None)
         if store:
             threshold = store.get("scan/dedup_threshold_mb", 10)
-        self._dup_worker = DuplicateDetector(findings, threshold_mb=threshold, parent=self)
-        self._dup_context = self._scan_state.session_context
+        context = self._scan_state.session_context
+        if self._dup_memory is None or self._dup_memory["context"] != context:
+            self._dup_memory = {"context": context, "known": {}, "result": None,
+                                "asked": "", "added": 0}
+        self._dup_memory["asked"] = asked
+        self._dup_worker = DuplicateDetector(
+            findings, threshold_mb=threshold, parent=self, include=include,
+            known=self._dup_memory["known"])
+        self._dup_context = context
         self._dup_progress = None
         self._dup_worker.log_line.connect(self._feed.add_line)
-        self._dup_worker.group_found.connect(self._on_dup_group_found)
+        self._dup_worker.finished_with.connect(self._on_dup_result)
         self._dup_worker.progress.connect(self._on_dup_progress)
         self._dup_worker.finished.connect(self._on_dup_finished)
         self._dup_worker.start()
@@ -1756,17 +1812,20 @@ class AnalyzeScreen(QWidget):
             self._btn_scan.setEnabled(False)
         self.duplicate_activity_changed.emit()
 
-    def _on_dup_group_found(self, entity):
+    def _on_dup_result(self, result):
+        """Take over what was found, unless other results are open by now."""
         worker = self.sender()
-        if (worker is not None and worker is self._dup_worker and not worker.cancel_requested
-                and self._scan_state is not None
-                and self._scan_state.session_context == self._dup_context
-                and not getattr(self.window(), "_shutting_down", False)):
-            self._scan_state.add_entities([entity])
+        if (worker is None or worker is not self._dup_worker or self._scan_state is None
+                or self._scan_state.session_context != self._dup_context
+                or getattr(self.window(), "_shutting_down", False)):
+            return
+        self._dup_memory["result"] = result
+        self._dup_memory["added"] = self._scan_state.set_duplicate_groups(
+            result.groups, result.sizes)
 
-    def _on_dup_progress(self, done: int, total: int):
+    def _on_dup_progress(self, progress):
         if self.sender() is self._dup_worker and self.duplicate_activity():
-            self._dup_progress = (done, total)
+            self._dup_progress = progress
             self.duplicate_activity_changed.emit()
 
     def _on_dup_finished(self, worker=None):

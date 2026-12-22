@@ -126,3 +126,88 @@ def list_drives() -> list[DriveInfo]:
     except Exception:
         pass
     return out
+
+
+# ── drives that are only read in full when asked ──────────────────
+
+_REMOVABLE, _FIXED, _REMOTE, _OPTICAL = 2, 3, 4, 5      # GetDriveTypeW
+_BUS_KIND = {4: "usb", 7: "usb", 9: "network", 12: "card", 13: "card"}
+
+
+def volume_root(path: str) -> str:
+    """The root of the volume holding *path*: "F:\\", a share, or the folder a
+    drive is mounted in."""
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    plain = drive + os.sep
+    try:
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.kernel32.GetVolumePathNameW(path, buffer, len(buffer)):
+            return buffer.value or plain
+    except (AttributeError, OSError, ValueError):
+        pass
+    return plain
+
+
+def _bus_type(root: str) -> int | None:
+    """How the disk under *root* is connected (STORAGE_BUS_TYPE), or None.
+
+    Windows calls a USB disk "Fixed" as soon as it is not a memory stick, so
+    the drive type alone let a 1 TB USB disk pass for an internal one. The
+    question needs no rights and reads nothing from the disk.
+    """
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    name = ctypes.create_unicode_buffer(64)
+    if not kernel.GetVolumeNameForVolumeMountPointW(
+            ctypes.c_wchar_p(root), name, len(name)):
+        return None
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.DeviceIoControl.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(name.value.rstrip("\\"), 0, 3, None, 3, 0, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        return None
+    try:
+        query = (wintypes.DWORD * 3)(0, 0, 0)       # StorageDeviceProperty
+        answer = ctypes.create_string_buffer(1024)
+        got = wintypes.DWORD()
+        if not kernel.DeviceIoControl(handle, 0x2D1400, query, ctypes.sizeof(query),
+                                      answer, len(answer), ctypes.byref(got), None):
+            return None
+        return int.from_bytes(answer.raw[28:32], "little") if got.value >= 32 else None
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def slow_kind(root: str) -> str:
+    """Why the drive at *root* should not be read in full unasked, or "".
+
+    "usb", "card", "removable", "network", "optical", or "unknown" for a drive
+    Windows would not describe: asking costs a click, guessing wrong costs hours.
+    """
+    if os.name != "nt":
+        return ""
+    if root.startswith("\\\\") or root.startswith("//"):
+        return "network"
+    try:
+        import ctypes
+        kind = ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root))
+        if kind == _REMOTE:
+            return "network"
+        if kind == _OPTICAL:
+            return "optical"
+        bus = _bus_type(root)
+    except (AttributeError, OSError, ValueError):
+        return "unknown"
+    if bus in _BUS_KIND:
+        return _BUS_KIND[bus]
+    if kind == _REMOVABLE:
+        return "removable"
+    return "" if bus is not None and kind in (_FIXED, 6) else "unknown"

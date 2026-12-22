@@ -29,6 +29,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtGui import QFont
 
 from app.fonts import load_fonts, FONT_UI
+from app.widgets.duplicate_strip import DuplicateStrip
 from app.widgets.sidebar import Sidebar
 from app.widgets.topbar import Topbar
 from app.widgets.logo import logo_icon
@@ -159,8 +160,9 @@ class PodbyeWindow(QMainWindow):
 
         A language change reconstructs every screen, and the screens are where
         results that were expensive to produce happen to live. The shared
-        ScanState survives because the window owns it, but two things did not:
+        ScanState survives because the window owns it, but these did not:
 
+        * **What the duplicate comparison read.** Hours, on a USB drive.
         * **Startup entries.** The new screen came up empty, so its showEvent
           re-read the registry and the Startup folders — 285ms of synchronous
           filesystem work inside the switch — and every AI explanation was
@@ -185,6 +187,10 @@ class PodbyeWindow(QMainWindow):
         if entries:
             carried["startups"] = (entries, getattr(startups, "_selected_key", None))
 
+        analyze = screens.get("Analyze")
+        if getattr(analyze, "_dup_memory", None):
+            carried["duplicates"] = analyze._dup_memory
+
         return carried
 
     def _restore_carried_state(self, carried: dict) -> None:
@@ -197,6 +203,7 @@ class PodbyeWindow(QMainWindow):
         if not carried:
             return
         try:
+            self._screens["Analyze"]._dup_memory = carried.get("duplicates")
             entries, selected = carried.get("startups", (None, None))
             startups = self._screens.get("Startups")
             if entries and startups is not None:
@@ -247,6 +254,7 @@ class PodbyeWindow(QMainWindow):
 
         self._topbar = Topbar()
         right.addWidget(self._topbar)
+        strip_place = right.count()
 
         self._stack = QStackedWidget()
         self._screens = {}
@@ -306,6 +314,8 @@ class PodbyeWindow(QMainWindow):
         findings.ai_settings_requested.connect(self._navigate_to_ai_settings)
 
         analyze_screen = self._screens["Analyze"]
+        self._duplicate_strip = DuplicateStrip(analyze_screen)
+        right.insertWidget(strip_place, self._duplicate_strip)
         analyze_screen.duplicate_activity_changed.connect(self._refresh_shell_chrome)
         analyze_screen.duplicate_activity_changed.connect(self._maybe_apply_pending_language)
         analyze_screen.category_clicked.connect(
@@ -415,6 +425,7 @@ class PodbyeWindow(QMainWindow):
             self._sidebar.set_screen(name)
             subtitle = _screen_subtitles().get(name, "")
             self._topbar.set_screen(name, subtitle)
+            self._duplicate_strip.show_on(name)
             if name == "Home":
                 self._screens["Home"].refresh()
             elif name == "History":
@@ -605,6 +616,7 @@ class PodbyeWindow(QMainWindow):
         right = f"MODEL · {model_short or '—'}"
         self._sidebar.update_status(status=self._shell_status_text())
         self._topbar.set_right_text(right)
+        self._duplicate_strip.refresh()
         self._sync_tray()
 
     def _sync_tray(self):

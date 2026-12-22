@@ -491,6 +491,36 @@ class ScanState(QObject):
         self._invalidate_path_index()
         self.ui_refresh.emit()
 
+    def set_duplicate_groups(self, groups: list, sizes: set) -> int:
+        """Put *groups* in place of what was known about files of *sizes*.
+
+        A comparison that read one more drive finds larger versions of groups
+        already listed; adding them would list the same files twice. A group
+        that did not change stays the object it was, with its AI answer.
+        Returns how many groups are new or different.
+        """
+        def copies(entity):
+            return frozenset(row["path"] for row in entity.duplicate_locations)
+
+        new = {copies(group): group for group in groups}
+        kept, same = [], set()
+        for entity in self._entities:
+            if entity.entity_type == "duplicate_group" and any(
+                    row["size_bytes"] in sizes for row in entity.duplicate_locations):
+                found = new.get(copies(entity))
+                if found is None or found.path != entity.path or found.risk != entity.risk:
+                    continue
+                same.add(copies(entity))
+            kept.append(entity)
+        added = [group for key, group in new.items() if key not in same]
+        if not added and len(kept) == len(self._entities):
+            return 0
+        self._entities = kept + added
+        self._entity_dict_dirty = True
+        self._invalidate_path_index()
+        self.ui_refresh.emit()
+        return len(added)
+
     def remove_entities_by_path(self, paths: set, bytes_by_path: dict | None = None) -> int:
         """Remove (or shrink) entities whose files were cleaned.
 
