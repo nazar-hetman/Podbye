@@ -1949,5 +1949,8 @@
   "Nothing here can be deleted.": "Rien ici ne peut être supprimé.",
   "The Recycle Bin can take this now. Nothing was removed.": "La Corbeille peut maintenant l’accepter. Rien n’a été supprimé.",
   "{n} items · {size}": "{n} éléments · {size}",
-  "{n} items · {size}.__one": "{n} élément · {size}"
+  "{n} items · {size}.__one": "{n} élément · {size}",
+  "Checking the Recycle Bin…": "Vérification de la Corbeille…",
+  "You can empty the Recycle Bin when the cleanup is finished.": "Vous pourrez vider la Corbeille une fois le nettoyage terminé.",
+  "You can empty the Recycle Bin when the analysis is finished.": "Vous pourrez vider la Corbeille une fois l’analyse terminée."
 }

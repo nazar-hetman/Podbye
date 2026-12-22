@@ -23,6 +23,8 @@ outlives any screen that started it.
 """
 from __future__ import annotations
 
+import threading
+
 from PySide6.QtCore import QObject, QThread, Signal
 
 from app.i18n import tr
@@ -52,6 +54,7 @@ class _Signaller(QObject):
 
     started = Signal()
     finished = Signal(bool, str)    # ok, message
+    measured = Signal(object)       # (bytes, items)
 
 
 _signaller = _Signaller()
@@ -128,6 +131,53 @@ def wait(timeout_ms: int | None = None) -> bool:
         return bool(_worker.wait(timeout_ms))
     except RuntimeError:
         return True
+
+
+# ── How full it is ────────────────────────────────────────────────
+#
+# Windows opens every entry to answer this. With 6,000 fresh entries the first
+# answer took 40 seconds and later ones 1.1, and it used to be asked on the UI
+# thread: on showing Quick Cleanup, on "Empty Recycle Bin" and after a cleanup.
+# That was the freeze, not the emptying. A plain daemon thread, because nothing
+# is lost when the app closes before the answer comes.
+
+_measuring = threading.Lock()       # held while a measuring thread is running
+_ask_again = threading.Event()
+
+
+def measure() -> None:
+    """Ask how full the bin is. The answer arrives through ``measured``.
+
+    Asking while a query runs repeats it, so a call always gets an answer
+    of its own or one finished at that very moment.
+    """
+    _ask_again.set()
+    if _measuring.acquire(blocking=False):
+        threading.Thread(target=_measure, name="recycle-bin-size", daemon=True).start()
+
+
+def _measure() -> None:
+    from app.services import recycle_bin
+    status = (0, 0)
+    try:
+        while _ask_again.is_set():
+            _ask_again.clear()
+            status = recycle_bin.recycle_bin_status()
+        _signaller.measured.emit(status)
+    except RuntimeError:            # the app is closing
+        pass
+    finally:
+        _measuring.release()
+    if _ask_again.is_set():         # asked between the last check and the release
+        measure()
+
+
+def wait_until_measured(timeout: float = 10.0) -> bool:
+    """Block until no query is running. For tests."""
+    if not _measuring.acquire(timeout=timeout):
+        return False
+    _measuring.release()
+    return True
 
 
 def reset_for_tests() -> None:

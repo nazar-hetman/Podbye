@@ -4,13 +4,17 @@ The operation cannot be cancelled, so the app's job is to say it is happening,
 refuse the things that would race it, and wait for it at shutdown rather than
 tearing down around it.
 """
+import threading
 import time
+from types import SimpleNamespace
 
 import pytest
+from PySide6.QtWidgets import QMessageBox
 
 import app.services.bin_emptier as be
 import app.services.recycle_bin as rb
-from app.screens.quick_cleanup import QuickCleanupScreen, _READY
+from app.screens.quick_cleanup import (
+    QuickCleanupScreen, _CLEANING, _READY, _VERIFYING)
 from app.services.quick_cleanup_detector import QuickCleanupCategory
 
 
@@ -81,6 +85,86 @@ def test_the_readout_returns_when_it_finishes(screen, qapp):
     for _ in range(5):
         qapp.processEvents()
     assert "Emptying" not in screen._bin_lbl.text()
+
+
+# -- asking how full it is never holds the window ----------------
+
+def _measured(qapp):
+    assert be.wait_until_measured()
+    qapp.processEvents()
+
+
+def test_a_slow_answer_does_not_hold_the_window(screen, qapp, monkeypatch):
+    """With 6,000 fresh entries Windows took 40 seconds to answer, on the UI
+    thread. Nothing here waits for it, and the button waits instead."""
+    _measured(qapp)
+    let_go, threads = threading.Event(), []
+
+    def _slow(drive=None):
+        threads.append(threading.current_thread())
+        assert let_go.wait(10)
+        return 7, 3
+
+    asked = []
+    monkeypatch.setattr(rb, "recycle_bin_status", _slow)
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: asked.append(a[2]) or QMessageBox.No)
+    screen._btn_empty_bin.click()       # returns although no answer came yet
+    assert not asked and not screen._btn_empty_bin.isEnabled()
+    assert "Checking" in screen._bin_lbl.text()
+    let_go.set()
+    _measured(qapp)
+    assert len(asked) == 1 and "all 3 items" in asked[0], "asked with an old number"
+    assert threading.main_thread() not in threads
+    assert screen._btn_empty_bin.isEnabled() and not be.is_emptying()
+
+
+def test_two_requests_during_one_query_ask_windows_once_more(qapp, monkeypatch):
+    assert be.wait_until_measured()
+    let_go, calls = threading.Event(), []
+
+    def _slow(drive=None):
+        calls.append(1)
+        assert let_go.wait(10)
+        return len(calls), 1
+
+    monkeypatch.setattr(rb, "recycle_bin_status", _slow)
+    answers = []
+    be.signaller().measured.connect(answers.append)
+    try:
+        be.measure()
+        while not calls:
+            time.sleep(0.001)
+        be.measure()
+        be.measure()
+        let_go.set()
+        _measured(qapp)
+    finally:
+        be.signaller().measured.disconnect(answers.append)
+    assert len(calls) == 2 and answers == [(2, 1)]
+
+
+@pytest.mark.parametrize("work", ["checking", "cleaning", "analysis"])
+def test_the_bin_cannot_be_emptied_while_other_work_runs(screen, qapp, monkeypatch, work):
+    _measured(qapp)
+    assert screen._btn_empty_bin.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: pytest.fail("asked during other work"))
+    state = SimpleNamespace(is_analysis_active=work == "analysis")
+    screen.set_scan_state(state)
+    screen._state = {"checking": _VERIFYING, "cleaning": _CLEANING}.get(work, _READY)
+    screen._update_bin_button()
+    assert not screen._btn_empty_bin.isEnabled()
+    assert "is finished" in screen._bin_note.text()
+    screen._on_empty_recycle_bin()
+    _measured(qapp)
+    assert not be.is_emptying()
+
+    # It ends elsewhere, with no signal to this screen.
+    state.is_analysis_active, screen._state = False, _READY
+    assert screen._bin_timer.isActive()
+    screen._bin_timer.timeout.emit()
+    assert screen._btn_empty_bin.isEnabled() and not screen._bin_timer.isActive()
 
 
 # -- nothing may add to the bin meanwhile -------------------------

@@ -265,6 +265,7 @@ class PodbyeWindow(QMainWindow):
 
         quick_cleanup = QuickCleanupScreen()
         quick_cleanup.set_settings_store(self._settings_store)
+        quick_cleanup.set_scan_state(self._scan_state)
         self._add_screen("Quick Cleanup", quick_cleanup)
 
         analyze = AnalyzeScreen()

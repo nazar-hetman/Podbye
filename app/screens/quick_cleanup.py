@@ -417,9 +417,19 @@ class QuickCleanupScreen(QWidget):
         # back up from is_emptying() on its first refresh.
         from app.services import bin_emptier
         bin_emptier.signaller().finished.connect(self._on_bin_emptied)
+        bin_emptier.signaller().measured.connect(self._on_bin_measured)
+        self._scan_state = None
+        self._bin_known: tuple[int, int] | None = None      # bytes, items
+        self._empty_asked = False       # the button waits for a fresh number
+        self._bin_timer = QTimer(self)
+        self._bin_timer.setInterval(500)
+        self._bin_timer.timeout.connect(self._update_bin_button)
 
     def set_settings_store(self, store):
         self._settings_store = store
+
+    def set_scan_state(self, state):
+        self._scan_state = state
 
     def _confirmations_off(self) -> bool:
         """The user's choice only; never changed here."""
@@ -930,38 +940,78 @@ class QuickCleanupScreen(QWidget):
     def refresh_recycle_bin(self):
         """Show what is sitting in the bin, waiting to actually be freed."""
         from app.services import bin_emptier
-        from app.services.recycle_bin import recycle_bin_status
 
         if bin_emptier.is_emptying():
             # Querying mid-empty returns a number that is already wrong, and
             # showing a falling count invites a second click on a button that
             # is doing the thing already.
+            self._bin_known = None
             self._bin_lbl.setText(tr("Emptying Recycle Bin…"))
-            self._btn_empty_bin.setEnabled(False)
-            self._bin_note.setVisible(False)
-            return
+        else:
+            if self._bin_known is None:
+                self._bin_lbl.setText(tr("Checking the Recycle Bin…"))
+            bin_emptier.measure()
+        self._update_bin_button()
 
-        size_bytes, items = recycle_bin_status()
-        self._bin_bytes = size_bytes
-        has_content = size_bytes > 0 or items > 0
-        self._bin_lbl.setText(
-            tr("{size} · {n:,} items", size=_format_size(size_bytes), n=items)
-            if has_content else tr("Empty"))
-        self._btn_empty_bin.setEnabled(has_content)
-        # The nudge only makes sense when there is something to reclaim.
-        self._bin_note.setVisible(has_content)
-
-    def _on_empty_recycle_bin(self):
-        from PySide6.QtWidgets import QMessageBox
+    def _on_bin_measured(self, status):
         from app.services import bin_emptier
-        from app.services.recycle_bin import recycle_bin_status
-
         if bin_emptier.is_emptying():
             return
+        self._bin_known = size_bytes, items = status
+        self._bin_lbl.setText(
+            tr("{size} · {n:,} items", size=_format_size(size_bytes), n=items)
+            if size_bytes > 0 or items > 0 else tr("Empty"))
+        self._update_bin_button()
+        if self._empty_asked:
+            self._empty_asked = False
+            self._update_bin_button()
+            self._confirm_empty(size_bytes, items)
 
-        size_bytes, items = recycle_bin_status()
-        if not (size_bytes or items):
-            self.refresh_recycle_bin()
+    def _bin_blocked(self) -> str:
+        """Why the bin must not be emptied right now, or ""."""
+        if (self._state in (_VERIFYING, _CLEANING)
+                or self._worker is not None and self._worker.isRunning()):
+            return tr("You can empty the Recycle Bin when the cleanup is finished.")
+        if self._scan_state is not None and self._scan_state.is_analysis_active:
+            return tr("You can empty the Recycle Bin when the analysis is finished.")
+        return ""
+
+    def _update_bin_button(self):
+        from app.services import bin_emptier
+        blocked = self._bin_blocked()
+        has_content = bool(self._bin_known and any(self._bin_known))
+        self._btn_empty_bin.setEnabled(
+            has_content and not blocked and not self._empty_asked
+            and not bin_emptier.is_emptying())
+        # The nudge only makes sense when there is something to reclaim.
+        self._bin_note.setText(blocked or tr(
+            "Cleaning moves files here, which does not free disk space on "
+            "its own. Emptying the bin is what gives the space back — and "
+            "it cannot be undone."))
+        self._bin_note.setVisible(has_content)
+        # Looks again until the other work is over; it ends on other screens.
+        if blocked and self.isVisible():
+            self._bin_timer.start()
+        else:
+            self._bin_timer.stop()
+
+    def _on_empty_recycle_bin(self):
+        """Ask for a fresh number first: the question must name what is lost."""
+        from app.services import bin_emptier
+
+        if bin_emptier.is_emptying() or self._bin_blocked() or self._empty_asked:
+            return
+        self._empty_asked = True
+        self._bin_lbl.setText(tr("Checking the Recycle Bin…"))
+        self._update_bin_button()
+        bin_emptier.measure()
+
+    def _confirm_empty(self, size_bytes: int, items: int):
+        from PySide6.QtWidgets import QMessageBox
+        from app.services import bin_emptier
+
+        # The answer can take a while. Do not ask over another screen.
+        if not (size_bytes or items) or self._bin_blocked() or not self.isVisible():
             return
         # Emptying the whole bin requires confirmation and defaults to No.
         reply = QMessageBox.question(
@@ -974,7 +1024,7 @@ class QuickCleanupScreen(QWidget):
                n=items, size=_format_size(size_bytes)),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
-        if reply != QMessageBox.Yes:
+        if reply != QMessageBox.Yes or self._bin_blocked():
             return
         # Off the UI thread, and owned by the service rather than by this
         # widget: a language change or a screen swap must not be able to end a
@@ -987,6 +1037,7 @@ class QuickCleanupScreen(QWidget):
 
     def _on_bin_emptied(self, ok: bool, message: str):
         """Signalled by the service, possibly on a screen that did not start it."""
+        self._bin_known = None
         self.refresh_recycle_bin()
         self._update_summary()
         if not ok:
@@ -1256,6 +1307,7 @@ class QuickCleanupScreen(QWidget):
         # take a while, so past a brief inline attempt it moves off the UI
         # thread and Clean becomes Cancel meanwhile.
         self._state = _VERIFYING
+        self._update_bin_button()
         self._verify_plan = (plan, all_paths)
         observations = None
         if any(cat.scan_files is not None for _, cat in plan):
@@ -1362,6 +1414,7 @@ class QuickCleanupScreen(QWidget):
                 return
 
         self._state = _CLEANING
+        self._update_bin_button()
         self._cleaning_plan = plan
         self._cleanup_start_time = time.monotonic()
 
@@ -1449,6 +1502,7 @@ class QuickCleanupScreen(QWidget):
             mismatched_count=len(getattr(result, "mismatched", ())),
         )
 
+        self._bin_known = None
         self.refresh_recycle_bin()
         self._right_section_lbl.setText(tr("Results"))
         elapsed_str = f"{elapsed:.0f}s" if elapsed < 60 else f"{elapsed / 60:.1f}m"

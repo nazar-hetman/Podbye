@@ -62,12 +62,16 @@ def test_recoverability_is_not_promised_after_a_permanent_removal(qc_screen, mon
     assert not qc_screen._recovery_lbl.isVisibleTo(qc_screen)
 
 
-def test_emptying_the_bin_says_it_empties_all_of_it(qc_screen, monkeypatch):
+def test_emptying_the_bin_says_it_empties_all_of_it(qc_screen, qapp, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
     asked = []
     monkeypatch.setattr(QMessageBox, "question",
                         lambda *a, **k: asked.append(a) or QMessageBox.No)
+    monkeypatch.setattr(qc_screen, "isVisible", lambda: True)
     qc_screen._on_empty_recycle_bin()
+    from app.services import bin_emptier
+    assert bin_emptier.wait_until_measured()
+    qapp.processEvents()
     text = asked[0][2]
     assert "whole Recycle Bin" in text
     assert "deleted yourself" in text

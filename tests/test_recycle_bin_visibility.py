@@ -90,8 +90,16 @@ def quick(qapp):
     qapp.processEvents()
 
 
+def _refresh(screen, qapp):
+    """The number is asked for off the UI thread."""
+    from app.services import bin_emptier
+    screen.refresh_recycle_bin()
+    assert bin_emptier.wait_until_measured()
+    qapp.processEvents()
+
+
 def test_quick_cleanup_shows_what_is_waiting_in_the_bin(quick, qapp):
-    quick.refresh_recycle_bin()
+    _refresh(quick, qapp)
     qapp.processEvents()
     assert quick._bin_lbl.text().strip(), "the bin figure must not be blank"
 
@@ -99,7 +107,7 @@ def test_quick_cleanup_shows_what_is_waiting_in_the_bin(quick, qapp):
 def test_the_empty_button_is_disabled_when_there_is_nothing_to_empty(quick, qapp, monkeypatch):
     monkeypatch.setattr("app.services.recycle_bin.recycle_bin_status",
                         lambda drive=None: (0, 0))
-    quick.refresh_recycle_bin()
+    _refresh(quick, qapp)
     assert not quick._btn_empty_bin.isEnabled()
     assert quick._bin_note.isHidden(), "no nudge when there is nothing to reclaim"
 
@@ -107,7 +115,7 @@ def test_the_empty_button_is_disabled_when_there_is_nothing_to_empty(quick, qapp
 def test_the_warning_appears_only_when_the_bin_holds_something(quick, qapp, monkeypatch):
     monkeypatch.setattr("app.services.recycle_bin.recycle_bin_status",
                         lambda drive=None: (16 * 1024 ** 3, 795))
-    quick.refresh_recycle_bin()
+    _refresh(quick, qapp)
     qapp.processEvents()
     assert quick._btn_empty_bin.isEnabled()
     assert "16" in quick._bin_lbl.text()

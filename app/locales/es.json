@@ -1689,5 +1689,8 @@
   "Nothing here can be deleted.": "Aquí no se puede eliminar nada.",
   "The Recycle Bin can take this now. Nothing was removed.": "La Papelera ya puede aceptarlo. No se ha eliminado nada.",
   "{n} items · {size}": "{n} elementos · {size}",
-  "{n} items · {size}.__one": "{n} elemento · {size}"
+  "{n} items · {size}.__one": "{n} elemento · {size}",
+  "Checking the Recycle Bin…": "Comprobando la Papelera…",
+  "You can empty the Recycle Bin when the cleanup is finished.": "Podrás vaciar la Papelera cuando termine la limpieza.",
+  "You can empty the Recycle Bin when the analysis is finished.": "Podrás vaciar la Papelera cuando termine el análisis."
 }

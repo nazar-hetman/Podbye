@@ -1946,5 +1946,8 @@
   "Nothing here can be deleted.": "Тут нічого не можна видалити.",
   "The Recycle Bin can take this now. Nothing was removed.": "Тепер Кошик може це вмістити. Нічого не видалено.",
   "{n} items · {size}": "Елементів: {n} · {size}",
-  "{n} items · {size}.__one": "{n} елемент · {size}"
+  "{n} items · {size}.__one": "{n} елемент · {size}",
+  "Checking the Recycle Bin…": "Перевіряємо Кошик…",
+  "You can empty the Recycle Bin when the cleanup is finished.": "Очистити Кошик можна буде після завершення прибирання.",
+  "You can empty the Recycle Bin when the analysis is finished.": "Очистити Кошик можна буде після завершення аналізу."
 }

@@ -1698,5 +1698,8 @@
   "Nothing here can be deleted.": "Niczego tutaj nie można usunąć.",
   "The Recycle Bin can take this now. Nothing was removed.": "Kosz może to teraz przyjąć. Niczego nie usunięto.",
   "{n} items · {size}": "Elementy: {n} · {size}",
-  "{n} items · {size}.__one": "{n} element · {size}"
+  "{n} items · {size}.__one": "{n} element · {size}",
+  "Checking the Recycle Bin…": "Sprawdzanie Kosza…",
+  "You can empty the Recycle Bin when the cleanup is finished.": "Kosz można opróżnić po zakończeniu czyszczenia.",
+  "You can empty the Recycle Bin when the analysis is finished.": "Kosz można opróżnić po zakończeniu analizy."
 }
