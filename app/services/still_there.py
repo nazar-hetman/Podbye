@@ -14,13 +14,15 @@ from typing import NamedTuple
 THERE = ""
 MISSING = "missing"          # Windows says there is nothing at this path
 OFFLINE = "offline"          # its drive is not connected, so nobody can say
-LAST_COPY = "last_copy"      # duplicates, with one copy or none left to spare
+LAST_COPY = "last_copy"      # duplicates, of which a single copy is left
+KEEPER_GONE = "keeper_gone"  # duplicates, but the plan of which to keep is void
 
 
 class Presence(NamedTuple):
     state: str = THERE
     gone: frozenset = frozenset()    # of the files a list names, those missing
     left_bytes: int = 0              # what the others take on disk now
+    offline: frozenset = frozenset()    # copies on a drive that is not connected
 
 
 def look(path: str, drives: dict | None = None) -> str:
@@ -59,23 +61,62 @@ def answer(asked: tuple, drives: dict) -> Presence:
     _key, path, files, copies = asked
     if not files:
         return Presence(look(path, drives))
-    gone, left = set(), 0
-    states = set()
+    gone, offline, left = set(), set(), 0
     for name in files:
         state = look(name, drives)
-        states.add(state)
         if state:
-            gone.add(name)
+            (offline if state == OFFLINE else gone).add(name)
             continue
         try:
             left += os.path.getsize(name)
         except OSError:
             pass
-    if len(gone) == len(files):
-        return Presence(OFFLINE if OFFLINE in states else MISSING, frozenset(gone))
-    if copies and len(files) - len(gone) < 2:
-        return Presence(LAST_COPY, frozenset(gone), left)
-    return Presence(THERE, frozenset(gone), left) if gone else Presence()
+    if len(gone) + len(offline) == len(files):
+        return Presence(OFFLINE if offline else MISSING, frozenset(gone | offline))
+    if not copies:
+        gone, offline = gone | offline, set()
+    # A copy on an unplugged drive still counts as one: only its owner can say.
+    if gone or offline:
+        return Presence(THERE, frozenset(gone), left, frozenset(offline))
+    return Presence()
+
+
+def _copies_left(entity: dict, found: Presence) -> dict:
+    """A duplicate group with only the copies that are still there.
+
+    What remains is measured again, and offered only while the copy that was
+    to be kept is among it.
+    """
+    from app.models import duplicate_copies
+    from app.models.smart_entity import _format_size
+    stay = [dict(c, offline=True) if c.get("path", "") in found.offline else c
+            for c in entity["duplicate_locations"] if c.get("path", "") not in found.gone]
+    size = found.left_bytes + sum(int(c.get("size_bytes", 0) or 0)
+                                  for c in stay if c.get("offline"))
+    size = min(size, int(entity.get("size_bytes", 0) or 0)) if found.gone else (
+        entity.get("size_bytes", 0))
+    offered = set(entity.get("removable_duplicate_paths") or [])
+    extra = [c for c in stay if c.get("path", "") in offered]
+    spare = sum(int(c.get("size_bytes", 0) or 0) for c in extra)
+    changed = dict(entity, gone_files=len(found.gone), duplicate_locations=stay,
+                   file_count=len(stay), size_bytes=size)
+    apart = duplicate_copies.spans_volumes(entity)
+    if apart:
+        state = KEEPER_GONE if len(duplicate_copies.drives_of(changed)) < 2 else THERE
+    else:
+        state = (OFFLINE if found.offline else
+                 KEEPER_GONE if extra and len(extra) == len(stay) else THERE)
+    if len(stay) == 1:
+        state = LAST_COPY
+    if state or apart:
+        # "Extra copy candidate" was said beside a copy that is not there now.
+        changed["duplicate_locations"] = duplicate_copies.with_roles(stay)
+        changed.update(removable_duplicate_paths=[], dup_reclaimable=0,
+                       reclaimable_bytes=0, size=_format_size(size))
+        return dict(changed, gone=state, actionability="missing") if state else changed
+    return dict(changed, removable_duplicate_paths=[c["path"] for c in extra],
+                dup_reclaimable=spare, size=_format_size(spare or size),
+                reclaimable_bytes=min(spare, entity.get("reclaimable_bytes", 0) or 0))
 
 
 def overlay(entity: dict, found: Presence | None) -> dict:
@@ -86,23 +127,11 @@ def overlay(entity: dict, found: Presence | None) -> dict:
         return dict(entity, gone=found.state, actionability="missing",
                     saved_size=entity.get("size", ""), size="—", size_bytes=0,
                     reclaimable_bytes=0, dup_reclaimable=0, file_count=0, folder_count=0)
+    if entity.get("duplicate_locations"):
+        return _copies_left(entity, found)
     from app.models.risk import reclaimable_bytes
     from app.models.smart_entity import _format_size
     changed = dict(entity, gone_files=len(found.gone))
-    copies = entity.get("duplicate_locations") or []
-    if copies:
-        stay = [c for c in copies if c.get("path", "") not in found.gone]
-        extra = [p for p in entity.get("removable_duplicate_paths") or []
-                 if p not in found.gone]
-        if len(extra) >= len(stay):
-            # The copy that was to be kept is the one that went.
-            return overlay(entity, found._replace(state=LAST_COPY))
-        spare = sum(int(c.get("size_bytes", 0) or 0) for c in stay
-                    if c.get("path", "") in set(extra))
-        return dict(changed, duplicate_locations=stay, file_count=len(stay),
-                    removable_duplicate_paths=extra, dup_reclaimable=spare,
-                    size=_format_size(spare),
-                    reclaimable_bytes=min(spare, entity.get("reclaimable_bytes", 0) or 0))
     files = [p for p in entity.get("removable_file_paths") or [] if p not in found.gone]
     size = min(found.left_bytes, int(entity.get("size_bytes", 0) or 0))
     return dict(changed, removable_file_paths=files, file_count=len(files),

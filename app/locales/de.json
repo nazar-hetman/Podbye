@@ -1632,5 +1632,11 @@
   "older copy": "ältere Kopie",
   "same date as the newest": "gleiches Datum wie die neueste",
   "Nothing was started": "Es wurde nichts gestartet",
-  "Windows' app list has changed: this uninstaller is no longer registered for this folder. Look for {name} in Installed apps.": "Die App-Liste von Windows hat sich geändert: Dieses Deinstallationsprogramm ist für diesen Ordner nicht mehr registriert. Suchen Sie {name} unter „Installierte Apps“."
+  "Windows' app list has changed: this uninstaller is no longer registered for this folder. Look for {name} in Installed apps.": "Die App-Liste von Windows hat sich geändert: Dieses Deinstallationsprogramm ist für diesen Ordner nicht mehr registriert. Suchen Sie {name} unter „Installierte Apps“.",
+  "Some of the copies are gone. Keep the others until you have scanned again.": "Einige Kopien sind nicht mehr da. Behalten Sie die übrigen, bis Sie erneut gescannt haben.",
+  "The copy to keep is no longer there": "Die Kopie, die bleiben sollte, ist nicht mehr da",
+  "The copies on the other drives are no longer there": "Die Kopien auf den anderen Laufwerken sind nicht mehr da",
+  "Which copy to keep was decided when all of them were there. Another scan decides it again from the ones that are left.": "Welche Kopie bleibt, wurde entschieden, als alle noch da waren. Ein neuer Scan entscheidet das anhand der übrigen neu.",
+  "Copies missing": "Kopien fehlen",
+  "drive not connected": "Laufwerk nicht verbunden"
 }

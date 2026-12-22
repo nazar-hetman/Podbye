@@ -60,7 +60,7 @@ from app.models.entity_grouping import (group_entities, group_label,
 from app.models.reasons import translate_reason
 from app.models.bottom_line import (
     AGREES, LESS_CAREFUL, MORE_CAREFUL, bottom_line, disagreement, verdict_help)
-from app.services.still_there import LAST_COPY, MISSING, OFFLINE
+from app.services.still_there import KEEPER_GONE, LAST_COPY, MISSING, OFFLINE
 from app.services.keep_list import (is_kept, kept_root_for, keep as keep_path,
                                     unkeep as unkeep_path, can_keep,
                                     display_name as keep_display_name)
@@ -202,6 +202,7 @@ def _duplicate_locations(entity: dict) -> list[dict]:
                 "modified": loc.get("modified_display") or _safe_duplicate_date(loc.get("modified", "")),
                 "role": loc.get("role") or ("keep candidate" if idx == 0 else "extra copy candidate"),
                 "drive": drive_label(loc),
+                "offline": bool(loc.get("offline")),
             })
         elif loc:
             normalized.append({
@@ -297,6 +298,8 @@ def _duplicate_copy_count(entity: dict) -> int:
 def _duplicate_title(entity: dict) -> str:
     name = _duplicate_representative_name(entity)
     copies = _duplicate_copy_count(entity)
+    if copies == 1:
+        return name          # the others are gone
     return tr("{name} · {count} copies", name=name, count=copies)
 
 
@@ -404,7 +407,8 @@ def _duplicate_locations_text(entity: dict) -> str:
         # two dated folders came out as the same line.
         role = tr(loc.get("role") or "review before removing")
         lines.append(
-            f"{idx}. {loc.get('drive') or drive_label(loc)} · {role}\n"
+            f"{idx}. {loc.get('drive') or drive_label(loc)} · {role}"
+            + (" · " + tr("drive not connected") if loc.get("offline") else "") + "\n"
             f"   {_norm_path(loc.get('path', ''))}\n"
             f"   {loc.get('size', '—')} · {loc.get('modified', '—')}"
         )
@@ -615,7 +619,7 @@ def _entity_scale_text(entity: dict) -> str:
     where the access time was a week newer than the change. Windows does not
     keep that time by default, and a backup or a virus scan moves it too.
     """
-    if entity.get("gone"):
+    if entity.get("gone") in (MISSING, OFFLINE):
         return ""            # every figure here describes something that is gone
     bits = [entity.get("size", "") or _format_size(entity.get("size_bytes", 0))]
     files = int(entity.get("file_count", 0) or 0)
@@ -960,6 +964,11 @@ def _gone_lines(entity: dict) -> tuple[str, str]:
         return (tr("Only one copy is left"),
                 tr("The other copies are no longer where this scan found them, "
                    "so there is no extra copy to remove."))
+    if state == KEEPER_GONE:
+        return (tr("The copy to keep is no longer there") if not spans_volumes(entity)
+                else tr("The copies on the other drives are no longer there"),
+                tr("Which copy to keep was decided when all of them were there. "
+                   "Another scan decides it again from the ones that are left."))
     if state == OFFLINE:
         return (tr("This drive is not connected"),
                 tr("Podbye cannot tell whether this is still there. Connect the "
@@ -2774,9 +2783,17 @@ class _PreallocDetailPanel(QWidget):
             chrome = 0
         edit.setFixedHeight(max(int(doc.size().height()), two_lines) + chrome + 2)
 
+    def _shown_path(self) -> str:
+        """The path on screen. For duplicates that is a copy still there, and
+        the group's own path may be the one that is gone."""
+        entity = self._current_entity or {}
+        if entity.get("entity_type") == "duplicate_group" and entity.get("gone_files"):
+            return _duplicate_path_preview(entity)
+        return self._current_path
+
     def _on_open(self):
         if self._current_path:
-            self._open_cb(self._current_path)
+            self._open_cb(self._shown_path())
 
     def _on_arm_clicked(self, checked: bool):
         if self._arm_cb and self._current_path:
@@ -2795,7 +2812,7 @@ class _PreallocDetailPanel(QWidget):
 
     def _on_copy(self):
         if self._current_path:
-            self._copy_cb(self._current_path)
+            self._copy_cb(self._shown_path())
 
     def _state_scope(self, entity: dict, allow_recycle: bool):
         """Say what the button takes, whenever that is more than the row says.
@@ -4583,6 +4600,7 @@ class ThingRow(QFrame):
 
 def _gone_badge(entity: dict) -> str:
     return (tr("One copy") if entity.get("gone") == LAST_COPY
+            else tr("Copies missing") if entity.get("gone") == KEEPER_GONE
             else tr("Offline") if entity.get("gone") == OFFLINE else tr("Not found"))
 
 

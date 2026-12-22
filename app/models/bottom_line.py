@@ -20,7 +20,7 @@ from app.models.detail_actions import (
 from app.models.duplicate_copies import spans_volumes
 from app.models.risk import normalize_risk
 from app.services.ai_answer import KEEP, PARTS, REMOVE, UNINSTALL
-from app.services.still_there import LAST_COPY, OFFLINE
+from app.services.still_there import KEEPER_GONE, LAST_COPY, OFFLINE
 
 # How an AI answer stands to Podbye's rule about the same item.
 AGREES = ""
@@ -77,6 +77,9 @@ def bottom_line(entity: dict, *, action: str, lead: str, blocked: bool = False,
             return tr("Its drive is not connected, so there is nothing to decide now.")
         if gone == LAST_COPY:
             return tr("Only one copy is left. Keep it.")
+        if gone == KEEPER_GONE:
+            return tr("Some of the copies are gone. Keep the others until you have "
+                      "scanned again.")
         return tr("This is already gone. Nothing to do.")
     if action == "protected":
         return (tr("This is Podbye itself. It will not remove itself.")

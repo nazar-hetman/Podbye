@@ -1904,5 +1904,11 @@
   "older copy": "старіша копія",
   "same date as the newest": "та сама дата, що й у найновішої",
   "Nothing was started": "Нічого не запущено",
-  "Windows' app list has changed: this uninstaller is no longer registered for this folder. Look for {name} in Installed apps.": "Список програм Windows змінився: цей деінсталятор більше не зареєстровано для цієї теки. Знайдіть {name} у «Інстальованих програмах»."
+  "Windows' app list has changed: this uninstaller is no longer registered for this folder. Look for {name} in Installed apps.": "Список програм Windows змінився: цей деінсталятор більше не зареєстровано для цієї теки. Знайдіть {name} у «Інстальованих програмах».",
+  "Some of the copies are gone. Keep the others until you have scanned again.": "Деяких копій уже немає. Залиште решту, доки не проскануєте знову.",
+  "The copy to keep is no longer there": "Копії, яку слід було залишити, вже немає",
+  "The copies on the other drives are no longer there": "Копій на інших дисках уже немає",
+  "Which copy to keep was decided when all of them were there. Another scan decides it again from the ones that are left.": "Яку копію залишити, було вирішено, коли всі вони були на місці. Нове сканування вирішить це знову з-поміж тих, що залишилися.",
+  "Copies missing": "Бракує копій",
+  "drive not connected": "диск не під’єднано"
 }
