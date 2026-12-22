@@ -222,13 +222,24 @@ def leaves_through_windows(entity: dict) -> bool:
     return listed or _in_program_files(entity.get("path", ""))
 
 
+def _is_protected(entity: dict) -> bool:
+    return (normalize_risk(entity.get("risk", "Review")) == "Protected"
+            or entity.get("actionability") == "protected"
+            or entity.get("entity_type") == "protected_system")
+
+
 def apply_rules(entity: dict) -> dict:
     """*entity* with the corrections every part of the screen must share.
 
     Windows' own folders become Protected here, before the list, the filters
     and the panel read them, so all three agree. It only ever makes an item
-    harder to remove.
+    harder to remove: what the scan protected stays so, whatever its type
+    turns out to be. Correcting the type first gave a protected folder back a
+    Review verdict and an uninstall button.
     """
+    if _is_protected(entity):
+        return dict(entity, risk="Protected", actionability="protected",
+                    reclaimable_bytes=0)
     if is_misread_install(entity):
         where = "Program Files" if "/program files" in _norm(entity["path"]) else "Programs"
         entity = dict(entity, stored_type=entity["entity_type"], entity_type="application",
@@ -237,7 +248,7 @@ def apply_rules(entity: dict) -> dict:
                       reclaimable_bytes=0, reason_args={"where": where},
                       reason_key="Installed application in {where} — remove it through "
                                  "its own uninstaller, not by deleting the folder")
-    if is_windows_component(entity) and entity.get("risk") != "Protected":
+    if is_windows_component(entity):
         return dict(entity, risk="Protected", actionability="protected",
                     reclaimable_bytes=0, reason_args={},
                     reason_key="Part of Windows, or shared by many programs")
@@ -558,6 +569,7 @@ def can_tick(entity: dict, kept: bool | None = None) -> bool:
     action = entity.get("actionability") or actionability_for_type(
         entity.get("entity_type", ""), normalize_risk(entity.get("risk", "Review")))
     if (entity.get("gone") or action in ("protected", "kept") or kept
+            or _is_protected(entity)
             or entity.get("entity_type") == "dev_workspace"
             or spans_volumes(entity) or goes_alone(entity)):
         return False

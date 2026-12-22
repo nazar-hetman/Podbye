@@ -3792,6 +3792,8 @@ class _PreallocDetailPanel(QWidget):
                "covers what was reached.") if contents.truncated else
             contents.inside.replace("/", os.sep))
 
+        # The files of a protected or kept item are listed, not offered.
+        tickable = is_files and finding_case.can_tick(entity)
         drawn = ([(root_row, 0)] if root_row is not None else []) +                 [(row, 1 if root_row is not None else 0) for row in shown]
         for index, (row, depth) in enumerate(drawn):
             if index < len(self._content_row_pool):
@@ -3806,14 +3808,14 @@ class _PreallocDetailPanel(QWidget):
             is_root = row is root_row
             is_placeholder = measuring and not is_root
             checked = (row.path in self._checked_files
-                       if is_files and not is_root and not is_placeholder
+                       if tickable and not is_root and not is_placeholder
                        else False)
             # No checkbox on an item: it is a finding in its own right, with
             # its own row and its own buttons one click away. Two ways to arm
             # one thing is how a screen starts disagreeing with itself. The
             # root is the row already selected, so it is not armable here
             # either.
-            widget.bind(row, selectable=(is_files and not is_root
+            widget.bind(row, selectable=(tickable and not is_root
                                          and not is_placeholder),
                         checked=checked,
                         # provisional blanks a zero size, which is what keeps
@@ -3841,7 +3843,8 @@ class _PreallocDetailPanel(QWidget):
             tr("Show less") if self._contents_expanded
             else tr("+{n} more", n=hidden))
 
-        consequence = removal_consequence(self._current_entity, contents)
+        consequence = ("" if is_files and not tickable
+                       else removal_consequence(self._current_entity, contents))
         self._consequence_lbl.setText(consequence)
         self._consequence_lbl.setVisible(bool(consequence))
         self._apply_contents_style()
@@ -3908,7 +3911,8 @@ class _PreallocDetailPanel(QWidget):
         Only a collection of independently removable files gets boxes; the
         components of one folder go with it whether or not anyone ticks them.
         """
-        if path not in (self._current_entity.get("removable_file_paths") or []):
+        if (path not in (self._current_entity.get("removable_file_paths") or [])
+                or not finding_case.can_tick(self._current_entity)):
             return
         self._file_selection_active = True
         if checked:
@@ -5774,12 +5778,18 @@ class CategoryDetailView(QFrame):
             self._sel_size_lbl.setText("")
             self._btn_clear_sel.setVisible(False)
             self._btn_clean.setEnabled(False)
+            self._btn_clean.setToolTip("")
         else:
             total_size = self._model.checked_size()
             self._sel_count_lbl.setText(tr("{n} selected", n=count))
             self._sel_size_lbl.setText(f"· {_format_size(total_size)}")
             self._btn_clear_sel.setVisible(True)
-            self._btn_clean.setEnabled(True)
+            # The same two questions the panel's button answers. The keep list
+            # is asked at the click: it resolves every path on disk.
+            blocked = self._cleanup_blocked_reason()
+            self._btn_clean.setEnabled(not blocked and all(
+                finding_case.can_tick(e, kept=False) for e in checked))
+            self._btn_clean.setToolTip(blocked)
 
     def _clear_selection_state(self):
         self._model.clear_checked()
@@ -5787,8 +5797,8 @@ class CategoryDetailView(QFrame):
 
     def _show_cleanup(self):
         checked = self._model.checked_entities()
-        if any(map(finding_case.goes_alone, checked)):
-            return              # no box leads here; see can_tick
+        if not all(map(finding_case.can_tick, checked)):
+            return              # no box leads here
         if self._run_cleanup(checked):
             self._clear_selection_state()
 
@@ -5849,7 +5859,7 @@ class CategoryDetailView(QFrame):
         if entity.get("_session_context") != self._session_context:
             return
         row = self._model.row_for_key(item_key(entity))
-        if row >= 0:
+        if row >= 0 and finding_case.can_tick(self._model.get_entity(row)):
             self._model.set_file_selection(row, paths)
 
     def _run_cleanup(self, items: list[dict]) -> bool:
@@ -5877,12 +5887,17 @@ class CategoryDetailView(QFrame):
         # dialog and the worker hold their own guards - this one is about the
         # age and provenance of the plan itself.
         from app.state.result_freshness import (
-            OUTDATED, STALE, cleanup_gate, outdated_results_message)
+            OUTDATED, STALE, cleanup_block_reason, cleanup_gate,
+            outdated_results_message)
         gate = cleanup_gate(self._scan_state)
         if gate == OUTDATED:
             QMessageBox.information(
                 self, tr("Scan again before cleaning up"),
                 outdated_results_message())
+            return False
+        if blocked := cleanup_block_reason(self._scan_state):
+            QMessageBox.information(
+                self, tr("Scan again before cleaning up"), blocked)
             return False
         if gate == STALE:
             answer = QMessageBox.question(
@@ -6425,8 +6440,7 @@ class CategoryDetailView(QFrame):
     def _arm_item(self, key: str, checked: bool):
         """Tick the entity the inspector is showing."""
         row = self._model.row_for_key(key)
-        if row >= 0 and (not checked or finding_case.can_tick(self._model.get_entity(row))):
-            self._apply_check(row, checked)
+        self._apply_check(row, checked)
 
     def _toggle_keep(self, path: str):
         """Start or stop keeping *path*, and re-read every row that shows it."""
@@ -6551,7 +6565,8 @@ class CategoryDetailView(QFrame):
         self._apply_check(source_row, checked)
 
     def _apply_check(self, source_row: int, checked: bool):
-        if source_row < 0:
+        if source_row < 0 or checked and not finding_case.can_tick(
+                self._model.get_entity(source_row)):
             return
         self._model.setData(
             self._model.index(source_row, COL_CHECK),
