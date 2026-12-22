@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle
 
+from app.models.item_key import item_key
 from app.models.risk import normalize_risk, risk_sort_index, risk_colors as _risk_colors
 from app.themes.theme_manager import get_palette
 from app.i18n import tr, get_language
@@ -90,11 +91,6 @@ CLEARED = "cleared"      # the user took the last tick away
 RESET = "reset"          # Podbye did, because the item changed
 
 
-def _identity(entity: dict) -> tuple:
-    return ((entity.get("path") or "").replace("\\", "/").lower(),
-            entity.get("entity_type", ""))
-
-
 class FindingsTableModel(QAbstractTableModel):
     """Flat entity list model with source-level checkbox tracking.
 
@@ -127,7 +123,7 @@ class FindingsTableModel(QAbstractTableModel):
         for row, e in enumerate(self._entities):
             path = e.get("path", "")
             if path:
-                index.setdefault(path.replace("\\", "/").lower(), []).append(row)
+                index.setdefault(path.replace("\\", "/").rstrip("/").lower(), []).append(row)
         self._row_by_path = index
 
     def set_entities(self, entities: list):
@@ -140,17 +136,17 @@ class FindingsTableModel(QAbstractTableModel):
         ticked. What was ticked is remembered as reset, and what the user had
         cleared stays cleared: a refresh is not a fresh start.
         """
-        before = {_identity(self._entities[row]): state
+        before = {item_key(self._entities[row]): state
                   for row, state in self._unticked.items()
                   if row < len(self._entities)}
-        before.update({_identity(self._entities[row]): RESET
+        before.update({item_key(self._entities[row]): RESET
                        for row in self._checked if row < len(self._entities)})
         self.beginResetModel()
         self._entities = entities
         self._checked.clear()
         self._file_selections.clear()
         self._unticked = {row: before[key] for row, e in enumerate(entities)
-                          if (key := _identity(e)) in before} if before else {}
+                          if (key := item_key(e)) in before} if before else {}
         self._reindex()
         self.endResetModel()
 
@@ -234,20 +230,20 @@ class FindingsTableModel(QAbstractTableModel):
         entity, so a linear search here made refreshing a full result set
         quadratic in the number of entities.
 
-        Where one path has several rows (see _reindex), only the row of the
-        same entity_type is replaced — the content-split siblings describe
-        different things and must not inherit each other's explanation.
+        Where one path has several rows (see _reindex), only the row with the
+        same key is replaced: the content-split siblings describe different
+        things and must not inherit each other's explanation.
         """
         path = entity.get("path", "")
         if not path:
             return -1
         rows = self.rows_for_path(path)
-        etype = entity.get("entity_type")
+        if len(rows) > 1:
+            row = self.row_for_key(item_key(entity))
+            rows = [row] if row >= 0 else []
         first = -1
         for row in rows:
             if row >= len(self._entities):
-                continue
-            if len(rows) > 1 and self._entities[row].get("entity_type") != etype:
                 continue
             self._entities[row] = entity
             self.dataChanged.emit(self.index(row, 0),
@@ -256,8 +252,14 @@ class FindingsTableModel(QAbstractTableModel):
                 first = row
         return first
 
+    def row_for_key(self, key: str) -> int:
+        """The one row with this item key, or -1 for none and for several."""
+        rows = [row for row in self.rows_for_path(key.rpartition("|")[0])
+                if item_key(self._entities[row]) == key]
+        return rows[0] if len(rows) == 1 else -1
+
     def rows_for_path(self, path: str) -> list[int]:
-        return self._row_by_path.get(path.replace("\\", "/").lower(), [])
+        return self._row_by_path.get(path.replace("\\", "/").rstrip("/").lower(), [])
 
     # ── QAbstractTableModel overrides ──────────────────────────────
 

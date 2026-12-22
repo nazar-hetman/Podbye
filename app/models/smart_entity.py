@@ -445,7 +445,10 @@ class SmartEntity:
     def cache_key(self) -> str:
         """Stable cache key for AI explanations."""
         norm = self.path.replace("\\", "/").lower()
-        return f"entity|{norm}|{self.size_bytes}|{int(self.modified)}"
+        key = f"entity|{norm}|{self.size_bytes}|{int(self.modified)}"
+        # The files of one folder can be listed as several items, by kind. The
+        # type tells their answers apart; a folder has its path to itself.
+        return f"{key}|{self.entity_type}" if self.removable_file_paths else key
 
     def refresh_metrics(self):
         """Refresh text derived from metrics after a partial cleanup."""

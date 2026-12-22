@@ -51,6 +51,7 @@ from app.models.detail_actions import (
     parts_to_remove, primary_action, rebuild_confirmed, refusal_text,
     together_outlook)
 from app.models import finding_case
+from app.models.item_key import answer_key, item_key
 from app.models.ai_answers import DETAILED, answers_of
 from app.models.entity_grouping import (group_entities, group_label,
                                         group_locations, location_label,
@@ -1971,7 +1972,7 @@ class ContentRowWidget(QFrame):
     """
 
     toggled = Signal(str, bool)         # path, checked
-    clicked = Signal(str)               # path — drilling in, nothing else
+    clicked = Signal(str)               # item key — drilling in, nothing else
     ask_requested = Signal(str)         # path — the AI, and only on request
 
     def __init__(self, parent=None):
@@ -2046,7 +2047,7 @@ class ContentRowWidget(QFrame):
         # kind of hidden.
         self.setFocusPolicy(Qt.StrongFocus)
 
-        self._path = ""
+        self._path = self._key = ""
         self._drillable = False
         self._askable = False
         self._offers_ask = True
@@ -2089,6 +2090,7 @@ class ContentRowWidget(QFrame):
         heading with a size rather than as one more child."""
         from app.models.finding import _format_size
         self._path = content_row.path
+        self._key = content_row.key
         label = content_row.label or tr("Other data")
         self._name.setText(f"{label} · {content_row.note}" if content_row.note
                            else label)
@@ -2208,8 +2210,8 @@ class ContentRowWidget(QFrame):
         # Enter does whatever the row offers, so the keyboard path matches
         # what the pointer sees.
         if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
-            if self._drillable and self._path:
-                self.clicked.emit(self._path)
+            if self._drillable and self._key:
+                self.clicked.emit(self._key)
                 return
             if self._askable:
                 self._on_ask_clicked()
@@ -2224,8 +2226,8 @@ class ContentRowWidget(QFrame):
 
     def mousePressEvent(self, event):
         # Only navigation. Running a model is the button's job now.
-        if event.button() == Qt.LeftButton and self._path and self._drillable:
-            self.clicked.emit(self._path)
+        if event.button() == Qt.LeftButton and self._key and self._drillable:
+            self.clicked.emit(self._key)
         super().mousePressEvent(event)
 
 
@@ -2546,7 +2548,7 @@ class _PreallocDetailPanel(QWidget):
         self._parts_expanded = False
         self._parts_checked_cb = None
         self._part_scope_cb = None
-        self._selected_part_path = ""
+        self._selected_part_key = ""
         self._parts_section.setVisible(False)
 
         # ── Duplicate locations block ────────────────────────────────
@@ -2753,7 +2755,7 @@ class _PreallocDetailPanel(QWidget):
 
     def _on_arm_clicked(self, checked: bool):
         if self._arm_cb and self._current_path:
-            self._arm_cb(self._current_path, checked)
+            self._arm_cb(item_key(self._current_entity), checked)
 
     def set_armed(self, armed: bool):
         """Reflect the selection state without re-running populate()."""
@@ -2905,7 +2907,6 @@ class _PreallocDetailPanel(QWidget):
         if destructive == "uninstall":
             self._btn_uninstall.setEnabled(not blocked)
 
-        limit = _format_size(outlook.limit_bytes)
         if blocked:
             outcome = blocked
         elif destructive == "uninstall":
@@ -3002,8 +3003,7 @@ class _PreallocDetailPanel(QWidget):
         entity = self._current_entity
         is_group = bool(entity.get("is_group"))
         self._answers.set_answers(
-            (entity.get("path", ""), entity.get("entity_type", ""), is_group),
-            answers_of(entity),
+            item_key(entity), answers_of(entity),
             deep=can_look_deeper(entity),
             # A group is a way of listing things. Unless one of them is the
             # folder itself there is nothing an answer could be kept with.
@@ -3125,6 +3125,7 @@ class _PreallocDetailPanel(QWidget):
             rows = [ContentRow(
                         label=part.get("name", ""), path=part.get("path", ""),
                         size_bytes=int(part.get("size_bytes", 0) or 0), named=True,
+                        key=item_key(part),
                         file_count=int(part.get("file_count", 0) or 0),
                         note=(tr("Can be rebuilt")
                               if rebuild_confirmed(part.get("path", "")) else ""))
@@ -3156,7 +3157,7 @@ class _PreallocDetailPanel(QWidget):
         """*part* as cleanup would receive it, chosen files included."""
         return self._part_scope_cb(row) if self._part_scope_cb else part
 
-    def set_parts(self, parts: list, checked_cb=None, selected_path: str = "",
+    def set_parts(self, parts: list, checked_cb=None, selected_key: str = "",
                   scope_cb=None, choice_cb=None):
         """The entities inside this one, or [] when it has none.
 
@@ -3168,25 +3169,17 @@ class _PreallocDetailPanel(QWidget):
         self._parts_checked_cb = checked_cb
         self._part_scope_cb = scope_cb
         self._parts_choice_cb = choice_cb
-        self._selected_part_path = selected_path or ""
+        self._selected_part_key = selected_key or ""
         self._parts_expanded = False
         self._render_parts()
 
     def part_rows(self) -> dict:
-        """path -> row, for the callers that update one row in place."""
+        """item key -> row, for the callers that update one row in place."""
         rows = {}
         for row in self._part_row_pool:
             if not row.isHidden():
-                rows[row.entity().get("path", "") or f"row:{row.source_row()}"] = row
+                rows[item_key(row.entity()) or f"row:{row.source_row()}"] = row
         return rows
-
-    def set_selected_part(self, path: str):
-        self._selected_part_path = path or ""
-        for row in self._part_row_pool:
-            if row.isHidden():
-                continue
-            row_path = row.entity().get("path", "")
-            row.set_selected(bool(path) and row_path == path)
 
     def _set_parts_meta(self):
         """Scale, count, and how much of it is armed — the line that has to
@@ -3252,8 +3245,8 @@ class _PreallocDetailPanel(QWidget):
                 row.check_toggled.connect(self.part_toggled.emit)
                 self._part_row_pool.append(row)
                 self._parts_rows.addWidget(row)
-            row.set_selected(bool(self._selected_part_path)
-                             and entity.get("path", "") == self._selected_part_path)
+            row.set_selected(bool(self._selected_part_key)
+                             and item_key(entity) == self._selected_part_key)
             row.setVisible(True)
         for spare in self._part_row_pool[len(shown):]:
             spare.setVisible(False)
@@ -3755,8 +3748,8 @@ class _PreallocDetailPanel(QWidget):
                         drillable=(is_items and not is_root and not is_placeholder
                                    and not row.residual),
                         askable=False, analysed=bool(self._analysed_cb
-                                      and row.path
-                                      and self._analysed_cb(row.path)),
+                                      and row.key
+                                      and self._analysed_cb(row.key)),
                         indent=depth, strong=is_root)
             widget.setVisible(True)
         for spare in self._content_row_pool[len(drawn):]:
@@ -3860,14 +3853,14 @@ class _PreallocDetailPanel(QWidget):
         self._render_contents()
         self._sync_actions()
 
-    def _on_content_clicked(self, path: str):
+    def _on_content_clicked(self, key: str):
         """Drilling into an item. Nothing else - see _on_content_ask."""
-        if not path:
+        if not key:
             return
         from app.models.entity_contents import MODE_ITEMS
         if self._contents is not None and self._contents.mode == MODE_ITEMS:
             if self._drill_cb:
-                self._drill_cb(path)
+                self._drill_cb(key)
 
     def _on_content_ask(self, path: str):
         """The row's Ask AI button. Never a bare click on the row.
@@ -3961,7 +3954,7 @@ class _PreallocDetailPanel(QWidget):
                      if entity.get("entity_type") == "dev_project"
                      and self._entities_cb else [])
         signature = (
-            path,
+            item_key(entity),
             bool(entity.get("parts_review")),
             tuple(part.get("path", "") for part in generated),
             self._blocked_reason(),
@@ -3993,8 +3986,7 @@ class _PreallocDetailPanel(QWidget):
         )
         if path and signature == self._current_signature:
             return
-        if (path, entity.get("entity_type")) != (
-                self._current_path, self._current_entity.get("entity_type")):
+        if item_key(entity) != item_key(self._current_entity):
             self._checked_files.clear()
             self._file_selection_active = False
         self._current_path = path
@@ -4842,15 +4834,16 @@ class CategoryDetailView(QFrame):
         self.entities: list = []
         self._scan_state = None
         self._session_context = None
-        self._selected_path: str = ""
+        # Item keys, not paths: one folder can be listed as several items.
+        self._selected_key: str = ""
         # What the inspector is showing, and how it got there. Equal to
         # the selection until someone drills into an item.
-        self._inspected_path: str = ""
+        self._inspected_key: str = ""
         self._inspect_trail: list = []
         # [(source row, entity)] while a project's generated parts are open.
         self._review_rows: list = []
         # Left pane: one pooled row per thing. Right pane: one per part, and
-        # _row_widgets maps a part's path to its row so a single entity update
+        # _row_widgets maps a part's key to its row so a single entity update
         # can find it without a rebuild.
         self._row_pool: list[ThingRow] = []
         self._row_widgets: dict[str, PartRow] = {}
@@ -5092,9 +5085,9 @@ class CategoryDetailView(QFrame):
             uninstall_cb=self._handle_deep_uninstall,
             ask_ai_cb=self._on_ask_ai,
             ask_ai_file_cb=self._on_ask_ai_file,
-            analysed_cb=self._path_has_explanation,
+            analysed_cb=self._has_explanation,
             keep_cb=self._toggle_keep,
-            arm_cb=self._arm_path,
+            arm_cb=self._arm_item,
             entities_cb=self._all_entities,
             drill_cb=self._drill_into,
             back_cb=self._drill_back,
@@ -5173,7 +5166,7 @@ class CategoryDetailView(QFrame):
         entities = [finding_case.prepare(entity) for entity in entities]
         self.category = category
         self.entities = entities
-        self._selected_path = ""
+        self._selected_key = ""
         self._update_selection_display()
         self._clear_detail_sidebar()
         self._btn_select_all.setVisible(category in _BULK_SELECT_CATEGORIES)
@@ -5229,7 +5222,7 @@ class CategoryDetailView(QFrame):
             entity = self._model.get_entity(src)
             if not entity:
                 continue
-            row = self._row_widgets.get(entity.get("path", f"row:{src}"))
+            row = self._row_widgets.get(item_key(entity) or f"row:{src}")
             if row is not None and row.source_row() == src:
                 row.set_checked(self._model.is_checked(src))
         # The left pane states how much of each thing is armed. It used to be
@@ -5379,17 +5372,10 @@ class CategoryDetailView(QFrame):
         panel = getattr(self._right_sidebar, "detail_widget", None)
         # Drilled in, the inspector is showing an item rather than the row
         # that is selected in the list, and its tick belongs to that item.
-        path = self._inspected_path or self._selected_path
-        if panel is None or not path:
+        key = self._inspected_key or self._selected_key
+        if panel is None or not key:
             return
-        row = self._model.row_for_entity({"path": path})
-        if row < 0:
-            for candidate in range(self._model.rowCount()):
-                entity = self._model.get_entity(candidate)
-                if (entity and entity.get("path", "") == path
-                        and entity.get("entity_type") == panel._current_entity.get("entity_type")):
-                    row = candidate
-                    break
+        row = self._model.row_for_key(key)
         panel.set_armed(row >= 0 and self._model.is_checked(row))
         panel.set_file_selection(self._model.file_selection(row) if row >= 0 else None)
 
@@ -5398,20 +5384,23 @@ class CategoryDetailView(QFrame):
         return [e for e in (self._model.get_entity(row)
                             for row in range(self._model.rowCount())) if e]
 
-    def _drill_into(self, path: str):
+    def _entity_by_key(self, key: str) -> dict | None:
+        row = self._model.row_for_key(key) if key else -1
+        return self._model.get_entity(row) if row >= 0 else None
+
+    def _drill_into(self, key: str):
         """Inspect an item that lives inside whatever is on screen now.
 
         Only ever an entity: the ITEMS list is built from findings, so there
-        is no path here that is not already something Podbye has a verdict
+        is no key here that is not already something Podbye has a verdict
         about. That is what keeps this from turning into a file browser.
         """
-        for entity in self._all_entities():
-            if entity.get("path", "") != path:
-                continue
-            if self._inspected_path:
-                self._inspect_trail.append(self._inspected_path)
-            self._show_detail_sidebar(entity, keep_trail=True)
+        entity = self._entity_by_key(key)
+        if entity is None:
             return
+        if self._inspected_key:
+            self._inspect_trail.append(self._inspected_key)
+        self._show_detail_sidebar(entity, keep_trail=True)
 
     def _review_generated_parts(self, project: dict, parts: list):
         """Open a project's generated parts, each with its own checkbox.
@@ -5421,20 +5410,17 @@ class CategoryDetailView(QFrame):
         its confirmation.
         """
         if len(parts) == 1:
-            self._drill_into(parts[0].get("path", ""))
+            self._drill_into(item_key(parts[0]))
             return
         rows = []
         for part in parts:
-            row = next((r for r in range(self._model.rowCount())
-                        if (e := self._model.get_entity(r))
-                        and e.get("path") == part.get("path")
-                        and e.get("entity_type") == part.get("entity_type")), -1)
+            row = self._model.row_for_key(item_key(part))
             if row >= 0:
                 rows.append((row, self._model.get_entity(row)))
         if not rows:
             return
-        if self._inspected_path and self._inspect_trail[-1:] != [self._inspected_path]:
-            self._inspect_trail.append(self._inspected_path)
+        if self._inspected_key and self._inspect_trail[-1:] != [self._inspected_key]:
+            self._inspect_trail.append(self._inspected_key)
         self._show_detail_sidebar({
             "name": tr("Generated parts"),
             "path": project.get("path", ""),
@@ -5461,29 +5447,24 @@ class CategoryDetailView(QFrame):
             # Not drilled into anything, so the crumb is the one over a part:
             # it points at the thing the part belongs to.
             if self._opened_thing_name():
-                self._selected_path = ""
+                self._selected_key = ""
                 self._sync_row_selection()
                 self._inspect_parent()
             return
-        path = self._inspect_trail.pop()
-        for entity in self._all_entities():
-            if entity.get("path", "") == path:
-                self._show_detail_sidebar(entity, keep_trail=True)
-                return
+        entity = self._entity_by_key(self._inspect_trail.pop())
+        if entity is not None:
+            self._show_detail_sidebar(entity, keep_trail=True)
+            return
         # The row it came from is gone — deleted, or filtered away. Land on
         # the selection rather than on nothing.
         self._inspect_trail = []
-        if self._selected_path:
-            self.select_by_path(self._selected_path)
+        if self._selected_key:
+            self._select_key(self._selected_key)
 
     def _trail_names(self) -> list:
-        names = []
-        for path in self._inspect_trail:
-            for entity in self._all_entities():
-                if entity.get("path", "") == path:
-                    names.append(entity.get("name") or path)
-                    break
-        return names
+        return [entity.get("name") or entity.get("path", "")
+                for key in self._inspect_trail
+                if (entity := self._entity_by_key(key)) is not None]
 
     def _show_detail_sidebar(self, entity: dict, keep_trail: bool = False,
                              review_rows: list | None = None):
@@ -5491,7 +5472,7 @@ class CategoryDetailView(QFrame):
         if not keep_trail:
             # A fresh click in either pane leaves wherever you had drilled to.
             self._inspect_trail = []
-        self._inspected_path = entity.get("path", "")
+        self._inspected_key = item_key(entity)
         self._review_rows = list(review_rows or [])
         # Two different crumbs, and only one at a time. Drilling into contents
         # keeps its own trail; a part with no trail gets a crumb back to the
@@ -5515,7 +5496,7 @@ class CategoryDetailView(QFrame):
             # itself — the duplication this order exists to prevent.
             self._detail_widget.set_parts(
                 parts, checked_cb=lambda row: row >= 0 and self._model.is_checked(row),
-                selected_path=self._selected_path,
+                selected_key=self._selected_key,
                 scope_cb=self._model.cleanup_entity,
                 choice_cb=self._model.choice_state)
             self._row_widgets = self._detail_widget.part_rows()
@@ -5528,15 +5509,15 @@ class CategoryDetailView(QFrame):
             self._right_sidebar.clear()
 
     def _ensure_selected_row_visible(self):
-        if not self._selected_path:
+        if not self._selected_key:
             return
-        row = self._row_widgets.get(self._selected_path)
+        row = self._row_widgets.get(self._selected_key)
         if row:
             self._list_scroll.ensureWidgetVisible(row, 0, 28)
 
     def _clear_detail_sidebar(self):
         self._inspect_trail = []
-        self._inspected_path = ""
+        self._inspected_key = ""
         # Row numbers, which mean something else once cleaned rows are gone.
         self._review_rows = []
         self._right_sidebar.clear()
@@ -5572,16 +5553,16 @@ class CategoryDetailView(QFrame):
     def set_scan_state(self, scan_state):
         self._scan_state = scan_state
 
-    def _find_live_item(self, path: str):
-        """Map a displayed entity/finding path back to its live object so the
+    def _find_live_item(self, entity: dict):
+        """Map a displayed entity/finding back to its live object so the
         AI explainer can mutate the same instance the UI reads from.
 
         Uses ScanState's indexed lookup — a linear scan over a large findings
         list would stall the UI on every click.
         """
-        if not path or not self._scan_state:
+        if not self._scan_state:
             return None
-        return self._scan_state.find_by_path(path)
+        return self._scan_state.find_by_key(answer_key(entity))
 
     def _on_ask_ai(self, entity: dict, regenerate: bool = False,
                    detailed: bool = False):
@@ -5598,7 +5579,7 @@ class CategoryDetailView(QFrame):
         ai = getattr(self._scan_state, "ai_explainer", None)
         if not ai:
             return "unavailable"
-        live = self._find_live_item(entity.get("path", ""))
+        live = self._find_live_item(entity)
         if live is None:
             return "unavailable"
         # Stamp the current session so the streamed result isn't discarded as
@@ -5621,14 +5602,14 @@ class CategoryDetailView(QFrame):
             )
         return reason
 
-    def _path_has_explanation(self, path: str) -> bool:
-        """True when this path already carries an answer worth reopening.
+    def _has_explanation(self, key: str) -> bool:
+        """True when this item already carries an answer worth reopening.
 
         Read from the live item rather than a cache probe: the cache is keyed
         on model, tone, length and language, so asking it whether *some* answer
         exists would say yes for a reading the user can no longer get back.
         """
-        live = self._find_live_item(path)
+        live = self._scan_state.find_by_key(key) if self._scan_state else None
         if live is None:
             return False
         return (getattr(live, "ai_status", "") in ("ready", "done")
@@ -5646,7 +5627,7 @@ class CategoryDetailView(QFrame):
         if not ai:
             return
         facts = dict(facts or {})
-        live = (self._find_live_item(path)
+        live = (self._scan_state.find_by_path(path)
                 or _finding_for_path(path, facts.get("size_bytes", 0)))
         if live is None:
             from PySide6.QtWidgets import QMessageBox
@@ -5709,9 +5690,8 @@ class CategoryDetailView(QFrame):
 
     def _show_selected_cleanup(self, entity: dict):
         if self._run_cleanup([entity]):
-            path = entity.get("path", "")
-            if path and path == self._selected_path:
-                self._selected_path = ""
+            if item_key(entity) == self._selected_key:
+                self._selected_key = ""
                 self._sync_row_selection()
                 self._clear_detail_sidebar()
 
@@ -5737,12 +5717,9 @@ class CategoryDetailView(QFrame):
     def _on_file_selection_changed(self, entity: dict, paths: list[str]):
         if entity.get("_session_context") != self._session_context:
             return
-        for row in range(self._model.rowCount()):
-            candidate = self._model.get_entity(row)
-            if (candidate.get("path"), candidate.get("entity_type")) == (
-                    entity.get("path"), entity.get("entity_type")):
-                self._model.set_file_selection(row, paths)
-                return
+        row = self._model.row_for_key(item_key(entity))
+        if row >= 0:
+            self._model.set_file_selection(row, paths)
 
     def _run_cleanup(self, items: list[dict]) -> bool:
         if not items or not self._scan_state:
@@ -5929,32 +5906,38 @@ class CategoryDetailView(QFrame):
     def clear_selection(self):
         """Clear selection and reset the inspector. Called when navigating back."""
         self._model.forget_choices()
-        self._selected_path = ""
+        self._selected_key = ""
         for row in self._row_widgets.values():
             row.set_selected(False)
         self._refresh_thing_counters()
         self._clear_detail_sidebar()
 
     def select_by_path(self, path: str) -> bool:
-        """Open the thing that owns *path* and highlight that part.
+        """Open the item at *path*; the first one when it holds several."""
+        rows = self._model.rows_for_path(path)
+        return bool(rows) and self.select_item(self._model.get_entity(rows[0]))
+
+    def select_item(self, entity: dict) -> bool:
+        """Open the thing that owns *entity* and highlight that part.
 
         Used when the by-folder view hands an entity back: the user found it
         by location, so both panes have to land on it rather than merely open
         in the vicinity.
         """
-        for row in range(self._model.rowCount()):
-            entity = self._model.get_entity(row)
-            if not entity or entity.get("path", "") != path:
-                continue
-            self._selected_path = path
-            self._rebuild_entity_rows()
-            for thing in self._things_by_key.values():
-                if any(e.get("path", "") == path for e in thing["parts"]):
-                    self._select_thing(thing["key"])
-                    break
-            self._show_detail_sidebar(entity)
-            return True
-        return False
+        return self._select_key(item_key(entity))
+
+    def _select_key(self, key: str) -> bool:
+        entity = self._entity_by_key(key)
+        if entity is None:
+            return False
+        self._selected_key = key
+        self._rebuild_entity_rows()
+        for thing in self._things_by_key.values():
+            if any(item_key(e) == key for e in thing["parts"]):
+                self._select_thing(thing["key"])
+                break
+        self._show_detail_sidebar(entity)
+        return True
 
     # ── grouping ──────────────────────────────────────────────────
 
@@ -6084,6 +6067,7 @@ class CategoryDetailView(QFrame):
             # Whether the folder is itself one of the findings, which is what
             # an AI answer needs to be kept with.
             "has_root": bool(representative),
+            "answer_key": item_key(representative) if representative else "",
             "group_locations": group_locations(group),
             "is_group": True,
             **{key: representative.get(key, "none" if key == "ai_status" else "")
@@ -6135,7 +6119,7 @@ class CategoryDetailView(QFrame):
                 row.setVisible(False)
             self._list_empty_lbl.setVisible(True)
             self._selected_thing_key = ""
-            self._selected_path = ""
+            self._selected_key = ""
             self._rebuild_parts()
             self._refresh_select_all_label()
             self._update_footer()
@@ -6276,15 +6260,13 @@ class CategoryDetailView(QFrame):
         # Discord's own location, scale and risk appeared nowhere. The thing
         # you opened is the subject; its parts are how you go deeper, and
         # picking one puts a crumb back to here.
-        paths = [e.get("path", "") for e in thing["parts"]]
-        if self._selected_path not in paths:
-            self._selected_path = ""
+        entity = next((e for e in thing["parts"]
+                       if item_key(e) == self._selected_key), None)
+        if entity is None:
+            self._selected_key = ""
             self._inspect_parent(thing)
         else:
-            entity = next((e for e in thing["parts"]
-                           if e.get("path", "") == self._selected_path), None)
-            if entity is not None:
-                self._show_detail_sidebar(entity)
+            self._show_detail_sidebar(entity)
 
     def _thing_summary(self, thing: dict) -> str:
         """The line under a thing's name: its size, its parts, its state."""
@@ -6310,13 +6292,9 @@ class CategoryDetailView(QFrame):
         if rows:
             self._model.set_checked_rows(rows, True)
 
-    def _arm_path(self, path: str, checked: bool):
+    def _arm_item(self, key: str, checked: bool):
         """Tick the entity the inspector is showing."""
-        for row in range(self._model.rowCount()):
-            entity = self._model.get_entity(row)
-            if entity and entity.get("path", "") == path:
-                self._apply_check(row, checked)
-                return
+        self._apply_check(self._model.row_for_key(key), checked)
 
     def _toggle_keep(self, path: str):
         """Start or stop keeping *path*, and re-read every row that shows it."""
@@ -6338,25 +6316,22 @@ class CategoryDetailView(QFrame):
             row for row in range(self._model.rowCount())
             if self._model.is_checked(row)
             and is_kept(self._model.get_entity(row).get("path", ""))])
+        inspected = self._inspected_key
         self._rebuild_entity_rows()
-        for row in range(self._model.rowCount()):
-            entity = self._model.get_entity(row)
-            if entity and entity.get("path", "") == path:
-                self._show_detail_sidebar(entity, keep_trail=True)
-                break
+        entity = self._entity_by_key(inspected)
+        if entity is not None:
+            self._show_detail_sidebar(entity, keep_trail=True)
 
     def _sync_row_selection(self):
-        for path, row in self._row_widgets.items():
-            row.set_selected(path == self._selected_path
-                             and bool(self._selected_path))
+        for key, row in self._row_widgets.items():
+            row.set_selected(key == self._selected_key)
 
     def _sync_row_check_states(self):
         # Called on theme change: restyle each visible row and re-tint its
         # badge, which Badge only does when explicitly asked.
-        for path, row in self._row_widgets.items():
+        for key, row in self._row_widgets.items():
             row.set_checked(self._model.is_checked(row.source_row()))
-            row.set_selected(path == self._selected_path
-                             and bool(self._selected_path))
+            row.set_selected(key == self._selected_key)
             row._risk_badge.refresh_style()
         for row in self._row_pool:
             row._risk_badge.refresh_style()
@@ -6370,19 +6345,20 @@ class CategoryDetailView(QFrame):
         row_idx = self._model.update_entity_by_path(entity)
         if row_idx < 0:
             return
-        path = entity.get("path", "")
-        row = self._row_widgets.get(path)
+        key = item_key(entity)
+        row = self._row_widgets.get(key)
         if row:
             checked = self._model.is_checked(row_idx)
             row.bind(row_idx, entity, checked)
-            row.set_selected(path == self._selected_path and bool(self._selected_path))
-        if path and _path_key(path) == _path_key(self._inspected_path):
-            if self._review_rows:
-                pass    # the project's own answer; it is shown on the way back
-            elif self._detail_widget._current_entity.get("is_group"):
+            row.set_selected(key == self._selected_key)
+        if self._review_rows:
+            return    # the project's own answer; it is shown on the way back
+        shown = self._detail_widget._current_entity
+        if shown.get("is_group") and self._inspected_key == item_key(shown):
+            if answer_key(shown) == key:
                 self._inspect_parent()
-            else:
-                self._show_detail_sidebar(entity, keep_trail=True)
+        elif key == self._inspected_key:
+            self._show_detail_sidebar(entity, keep_trail=True)
 
     def _part_trail(self) -> list:
         """The crumb over a selected part: the thing it belongs to.
@@ -6403,7 +6379,7 @@ class CategoryDetailView(QFrame):
             # the project, so the row selected in the list stays selected.
             self._show_detail_sidebar(entity, keep_trail=True)
             return
-        self._selected_path = entity.get("path", "")
+        self._selected_key = item_key(entity)
         self._sync_row_selection()
         self._show_detail_sidebar(entity)
 
@@ -7304,9 +7280,7 @@ class FindingsDashboard(QWidget):
         so the tree hands the user back to the view that can act on it."""
         category = entity.get("category") or "Unknown"
         self._show_category(category)
-        path = entity.get("path", "")
-        if path:
-            self._category_view.select_by_path(path)
+        self._category_view.select_item(entity)
 
     def _show_category(self, category: str):
         entities, total = self._get_entities_for_category(category)

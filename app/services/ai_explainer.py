@@ -24,6 +24,7 @@ _AI_GLOBAL_LOCK = threading.Lock()
 
 from PySide6.QtCore import QObject, Signal, Qt
 
+from app.models.item_key import item_key
 from app.models.ai_answers import is_stand_in, land, stand_in
 from app.models.finding import Finding, _format_size
 from app.models.smart_entity import SmartEntity
@@ -452,7 +453,9 @@ class AIExplainer(QObject):
 
     @staticmethod
     def _context_key(item) -> str:
-        key = (getattr(item, "path", "") or "").replace("\\", "/").lower()
+        # Not the path alone: two items listed for one folder are two
+        # questions, and the later one must not cancel or answer the first.
+        key = item_key(item)
         # A detailed request is a question of its own: it must not supersede,
         # or be superseded by, the quick one about the same path.
         return key + "|detailed" if is_stand_in(item) else key

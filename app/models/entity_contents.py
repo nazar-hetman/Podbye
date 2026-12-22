@@ -32,6 +32,8 @@ import os
 import time
 from dataclasses import dataclass, field
 
+from app.models.item_key import item_key
+
 # ── modes ─────────────────────────────────────────────────────────
 
 MODE_NONE = "none"          # nothing worth saying
@@ -59,6 +61,8 @@ class ContentRow:
     residual: bool = False
     # A short fact shown after the name, already translated.
     note: str = ""
+    # Which finding this row is, where it is one; see app/models/item_key.py.
+    key: str = ""
 
     @property
     def is_other(self) -> bool:
@@ -223,7 +227,7 @@ def items_summary(entity: dict, everything: list, exclude=None,
         return Contents()
     rows = [ContentRow(label=child.get("name", ""),
                        size_bytes=int(child.get("size_bytes", 0) or 0),
-                       path=child.get("path", ""), named=True,
+                       path=child.get("path", ""), named=True, key=item_key(child),
                        file_count=int(child.get("file_count", 0) or 0))
             for child in children]
     # The caller may know the real total. Summing the rows understates it for

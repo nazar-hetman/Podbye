@@ -1,6 +1,7 @@
 import time
 
 from app.main import PodbyeWindow
+from app.models.item_key import item_key
 from app.screens.cleanup_dialog import CleanupConfirmDialog
 from app.screens.settings import SettingsScreen
 from app.services.cleanup_engine import CleanupWorker
@@ -29,11 +30,11 @@ def test_restore_rebinds_existing_analyze_and_findings(qapp, tmp_path, monkeypat
         category = findings._category_view
         old_row = category._model.get_entity(0)
         category._apply_check(0, True)
-        category._inspect_trail.append(old_row["path"])
+        category._inspect_trail.append(item_key(old_row))
         window._on_open_findings_requested(first)
         assert findings._current_view == "category"
         assert category._model.checked_entities()
-        assert category._inspect_trail == [old_row["path"]]
+        assert category._inspect_trail == [item_key(old_row)]
         window._navigate("History")
         window._on_open_findings_requested(second)
         assert findings._current_view == "dashboard"

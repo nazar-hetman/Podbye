@@ -14,6 +14,7 @@ import app.screens.findings_dashboard as fd
 import app.screens.startups as st
 from app.models import detail_actions as da
 from app.models.entity_contents import MODE_CONTENTS, ContentRow, Contents
+from app.models.item_key import item_key
 from app.models.startup_entry import StartupEntry
 
 GB = 1024 ** 3
@@ -321,7 +322,7 @@ def test_the_parts_open_with_their_own_checkboxes_and_a_way_back(view, qapp):
 
     panel._btn_primary.click()
     qapp.processEvents()
-    assert set(panel.part_rows()) == {p["path"] for p in PARTS}
+    assert set(panel.part_rows()) == {item_key(p) for p in PARTS}
     assert view._model.checked_entities() == [], "opening arms nothing"
     assert view.cleaned == []
     assert panel._btn_recycle.isHidden() and panel._ai_ask_btn.isHidden()

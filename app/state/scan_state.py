@@ -338,6 +338,7 @@ class ScanState(QObject):
         # Lazy {normalized_path: SmartEntity|Finding} index, built on the first
         # find_by_path() call and dropped whenever findings/entities change.
         self._path_index: dict | None = None
+        self._key_index: dict | None = None
 
         # In-flight background session saves. Daemon threads are killed
         # abruptly at interpreter exit, so shutdown joins these to make sure a
@@ -788,7 +789,7 @@ class ScanState(QObject):
         self._resume_frontier = []
         self._scan_roots = []
         self._last_full_checkpoint = 0.0
-        self._path_index = None
+        self._path_index = self._key_index = None
         self._halted = False
         self._stopped = False
         self._pending_ui = False
@@ -947,8 +948,24 @@ class ScanState(QObject):
             self._path_index = idx
         return self._path_index.get(path.replace("\\", "/").lower())
 
+    def find_by_key(self, key: str):
+        """The live item with this item key, or None.
+
+        None as well when two items share the key: an answer written to the
+        wrong one would be shown as a fact about it.
+        """
+        from app.models.item_key import AMBIGUOUS, index_by_key
+        if not key:
+            return None
+        if self._key_index is None:
+            index = index_by_key(self._findings)
+            index.update(index_by_key(self._entities))
+            self._key_index = index
+        found = self._key_index.get(key)
+        return None if found is AMBIGUOUS else found
+
     def _invalidate_path_index(self):
-        self._path_index = None
+        self._path_index = self._key_index = None
 
     def on_frontier_update(self, frontier: list):
         """Store the scanner's latest resume frontier (pending directories).
