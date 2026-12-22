@@ -9,6 +9,8 @@ the one that does not.
 """
 import ast
 import pathlib
+import shutil
+import subprocess
 
 import pytest
 
@@ -25,9 +27,37 @@ def test_the_urls_point_at_this_project():
 
 def test_the_repo_url_matches_the_git_remote():
     """Two copies of an address always drift."""
-    config = (ROOT / ".git" / "config").read_text(encoding="utf-8")
-    assert REPO_URL.removeprefix("https://").rstrip("/").lower() in \
-        config.replace(".git", "").lower(), "About points somewhere else than origin"
+    # Asked of git: in a linked worktree .git is a file, not a folder.
+    if not (ROOT / ".git").exists() or not shutil.which("git"):
+        pytest.skip("not a git checkout, so there is no remote to compare with")
+    said = subprocess.run(
+        ["git", "-C", str(ROOT), "config", "--get-regexp", r"^remote\..*\.url$"],
+        capture_output=True, text=True, encoding="utf-8")
+    remotes = {name.split(".")[1]: _address(url) for name, _, url in
+               (line.partition(" ") for line in said.stdout.splitlines())}
+    if "origin" not in remotes:
+        pytest.skip("this checkout has no origin")
+    # In a fork, origin is the fork and upstream is this project.
+    assert _address(REPO_URL) in (remotes["origin"], remotes.get("upstream")), \
+        f"About points somewhere else than origin: {remotes}"
+
+
+def _address(url: str) -> str:
+    """host/owner/name, whichever way the remote is written."""
+    url = url.strip().lower().removesuffix("/").removesuffix(".git")
+    for scheme in ("https://", "http://", "ssh://"):
+        url = url.removeprefix(scheme)
+    return url.rpartition("@")[2].replace(":", "/")
+
+
+@pytest.mark.parametrize("url", [
+    REPO_URL, REPO_URL + ".git", REPO_URL + "/",
+    REPO_URL.replace("https://", "https://token@"),
+    REPO_URL.replace("https://github.com/", "git@github.com:") + ".git",
+])
+def test_one_address_is_recognised_however_it_is_written(url):
+    assert _address(url) == _address(REPO_URL)
+    assert _address(url) != _address(REPO_URL + "-other")
 
 
 def test_nothing_fetches_those_urls():

@@ -5,6 +5,8 @@ CleanupResult.error_codes_by_path normalized to unsigned 32-bit, without any
 change to error text, classification, or stop behavior. Local fakes only;
 never submits a real Shell operation.
 """
+import os
+
 import pytest
 
 # Import the real COM server modules while sys.modules is still clean, the
@@ -67,10 +69,34 @@ def patch_com(monkeypatch, perform=None):
         def GetAnyOperationsAborted(self):
             return False
 
+    monkeypatch.setattr(pythoncom, "CoInitialize", lambda: None)
+    monkeypatch.setattr(pythoncom, "CoUninitialize", lambda: None)
     monkeypatch.setattr(pythoncom, "CoCreateInstance", lambda *_: Operation())
     monkeypatch.setattr(pythoncom, "WrapObject", lambda sink, *_: sink)
     monkeypatch.setattr(shell, "SHCreateItemFromParsingName",
                         lambda path, *_: Item(path))
+
+
+@pytest.fixture(autouse=True)
+def _an_ordinary_place(tmp_path, monkeypatch):
+    """Judge the fixtures as if they lay in C:/podbye-tests.
+
+    Under a sandbox the temp folder is inside AppData/Local/Packages, which
+    Podbye protects: the files were skipped before the code under test ran.
+    Only the folder pytest chose is stood in for. What lies beneath it, and
+    every other path, meets the real rule.
+    """
+    from app.services import entity_detector
+    real = entity_detector._is_protected_path
+    bases = {spelled.replace("\\", "/").lower()
+             for spelled in (str(tmp_path), os.path.realpath(tmp_path))}
+
+    def judged(path):
+        for base in bases:
+            if path == base or path.startswith(base + "/"):
+                return real("c:/podbye-tests" + path[len(base):])
+        return real(path)
+    monkeypatch.setattr(entity_detector, "_is_protected_path", judged)
 
 
 @pytest.fixture
@@ -142,6 +168,7 @@ def test_preparation_failure_records_code_without_marking_unverified(
     def boom(*_args):
         raise Exception(-2147024864, "file busy")
 
+    patch_com(monkeypatch, lambda _items: pytest.fail("submitted to the Shell"))
     monkeypatch.setattr(shell, "SHCreateItemFromParsingName", boom)
     result = run(engine.CleanupWorker(files,
                                        approved_scope=engine.capture_cleanup_scope(files)))

@@ -9,7 +9,6 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from app.screens.cleanup_dialog import CleanupConfirmDialog
 from app.screens.permanent_cleanup import PermanentCleanupDialog
 from app.screens.quick_cleanup import QuickCleanupScreen
 from app.services import cleanup_engine as engine
@@ -186,9 +185,17 @@ def wait_ui(qapp, predicate, seconds=20):
     pytest.fail("cleanup UI did not finish")
 
 
-@pytest.mark.parametrize("surface", ["findings", "quick"])
+def _drain(qapp, screen):
+    """Join the screen's threads and deliver what they posted. A completion
+    that arrives later writes its History record into the next test's profile."""
+    assert screen.stop_background_work(20000)
+    qapp.processEvents()
+
+
+# Quick Cleanup only. Findings never deletes permanently:
+# tests/test_a_refused_file_stays.py.
 def test_real_gui_refusal_cancel_then_separate_permanent_delete(
-        qapp, tmp_path, monkeypatch, surface):
+        qapp, tmp_path, monkeypatch):
     # Disposable, small on disk. Simulate a Recycle Bin quota below its size.
     folder = tmp_path / "synthetic-large-folder"
     folder.mkdir()
@@ -198,20 +205,24 @@ def test_real_gui_refusal_cancel_then_separate_permanent_delete(
     sibling.write_bytes(b"keep")
     monkeypatch.setattr(engine, "_refuses_to_recycle", lambda *_: "too_large")
     monkeypatch.setattr(engine, "_recycle_one", lambda *_: pytest.fail("unexpected recycle"))
-    if surface == "findings":
-        screen = CleanupConfirmDialog([{
-            "path": str(folder), "name": folder.name, "risk": "Review",
-            "is_dir": True, "size_bytes": 896,
-        }])
-    else:
-        screen = QuickCleanupScreen()
-        screen.set_settings_store({"confirm_risky_cleanup": False})
-        screen._on_category_found(QuickCleanupCategory(
-            "browser_cache", "Fixture cache", "", [str(folder)], 896, 1))
-        screen._on_scan_done()
+    screen = QuickCleanupScreen()
+    screen.set_settings_store({"confirm_risky_cleanup": False})
+    screen._on_category_found(QuickCleanupCategory(
+        "browser_cache", "Fixture cache", "", [str(folder)], 896, 1))
+    screen._on_scan_done()
     screen.show()
-    button = screen._btn_confirm if surface == "findings" else screen._btn_clean
-    QTest.mouseClick(button, Qt.LeftButton)
+    try:
+        _refuse_cancel_then_delete(qapp, screen, folder, selected, sibling)
+    finally:
+        _drain(qapp, screen)
+        screen.close()
+        # Deleted by Qt rather than left for Python's cycle collector, which
+        # frees a parentless screen at an arbitrary later point.
+        screen.deleteLater()
+
+
+def _refuse_cancel_then_delete(qapp, screen, folder, selected, sibling):
+    QTest.mouseClick(screen._btn_clean, Qt.LeftButton)
     wait_ui(qapp, screen._btn_permanent.isVisible)
     assert selected.read_bytes() == b"fixture" * 128
 
@@ -253,10 +264,6 @@ def test_real_gui_refusal_cancel_then_separate_permanent_delete(
     assert [r["mode"] for r in records] == ["permanent", "recycle_bin"]
     assert load_cleanup_detail(records[0])["outcomes"]["not_recycled"] == [str(folder)]
     assert records[0]["total_bytes_freed"] == 896
-    screen.close()
-    # Deleted by Qt rather than left for Python's cycle collector, which frees
-    # a parentless dialog or screen at an arbitrary later point.
-    screen.deleteLater()
 
 
 def test_confirmation_rejects_changes_made_while_open(qapp, tmp_path, monkeypatch):
