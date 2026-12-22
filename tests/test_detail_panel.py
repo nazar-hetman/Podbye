@@ -80,7 +80,7 @@ def test_a_safe_item_leads_with_the_recycle_bin(panel, qapp):
     assert panel._btn_recycle.text().startswith("Move to Recycle Bin")
     assert _above(panel, panel._btn_recycle, panel._btn_open)
     assert panel._preview_title.text() == "WHAT WILL HAPPEN"
-    assert RESTORE in panel._outcome_lbl.text()
+    assert RESTORE in panel._recycle_step.note.text()
 
 
 def test_a_project_leads_with_its_generated_parts(panel, qapp):
@@ -160,8 +160,8 @@ def test_outdated_results_disable_removal_and_say_why(panel, qapp):
     panel.populate(_entity())
     qapp.processEvents()
     assert panel._btn_recycle.isVisible() and not panel._btn_recycle.isEnabled()
-    assert panel._outcome_lbl.text() == "Rescan required: because."
-    assert _above(panel, panel._outcome_lbl, panel._btn_recycle)
+    assert panel._recycle_step.note.text() == "Rescan required: because."
+    assert _above(panel, panel._btn_recycle, panel._recycle_step.note)
     assert not panel._btn_primary.isVisible(), "the banner has the one rescan"
     assert panel._preview_title.text() != "WHAT WILL HAPPEN" or (
         panel._contents_section.isHidden())
@@ -213,8 +213,8 @@ def test_an_oversized_file_stays_and_the_bin_is_offered(panel, small_bin, qapp):
     qapp.processEvents()
     assert panel._btn_recycle.text().startswith("Move to Recycle Bin")
     assert not panel._btn_recycle.isEnabled()
-    assert "will not move it" in panel._outcome_lbl.text()
-    assert _above(panel, panel._outcome_lbl, panel._btn_recycle), (
+    assert "will not move it" in panel._recycle_step.note.text()
+    assert _above(panel, panel._btn_recycle, panel._recycle_step.note), (
         "the reason sits on the button it is about")
     assert panel._primary == da.PRIMARY_OPEN_BIN
     assert panel._btn_primary.text() == "Open Recycle Bin"
@@ -223,7 +223,7 @@ def test_an_oversized_file_stays_and_the_bin_is_offered(panel, small_bin, qapp):
 def test_an_oversized_folder_is_refused_not_destroyed(panel, small_bin):
     panel.populate(_entity(size_bytes=5 * GB))
     assert not panel._btn_recycle.isEnabled()
-    assert "will not move it in one go" in panel._outcome_lbl.text()
+    assert "will not move it in one go" in panel._recycle_step.note.text()
 
 
 @pytest.mark.parametrize("refusal", ["bin_disabled", "policy_unknown"])
@@ -232,15 +232,15 @@ def test_a_bin_that_is_off_or_unreadable_moves_nothing(panel, monkeypatch, refus
         max_bytes=None, refuses=lambda _size: refusal))
     panel.populate(_entity(size_bytes=5))
     assert not panel._btn_recycle.isEnabled()
-    assert "Properties" in panel._outcome_lbl.text()
-    assert "restore it from" not in panel._outcome_lbl.text()
+    assert "Properties" in panel._recycle_step.note.text()
+    assert "restore it from" not in panel._recycle_step.note.text()
 
 
 def test_protection_is_said_and_size_is_not(panel, small_bin):
     """Protection outranks size: no bin talk, no button, no way around it."""
     panel.populate(dict(BIG_FILE, risk="Protected", actionability="protected"))
     assert panel._btn_recycle.isHidden() and panel._btn_primary.isHidden()
-    assert "Recycle Bin" not in panel._outcome_lbl.text()
+    assert "Recycle Bin" not in panel._recycle_step.note.text()
 
 
 @pytest.fixture

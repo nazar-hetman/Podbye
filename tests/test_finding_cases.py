@@ -167,7 +167,7 @@ def test_a_program_without_an_uninstaller_leads_to_windows_list(view, monkeypatc
     monkeypatch.setattr(fd.os, "startfile", opened.append, raising=False)
     panel = _open(view, _app())
     assert panel._btn_primary.text() == "Open Installed apps"
-    assert not panel._btn_recycle.isHidden(), "still possible, not recommended"
+    assert panel._btn_recycle.isHidden(), "recycling the folder is not uninstalling"
     panel._btn_primary.click()
     assert opened == ["ms-settings:appsfeatures"] and view.cleaned == []
 
@@ -199,7 +199,7 @@ def test_ticking_a_part_changes_what_the_button_takes(view):
 def test_a_group_with_nothing_safe_waits_for_a_tick(view):
     panel = _open(view, *_group("Review", "Review"), category="Cache & Temp")
     assert not panel._btn_primary.isEnabled()
-    assert panel._outcome_lbl.text() == "Tick the parts you want to remove."
+    assert panel._primary_step.note.text() == "Tick the parts you want to remove."
 
 
 def test_a_rescan_disables_a_groups_button(view, monkeypatch):
@@ -207,7 +207,7 @@ def test_a_rescan_disables_a_groups_button(view, monkeypatch):
     panel._blocked_cb = lambda: "Rescan required: because."
     _open(view, *_group("Safe", "Safe"), category="Cache & Temp")
     assert not panel._btn_primary.isEnabled()
-    assert panel._outcome_lbl.text() == "Rescan required: because."
+    assert panel._primary_step.note.text() == "Rescan required: because."
 
 
 def test_clearing_the_last_tick_means_nothing_is_selected(view):
@@ -220,7 +220,7 @@ def test_clearing_the_last_tick_means_nothing_is_selected(view):
     view._set_checked_state(0, False)
     assert panel._parts_scope() == ([], True)
     assert not panel._btn_primary.isEnabled()
-    assert "Nothing is ticked" in panel._outcome_lbl.text()
+    assert "Nothing is ticked" in panel._primary_step.note.text()
     panel._btn_primary.click()
     assert view.cleaned == []
 
@@ -243,7 +243,7 @@ def test_a_choice_podbye_took_away_says_so_and_selects_nothing(view, monkeypatch
     view._inspect_parent()
     assert panel._current_entity["is_group"]
     assert panel._parts_scope() == ([], True)
-    assert "because these items changed" in panel._outcome_lbl.text()
+    assert "because these items changed" in panel._primary_step.note.text()
 
 
 def test_the_three_kinds_of_no_tick_stay_apart():
@@ -274,19 +274,11 @@ def test_parts_too_big_together_cannot_be_moved(view, monkeypatch):
     monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
         max_bytes=GB + 1, refuses=lambda size: "too_large" if size > GB + 1 else ""))
     panel = _open(view, *_group("Safe", "Safe"), category="Cache & Temp")
-    assert "Together these are larger" in panel._outcome_lbl.text()
+    assert "Together these are larger" in panel._primary_step.note.text()
     assert not panel._btn_primary.isEnabled()
     view._model.set_checked_rows([0])
     panel.refresh_parts_state()
     assert panel._btn_primary.isEnabled(), "one of them fits"
-
-
-def test_a_program_with_an_uninstaller_cannot_be_ticked(view, monkeypatch):
-    """The panel offers no recycling for it, so the list must not either."""
-    import app.services.uninstaller as un
-    monkeypatch.setattr(un, "uninstaller_is_runnable", bool)
-    assert not fc.can_tick(_app(uninstall_string="x"))
-    assert fc.can_tick(_app())
 
 
 # ── a scheduled task's program ────────────────────────────────────

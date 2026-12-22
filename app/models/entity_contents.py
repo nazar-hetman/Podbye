@@ -90,6 +90,9 @@ class Contents:
     provisional: bool = False
     # Findings counted in the total that sit too deep to have a row.
     deeper: int = 0
+    # Where the rows are, relative to the entity, when its folder holds only
+    # one other folder: "1.0/msvc_x86_64" for gstreamer.
+    inside: str = ""
 
     def __bool__(self) -> bool:
         return self.mode != MODE_NONE and bool(self.rows)
@@ -452,6 +455,9 @@ def walk_contents(root: str, budget_ms: int = DEFAULT_BUDGET_MS,
                   rules=None, should_stop=None, exclude=None) -> Contents:
     """Measure what is inside *root*, one level down, rules applied.
 
+    A folder that holds only one other folder is passed through first: "1.0,
+    4.5 GB" under a heading of 4.5 GB says nothing about what is inside.
+
     Buckets by the deepest matching rule, falling back to the top-level child
     the bytes belong to. One pass, so a rule two levels down ("steamapps/
     common") costs nothing extra over the plain walk that has to happen
@@ -498,8 +504,14 @@ def walk_contents(root: str, budget_ms: int = DEFAULT_BUDGET_MS,
     # disagreed with every other number for the same finding.
     skip = {p.replace("\\", "/").rstrip("/").lower() for p in (exclude or []) if p}
 
+    from app.services.folder_sample import descend
+    start = descend(root, skip)
+    inside = ("" if start == root else
+              os.path.relpath(start, root).replace("\\", "/"))
+    prefix = f"{inside}/" if inside else ""
+
     # (absolute path, path relative to root, the top-level child it is under)
-    stack = [(root, "", "")]
+    stack = [(start, inside, "")]
     while stack:
         if asked_to_stop():
             cancelled = truncated = True
@@ -551,7 +563,7 @@ def walk_contents(root: str, budget_ms: int = DEFAULT_BUDGET_MS,
             elif child_top:
                 # child_top keeps its real case; the key is lowercased only to
                 # group case-variant siblings together.
-                add("child:" + child_top.lower(), child_top, False, size, child_top)
+                add("child:" + child_top.lower(), child_top, False, size, prefix + child_top)
             else:
                 add("loose", "", False, size)
         # Leaving the file loop early has to leave the directory loop too.
@@ -565,7 +577,7 @@ def walk_contents(root: str, budget_ms: int = DEFAULT_BUDGET_MS,
     rows = _condense(rows, total_bytes)
     return Contents(mode=MODE_CONTENTS, rows=rows, total_bytes=total_bytes,
                     total_files=total_files, truncated=truncated,
-                    cancelled=cancelled)
+                    cancelled=cancelled, inside=inside)
 
 
 def _condense(rows: list, total: int) -> list:

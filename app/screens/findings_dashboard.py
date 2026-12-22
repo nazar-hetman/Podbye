@@ -69,8 +69,8 @@ from app.i18n import tr, tr_count
 from app.widgets.panels import (
     apply_section_header, apply_tactical_label, meta_caption)
 from app.widgets.detail import (
-    BLOCK_GAP, LINE_GAP, PANEL_MARGINS, AnswerBox, DetailCard, FlowRow, VerdictLine,
-    style_button, text_qss)
+    ACTION_GAP, BLOCK_GAP, LINE_GAP, PANEL_MARGINS, ActionStep, AnswerBox,
+    DetailCard, FlowRow, VerdictLine, style_button, text_qss)
 from app.widgets.controls import (
     ElidedLabel, TacticalCheckBox, TacticalComboBox, ask_ai_button_qss,
     restyle_needed, style_container)
@@ -2677,37 +2677,14 @@ class _PreallocDetailPanel(QWidget):
 
         action_stack = QVBoxLayout()
         action_stack.setContentsMargins(0, 5, 0, 0)
-        action_stack.setSpacing(8)
-        self._action_stack = action_stack
+        action_stack.setSpacing(ACTION_GAP)
         card.addLayout(action_stack)
 
-        # Where it goes and whether it can come back, or why nothing can be
-        # removed right now. Always directly above the button it is about.
-        self._outcome_lbl = QLabel("")
-        self._outcome_lbl.setWordWrap(True)
-        self._outcome_lbl.setVisible(False)
-        action_stack.addWidget(self._outcome_lbl)
-
-        # The headline action whenever that is not removal: open the folder,
-        # or open a project's generated parts.
+        # The headline action whenever that is not removal: open Windows' list
+        # of apps, or a project's generated parts.
         self._btn_primary = QPushButton("")
         self._btn_primary.setCursor(Qt.PointingHandCursor)
         self._btn_primary.clicked.connect(self._on_primary)
-        self._btn_primary.setVisible(False)
-        action_stack.addWidget(self._btn_primary)
-
-        self._btn_recycle = QPushButton(tr("Move to Recycle Bin"))
-        self._btn_recycle.setCursor(Qt.PointingHandCursor)
-        self._btn_recycle.clicked.connect(self._on_recycle)
-        action_stack.addWidget(self._btn_recycle)
-
-        # What the button removes, stated where the button is. The row's
-        # figure is this entity's *exclusive* share — correct for totals,
-        # and not what recycling a folder takes.
-        self._scope_lbl = QLabel("")
-        self._scope_lbl.setWordWrap(True)
-        self._scope_lbl.setVisible(False)
-        action_stack.addWidget(self._scope_lbl)
 
         # A program leaves through its own uninstaller, so where there is one
         # this is the main action. "Deep" promised a leftover sweep this never
@@ -2715,7 +2692,30 @@ class _PreallocDetailPanel(QWidget):
         self._btn_uninstall = QPushButton(tr("Run uninstaller"))
         self._btn_uninstall.setCursor(Qt.PointingHandCursor)
         self._btn_uninstall.clicked.connect(self._on_uninstall)
-        action_stack.addWidget(self._btn_uninstall)
+
+        self._btn_recycle = QPushButton(tr("Move to Recycle Bin"))
+        self._btn_recycle.setCursor(Qt.PointingHandCursor)
+        self._btn_recycle.clicked.connect(self._on_recycle)
+
+        # Each with its own line: where it goes and whether it can come back,
+        # or why it cannot be pressed now.
+        self._primary_step = ActionStep(self._btn_primary)
+        self._uninstall_step = ActionStep(self._btn_uninstall)
+        self._recycle_step = ActionStep(self._btn_recycle)
+        for step in self._steps()[:-1]:
+            action_stack.addWidget(step)
+        removal = QVBoxLayout()
+        removal.setSpacing(4)
+        action_stack.addLayout(removal)
+        removal.addWidget(self._recycle_step)
+
+        # What the button removes, stated where the button is. The row's
+        # figure is this entity's *exclusive* share — correct for totals,
+        # and not what recycling a folder takes.
+        self._scope_lbl = QLabel("")
+        self._scope_lbl.setWordWrap(True)
+        self._scope_lbl.setVisible(False)
+        removal.addWidget(self._scope_lbl)
 
         # ── Everything that does not depend on the verdict ────────────
         self._btn_open = QPushButton(tr("Open in Explorer"))
@@ -2744,6 +2744,9 @@ class _PreallocDetailPanel(QWidget):
         root.addStretch(1)
 
         self._apply_block_styles()
+
+    def _steps(self) -> tuple:
+        return self._primary_step, self._uninstall_step, self._recycle_step
 
     # ── Files tab (paginated per-file browser) ────────────────────────
 
@@ -2862,14 +2865,15 @@ class _PreallocDetailPanel(QWidget):
         return lead
 
     def _rules_lead(self, entity: dict) -> str:
+        removable = _entity_actionability(entity) not in ("protected", "kept", "missing")
         return primary_action(
             entity, destructive=self._destructive_action(entity),
             generated=len(self._generated),
             bin_fit=self._bin_outlook.fit,
             through_windows=(
-                self._windows_apps_cb is not None
-                and _entity_actionability(entity) not in ("protected", "kept", "missing")
+                self._windows_apps_cb is not None and removable
                 and finding_case.leaves_through_windows(entity)),
+            shows_uninstaller=removable and bool(entity.get("own_uninstaller")),
             files_chosen=bool(self._file_selection_active and self._checked_files))
 
     def _as_ticked(self, entity: dict) -> dict:
@@ -2895,7 +2899,7 @@ class _PreallocDetailPanel(QWidget):
         """Put the buttons, their order and the text above them in step."""
         entity = self._current_entity or {}
         destructive = self._destructive_action(entity)
-        offered = destructive == "recycle"
+        offered = destructive in ("recycle", "folder")
         blocked = self._blocked_reason() if destructive else ""
         parts, chosen = (self._parts_scope() if destructive == "parts" else ([], False))
         if destructive == "parts":
@@ -2923,7 +2927,6 @@ class _PreallocDetailPanel(QWidget):
                 singular="Review {n} generated part", n=len(self._generated)),
         }.get(primary, "")
         self._btn_primary.setText(label)
-        self._btn_primary.setVisible(bool(label))
         refused = outlook.refused
         self._btn_primary.setEnabled(primary != PRIMARY_RECYCLE_PARTS
                                      or bool(parts) and not blocked and not refused)
@@ -2931,10 +2934,10 @@ class _PreallocDetailPanel(QWidget):
         size = deletion_scope_bytes(self._as_ticked(entity))
         if self._there_now[0] and self._there_now[0] == entity.get("path", ""):
             size = min(size, self._there_now[1])
-        text = tr("Move to Recycle Bin")
+        text = (tr("Remove program folder…") if destructive == "folder"
+                else tr("Move to Recycle Bin"))
         self._btn_recycle.setText(
             f"{text} · {_format_size(size)}" if size > 0 else text)
-        self._btn_recycle.setVisible(offered)
         nothing_ticked = self._file_selection_active and not self._checked_files
         self._btn_recycle.setEnabled(
             offered and not blocked and not refused and not nothing_ticked)
@@ -2942,13 +2945,6 @@ class _PreallocDetailPanel(QWidget):
         style_button(self._btn_recycle, "main" if lead else "danger")
         style_button(self._btn_primary, "danger" if primary == PRIMARY_RECYCLE_PARTS
                      and self._stance == MORE_CAREFUL else "main")
-        # What cannot be pressed must not be the widest thing on the panel.
-        for button in (self._btn_primary, self._btn_recycle, self._btn_uninstall):
-            self._action_stack.setAlignment(
-                button, Qt.AlignLeft if (blocked or refused) and destructive in (
-                    "recycle", "parts", "uninstall") and not (
-                    button is self._btn_primary and primary != PRIMARY_RECYCLE_PARTS)
-                else Qt.Alignment())
         self._answers.set_stance(
             tr("More careful than Podbye's own rules, so removing this is not "
                "the suggested step any more.") if self._stance == MORE_CAREFUL else
@@ -2958,68 +2954,7 @@ class _PreallocDetailPanel(QWidget):
             entity, action=_entity_actionability(entity),
             lead=self._rules_lead(entity), blocked=bool(blocked),
             refused=refused, stance=self._stance) if entity else "")
-        # The line belongs to the button under it. A warning about removal goes
-        # above the removal button, not above whatever leads.
-        about_removal = bool(blocked or refused)
-        order = ([self._btn_primary, self._outcome_lbl] if about_removal
-                 else [self._outcome_lbl, self._btn_primary])
-        if primary == PRIMARY_RECYCLE_PARTS:
-            order = [self._outcome_lbl, self._btn_primary]
-        order += [self._btn_uninstall, self._btn_recycle, self._scope_lbl]
-        for index, widget in enumerate(order):
-            if self._action_stack.indexOf(widget) != index:
-                self._action_stack.removeWidget(widget)
-                self._action_stack.insertWidget(index, widget)
-        if destructive == "uninstall":
-            self._btn_uninstall.setEnabled(not blocked)
-
-        if blocked:
-            outcome = blocked
-        elif destructive == "uninstall":
-            outcome = tr("Starts the program's own uninstaller, which decides "
-                         "what is removed.")
-        elif destructive == "parts":
-            choice = self._parts_choice()
-            outcome = (
-                tr("Podbye took your ticks away because these items changed. "
-                   "Tick what you still want to remove.")
-                if not parts and choice == RESET else
-                tr("Nothing is ticked, so nothing would be removed.")
-                if not parts and choice == CLEARED else
-                tr("Tick the parts you want to remove.") if not parts else
-                refusal_text(outlook) if refused else
-                tr("Moves to the Recycle Bin. You can usually restore it from "
-                   "there, but Windows may remove old items when the bin is full."))
-        elif primary == PRIMARY_WINDOWS_APPS:
-            outcome = tr("Opens Windows' own list of installed apps. Podbye "
-                         "removes nothing there.")
-        elif primary == PRIMARY_SHOW_UNINSTALLER:
-            outcome = tr("Opens its folder with the uninstaller selected. Podbye "
-                         "does not run it.")
-        elif not offered:
-            outcome = ""
-        elif refused:
-            outcome = refusal_text(outlook)
-        elif primary == PRIMARY_REVIEW_PARTS:
-            outcome = tr(
-                "Opens the generated parts, each with its own checkbox. "
-                "Nothing is removed yet.")
-        elif nothing_ticked:
-            outcome = tr("Tick the files you want to remove.")
-        else:
-            outcome = tr(
-                "Moves to the Recycle Bin. You can usually restore it from "
-                "there, but Windows may remove old items when the bin is full.")
-        self._outcome_lbl.setText(outcome)
-        self._outcome_lbl.setVisible(bool(outcome))
-        tone = "review" if blocked or refused else "text_dim"
-        self._outcome_lbl.setStyleSheet(text_qss("note", tone))
-        self._btn_recycle.setToolTip("" if primary not in (
-                PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
-                PRIMARY_SHOW_UNINSTALLER) or blocked or refused
-                                     else tr(
-            "Moves to the Recycle Bin. You can usually restore it from "
-            "there, but Windows may remove old items when the bin is full."))
+        self._offer_steps(entity, destructive, blocked, parts, nothing_ticked)
 
         # The card's heading. "What will happen" is only true once something
         # would; over a plain listing it says what is inside.
@@ -3035,7 +2970,62 @@ class _PreallocDetailPanel(QWidget):
             tr("WHAT'S INSIDE") if previewing and not will_happen
             else tr("WHAT WILL HAPPEN"))
         self._action_card.setVisible(previewing or not all(
-            widget.isHidden() for widget in order))
+            step.isHidden() for step in self._steps()))
+
+    def _offer_steps(self, entity: dict, destructive: str, blocked: str,
+                     parts: list, nothing_ticked: bool):
+        """Show each button that applies, with its own line under it."""
+        primary, outlook = self._primary, self._bin_outlook
+        off = blocked or (refusal_text(outlook) if outlook.refused else "")
+        in_bin = tr("Moves to the Recycle Bin. You can usually restore it from "
+                    "there, but Windows may remove old items when the bin is full.")
+
+        if primary == PRIMARY_RECYCLE_PARTS:
+            choice = self._parts_choice()
+            does = off if blocked else (
+                tr("Podbye took your ticks away because these items changed. "
+                   "Tick what you still want to remove.")
+                if not parts and choice == RESET else
+                tr("Nothing is ticked, so nothing would be removed.")
+                if not parts and choice == CLEARED else
+                tr("Tick the parts you want to remove.") if not parts else
+                off or in_bin)
+        else:
+            does = {
+                PRIMARY_WINDOWS_APPS: tr(
+                    "Opens Windows' own list of installed apps. Podbye "
+                    "removes nothing there."),
+                PRIMARY_SHOW_UNINSTALLER: tr(
+                    "Opens its folder with the uninstaller selected. Podbye "
+                    "does not run it."),
+                PRIMARY_REVIEW_PARTS: tr(
+                    "Opens the generated parts, each with its own checkbox. "
+                    "Nothing is removed yet."),
+                PRIMARY_OPEN_BIN: tr(
+                    "Opens the Recycle Bin. Its size limit is in its Properties."),
+            }.get(primary, "")
+        about_parts = bool(off) and primary == PRIMARY_RECYCLE_PARTS
+        self._primary_step.offer(
+            bool(self._btn_primary.text()), does,
+            "review" if about_parts else "text_dim", shrink=about_parts)
+
+        self._btn_uninstall.setEnabled(destructive == "uninstall" and not blocked)
+        self._uninstall_step.offer(
+            destructive == "uninstall",
+            blocked or tr("Starts the program's own uninstaller, which decides "
+                          "what is removed."),
+            "review" if blocked else "text_dim", shrink=bool(blocked))
+
+        if destructive == "folder":
+            does = finding_case.folder_removal_note(entity) + " " + tr(
+                "Podbye asks first, then moves the folder to the Recycle Bin.")
+        elif finding_case.is_store_data(entity):
+            does = tr("Only resets the app, which stays installed.") + " " + in_bin
+        else:
+            does = tr("Tick the files you want to remove.") if nothing_ticked else in_bin
+        self._recycle_step.offer(
+            destructive in ("recycle", "folder"), off or does,
+            "review" if off else "text_dim", shrink=bool(off))
 
     def _on_recycle(self):
         if self._current_entity and self._recycle_cb:
@@ -3460,7 +3450,7 @@ class _PreallocDetailPanel(QWidget):
         self._consequence_lbl.setVisible(False)
 
     def _destructive_action(self, entity: dict) -> str:
-        """"recycle", "uninstall", "parts", or "" — what this panel actually offers.
+        """"recycle", "uninstall", "parts", "folder", or "" — what this panel offers.
 
         The single source for both the button and the wording above the
         contents. They were computed separately for one release and
@@ -3494,7 +3484,12 @@ class _PreallocDetailPanel(QWidget):
         # A folder of several projects is not one thing to delete.
         if entity.get("entity_type") == "dev_workspace" or self._recycle_cb is None:
             return ""
-        return "recycle"
+        # Nor is an installed program: without its folder it is broken, not
+        # gone. Where nothing else can remove it, the folder still may, after a
+        # question of its own.
+        if finding_case.has_way_out(entity):
+            return ""
+        return "folder" if finding_case.folder_is_all(entity) else "recycle"
 
     def _action_header(self, action: str) -> str:
         """What the section is about to do, in the words of the button.
@@ -3660,7 +3655,8 @@ class _PreallocDetailPanel(QWidget):
         # Only what the headline button would do. Offered underneath, removal is
         # a possibility and not something the preview may announce.
         action = self._destructive_action(entity)
-        if (action == "recycle" and self._decide_primary(entity) != PRIMARY_RECYCLE
+        if (action in ("recycle", "folder")
+                and self._decide_primary(entity) != PRIMARY_RECYCLE
                 or action and self._blocked_reason()):
             action = ""
         # Never over FINDINGS INSIDE. Those rows are separate findings that
@@ -3777,6 +3773,10 @@ class _PreallocDetailPanel(QWidget):
                     or total != _format_size(known) else [])
             if contents.truncated:
                 meta.append(tr("PARTIAL"))
+        if contents.inside and not measuring:
+            # "1.0" alone was the whole list for gstreamer. The rows are from
+            # the first folder with more than one thing in it, named here.
+            meta.append(tr("in {folder}", folder=contents.inside.replace("/", os.sep)))
         if is_files or is_items:
             listed = contents.deeper + sum(not r.residual for r in contents.rows)
             meta.insert(0, tr_count("{n} items", listed, singular="1 item", n=listed))
@@ -3788,7 +3788,8 @@ class _PreallocDetailPanel(QWidget):
         self._contents_meta.setVisible(bool(meta))
         self._contents_meta.setToolTip(
             tr("Only part of this folder was measured, so the breakdown "
-               "covers what was reached.") if contents.truncated else "")
+               "covers what was reached.") if contents.truncated else
+            contents.inside.replace("/", os.sep))
 
         drawn = ([(root_row, 0)] if root_row is not None else []) +                 [(row, 1 if root_row is not None else 0) for row in shown]
         for index, (row, depth) in enumerate(drawn):
@@ -4070,7 +4071,7 @@ class _PreallocDetailPanel(QWidget):
         # Read before the contents, whose heading depends on both.
         self._generated = generated
         self._bin_outlook = (bin_outlook(entity)
-                             if self._destructive_action(entity) == "recycle"
+                             if self._destructive_action(entity) in ("recycle", "folder")
                              else BinOutlook())
 
         name = entity.get("name", "Unknown")
@@ -4143,11 +4144,7 @@ class _PreallocDetailPanel(QWidget):
         actionability = _entity_actionability(entity)
         is_group = bool(entity.get("is_group"))
         destructive = self._destructive_action(entity)
-        self._state_scope(entity, destructive == "recycle")
-        # Only where there is an uninstaller to run. It once stayed visible and
-        # disabled, with the reason in a tooltip nobody saw.
-        self._btn_uninstall.setVisible(destructive == "uninstall")
-        self._btn_uninstall.setEnabled(destructive == "uninstall")
+        self._state_scope(entity, destructive in ("recycle", "folder"))
         self._btn_open.setEnabled(has_path and entity.get("gone") not in (MISSING, OFFLINE))
         self._btn_copy.setEnabled(has_path)
 
@@ -5144,6 +5141,13 @@ class CategoryDetailView(QFrame):
         list_hdr.addWidget(self._list_count_lbl)
         list_hdr.addStretch()
         list_outer.addLayout(list_hdr)
+        # A missing checkbox reads as a fault unless somebody says why.
+        self._no_box_lbl = QLabel(tr(
+            "Programs have no checkbox. Open one to see how to remove it."))
+        self._no_box_lbl.setWordWrap(True)
+        self._no_box_lbl.setContentsMargins(14, 0, 14, 10)
+        self._no_box_lbl.setVisible(False)
+        list_outer.addWidget(self._no_box_lbl)
 
         self._list_sep = QFrame()
         self._list_sep.setFixedHeight(1)
@@ -5299,6 +5303,11 @@ class CategoryDetailView(QFrame):
             msg = tr("AI queue idle")
         self._ai_summary_lbl.setText(msg)
 
+        self._no_box_lbl.setStyleSheet(text_qss("note"))
+        self._no_box_lbl.setVisible(any(
+            finding_case.is_program(e) and not finding_case.is_leftover(e)
+            and normalize_risk(e.get("risk", "Review")) != "Protected"
+            for e in entities))
         self._model.set_entities(entities)
         self._rebuild_entity_rows()
         left_out = self._found - len(entities)
@@ -5794,6 +5803,15 @@ class CategoryDetailView(QFrame):
         return False
 
     def _show_selected_cleanup(self, entity: dict):
+        if finding_case.is_program(entity) and not finding_case.is_leftover(entity):
+            answer = QMessageBox.question(
+                self, tr("Remove program folder"),
+                tr("Move the folder of {name} to the Recycle Bin?",
+                   name=entity.get("name", ""))
+                + "\n\n" + finding_case.folder_removal_note(entity),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
         if self._run_cleanup([entity]):
             if item_key(entity) == self._selected_key:
                 self._selected_key = ""
@@ -5839,6 +5857,8 @@ class CategoryDetailView(QFrame):
                 tr("The Recycle Bin is being emptied. Wait for that to finish, "
                    "then try again."))
             return False
+        if any(finding_case.has_way_out(item) for item in items):
+            return False        # no button or tick leads here
         context = self._session_context
         if (context is None or context != self._scan_state.session_context
                 or any(item.get("_session_context") != context for item in items)):
@@ -5924,9 +5944,7 @@ class CategoryDetailView(QFrame):
         if not uninstall_cmd:
             QMessageBox.information(
                 self, tr("No uninstaller found"),
-                tr("Windows has no registered uninstaller for {name}.\n\n"
-                   "Use “Move to Recycle Bin” to remove leftover files you "
-                   "recognize instead.").format(name=name),
+                tr("Windows has no registered uninstaller for {name}.").format(name=name),
             )
             return
 
@@ -5941,9 +5959,7 @@ class CategoryDetailView(QFrame):
                 self, tr("Uninstaller is missing"),
                 tr("Windows still lists an uninstaller for {name}, but the file "
                    "it points to is gone — the entry is left over from a "
-                   "program that was already removed or moved.\n\n"
-                   "Use “Move to Recycle Bin” for any leftover files you "
-                   "recognise.").format(name=name),
+                   "program that was already removed or moved.").format(name=name),
             )
             return
 

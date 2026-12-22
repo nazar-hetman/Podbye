@@ -1,0 +1,272 @@
+"""Installed software leaves through its uninstaller, not through a checkbox.
+
+Real, in Findings > Applications: 52 programs with an uninstaller had no
+checkbox and all 53 without one had. So the programs Podbye knew least about, among
+them FortiClient with two running services, were the ones that could be
+recycled in bulk. Nothing here deletes: cleanup is a recorder.
+"""
+from types import SimpleNamespace
+
+import pytest
+from PySide6.QtWidgets import QMessageBox
+
+import app.screens.findings_dashboard as fd
+from app.models import finding_case as fc
+from app.models.entity_contents import walk_contents
+from app.services import uninstall_lookup as ul
+from tests.test_detail_panel import PARTS, PROJECT, _above, _entity, panel  # noqa: F401
+from tests.test_finding_cases import _open, view  # noqa: F401
+
+PF = "C:/Program Files/"
+LOCAL = "C:/Users/n/AppData/Local/"
+
+
+def _program(path, kind="application", **over):
+    return _entity(**{**dict(path=path, name=path.rpartition("/")[2], entity_type=kind,
+                             risk="Review", category="Applications",
+                             entity_type_label="Installed Application",
+                             confidence_label="Likely"), **over})
+
+
+@pytest.fixture(autouse=True)
+def nothing_registered(monkeypatch):
+    monkeypatch.setattr(ul, "installed_entries", lambda: [])
+    monkeypatch.setattr(fc, "_known_to_windows", lambda _path: False)
+
+
+# ── the checkbox ──────────────────────────────────────────────────
+
+@pytest.mark.parametrize("kind", sorted(fc.PROGRAM_TYPES))
+@pytest.mark.parametrize("known", [
+    {}, {"uninstall_string": "x"}, {"listed_in_windows": True},
+    {"programs_inside": 3}, {"own_uninstaller": "C:/x/unins000.exe"}])
+@pytest.mark.parametrize("path", [PF + "Acme", LOCAL + "Acme", "D:/tools/Acme"])
+def test_no_program_has_a_checkbox(kind, known, path, monkeypatch):
+    """Whether or not an uninstaller was found, and wherever it lies."""
+    monkeypatch.setattr("app.services.uninstaller.uninstaller_is_runnable", bool)
+    assert not fc.can_tick(_program(path, kind, **known), kept=False)
+
+
+def test_the_list_says_why_the_boxes_are_missing(view):  # noqa: F811
+    _open(view, _program(PF + "Acme"), _program(PF + "Other"))
+    assert not view._no_box_lbl.isHidden()
+    assert all(not thing["tickable"] for thing in view._things())
+    view.set_category("Cache & Temp", [_entity()])
+    assert view._no_box_lbl.isHidden()
+
+
+# ── the exception: nothing is left that could run ─────────────────
+
+@pytest.fixture
+def program_files(tmp_path, monkeypatch):
+    """A stand-in for Program Files, so real folders can be looked into."""
+    root = tmp_path / "AppData" / "Local" / "Programs"
+    root.mkdir(parents=True)
+    return root
+
+
+def _leftover(folder):
+    (folder / "log").mkdir(parents=True)
+    (folder / "log" / "run.log").write_text("x")
+    (folder / "lang.ini").write_text("x")
+    return _program(str(folder).replace("\\", "/"))
+
+
+def test_a_folder_with_no_program_left_can_be_ticked(program_files):
+    shown = fc.prepare(_leftover(program_files / "Gone Tool"))
+    assert fc.is_leftover(shown) and fc.can_tick(shown, kept=False)
+    assert shown["entity_type_label"] == "Program Leftovers"
+    assert shown["risk"] == "Review", "it may hold a database; never pre-selected"
+    assert "No program is left" in fc.describe(shown)[0]
+
+
+@pytest.mark.parametrize("name", ["tool.exe", "helper.dll", "start.bat", "main.py", "app.jar"])
+def test_one_file_that_can_run_means_it_is_not_a_leftover(program_files, name):
+    folder = program_files / "Tool"
+    entity = _leftover(folder)
+    deep = folder / "a" / "b"
+    deep.mkdir(parents=True)
+    (deep / name).write_text("x")
+    assert not fc.is_leftover(fc.prepare(entity))
+
+
+def test_a_name_windows_knows_is_not_a_leftover(program_files, monkeypatch):
+    """Real: NuGet's folder holds only settings, which Visual Studio reads."""
+    entity = _leftover(program_files / "NuGet")
+    monkeypatch.setattr(fc, "_known_to_windows", lambda path: path.endswith("NuGet"))
+    assert not fc.is_leftover(fc.prepare(entity))
+    monkeypatch.setattr(fc, "_known_to_windows", lambda _path: False)
+    listed = [ul._make("NuGet Tools", "MsiExec.exe /X{1}", "machine", "")]
+    monkeypatch.setattr(ul, "installed_entries", lambda: listed)
+    assert not fc.is_leftover(fc.prepare(entity))
+
+
+def test_what_could_not_be_checked_is_not_a_leftover(program_files, tmp_path, monkeypatch):
+    entity = _leftover(program_files / "Tool")
+    monkeypatch.setattr(fc, "_LEFTOVER_LOOK", 2)
+    assert not fc.is_leftover(fc.prepare(entity)), "too much to look through"
+    monkeypatch.undo()
+    # A data folder without programs is normal anywhere else.
+    assert not fc.holds_no_program(str(_mk(tmp_path / "ProgramData" / "obs")))
+    assert not fc.holds_no_program(str(program_files / "not there"))
+
+
+def _mk(folder):
+    folder.mkdir(parents=True)
+    (folder / "settings.ini").write_text("x")
+    return folder
+
+
+def test_a_leftover_on_the_panel(program_files, view):  # noqa: F811
+    entity = _leftover(program_files / "Gone Tool")
+    shown = _open(view, entity)
+    assert shown._btn_primary.isHidden() and not shown._btn_recycle.isHidden()
+    assert shown._btn_recycle.text().startswith("Move to Recycle Bin")
+    assert shown._bottom_lbl.text().startswith("No program is left in this folder.")
+    assert view._no_box_lbl.isHidden(), "this row has its box"
+
+
+# ── the Recycle Bin button ────────────────────────────────────────
+
+@pytest.mark.parametrize("path,kind,known", [
+    (PF + "Fortinet", "application", {}),                       # nothing found at all
+    (PF + "NVIDIA Corporation", "application", {"programs_inside": 6}),
+    (PF + "Epic/Game", "game", {}),
+    (PF + "Microsoft SDKs", "development_environment", {}),
+    (LOCAL + "Programs/Python", "application", {"listed_in_windows": True}),
+    ("E:/Steam", "portable_app", {"programs_inside": 4}),
+    ("C:/PyCharm", "portable_app", {"own_uninstaller": "C:/PyCharm/bin/Uninstall.exe"}),
+])
+def test_a_program_with_a_way_out_is_never_recycled(panel, path, kind, known):  # noqa: F811
+    panel._windows_apps_cb = lambda: None
+    panel.populate(_program(path, kind, **known))
+    assert panel._btn_recycle.isHidden() and panel._recycle_step.isHidden()
+    assert panel._btn_open.isEnabled(), "whoever insists still has the folder"
+
+
+@pytest.mark.parametrize("path,kind,known,says", [
+    (LOCAL + "Discord", "portable_app", {}, "This is not an uninstall."),
+    ("C:/ffmpeg", "application", {"listed_in_windows": True}, "This is not an uninstall."),
+    ("D:/Games/Thing", "game", {}, "its launcher still shows it"),
+    ("D:/tools/Thing", "portable_app", {}, "Removes the program and everything saved"),
+    ("D:/tools/sdk", "development_environment", {}, "Removes the program and everything"),
+])
+def test_with_no_other_way_the_folder_goes_after_a_question(panel, path, kind, known, says):  # noqa: F811
+    panel.populate(_program(path, kind, **known))
+    assert panel._btn_recycle.text().startswith("Remove program folder…")
+    assert says in panel._recycle_step.note.text()
+    assert "Recycle Bin" in panel._recycle_step.note.text()
+
+
+@pytest.mark.parametrize("answer,moved", [(QMessageBox.No, 0), (QMessageBox.Yes, 1)])
+def test_the_question_names_the_consequence_and_defaults_to_no(
+        view, monkeypatch, answer, moved):  # noqa: F811
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *args: asked.append(args) or answer)
+    shown = _open(view, _program(LOCAL + "Discord", "portable_app"))
+    shown._btn_recycle.click()
+    assert len(asked) == 1 and len(view.cleaned) == moved
+    assert "This is not an uninstall." in asked[0][2]
+    assert asked[0][-1] == QMessageBox.No
+
+
+def test_cleanup_refuses_an_installed_program_however_it_got_there(qapp):
+    v = fd.CategoryDetailView()
+    v._scan_state = SimpleNamespace(session_context=None)
+    assert v._run_cleanup([_entity(), _program(PF + "Fortinet")]) is False
+    v.deleteLater()
+
+
+def test_an_unlisted_game_is_sent_to_its_launcher(panel):  # noqa: F811
+    panel._windows_apps_cb = lambda: None
+    panel.populate(_program("D:/Epic/Game", "game"))
+    assert panel._btn_primary.isHidden(), "Windows' list does not have it"
+    assert "uninstall it in its launcher" in panel._bottom_lbl.text()
+    panel.populate(_program("D:/steamapps/common/Game", "game", listed_in_windows=True))
+    assert panel._btn_primary.text() == "Open Installed apps"
+
+
+# ── each line belongs to one button ───────────────────────────────
+
+def _gap(panel, upper, lower):  # noqa: F811
+    top = lower.mapTo(panel, lower.rect().topLeft()).y()
+    return top - upper.mapTo(panel, upper.rect().bottomLeft()).y()
+
+
+@pytest.mark.parametrize("entity,first,second", [
+    (_program("C:/ffmpeg", listed_in_windows=True), "Opens Windows' own list",
+     "This is not an uninstall."),
+    (_entity(path=LOCAL + "Packages/Clip", entity_type="application_data", risk="Review"),
+     "Opens Windows' own list", "Only resets the app"),
+    (PROJECT, "Opens the generated parts", "Moves to the Recycle Bin."),
+])
+def test_two_buttons_have_a_line_each_right_under_them(panel, qapp, entity, first, second):  # noqa: F811
+    panel._windows_apps_cb = lambda: None
+    panel.state.world = [PROJECT, *PARTS]
+    panel.populate(entity)
+    qapp.processEvents()
+    one, two = panel._primary_step, panel._recycle_step
+    assert one.note.text().startswith(first) and two.note.text().startswith(second)
+    assert _above(panel, one.button, one.note) and _above(panel, one.note, two.button)
+    assert _above(panel, two.button, two.note)
+    assert _gap(panel, one.button, one.note) < _gap(panel, one.note, two.button), (
+        "a line is nearer to its own button than to the next one")
+
+
+def test_a_rescan_is_said_only_at_the_button_it_stops(panel):  # noqa: F811
+    panel._windows_apps_cb = lambda: None
+    panel.state.blocked = "Scan first."
+    panel.populate(_program("C:/ffmpeg", listed_in_windows=True))
+    assert panel._btn_primary.isEnabled() and not panel._btn_recycle.isEnabled()
+    assert panel._primary_step.note.text().startswith("Opens Windows' own list")
+    assert panel._recycle_step.note.text() == "Scan first."
+
+
+# ── what is inside a folder that holds one folder ─────────────────
+
+def _fill(folder, **sizes):
+    for name, size in sizes.items():
+        (folder / name).mkdir(parents=True)
+        (folder / name / "f").write_bytes(b"x" * size)
+
+
+def test_a_single_subfolder_is_passed_through(tmp_path):
+    """Real: gstreamer listed "1.0, 4.5 GB" and nothing else."""
+    _fill(tmp_path / "1.0" / "msvc", bin=700, lib=300)
+    found = walk_contents(str(tmp_path))
+    assert [(r.label, r.size_bytes) for r in found.rows] == [("bin", 700), ("lib", 300)]
+    assert found.inside == "1.0/msvc" and found.total_bytes == 1000
+    assert all((tmp_path / r.path[len(str(tmp_path)) + 1:]).is_dir() for r in found.rows)
+
+
+def test_a_file_beside_the_folder_stops_there(tmp_path):
+    _fill(tmp_path / "1.0", bin=700, lib=300)
+    (tmp_path / "readme.txt").write_bytes(b"x" * 100)
+    found = walk_contents(str(tmp_path))
+    assert found.inside == "" and {r.label for r in found.rows} == {"1.0", "readme.txt"}
+
+
+def test_a_finding_of_its_own_does_not_count_as_a_second_child(tmp_path):
+    _fill(tmp_path / "1.0", bin=700, lib=300)
+    _fill(tmp_path, cache=50)
+    found = walk_contents(str(tmp_path), exclude=[str(tmp_path / "cache")])
+    assert found.inside == "1.0" and found.total_bytes == 1000
+
+
+def test_named_parts_keep_their_names_below_a_single_folder(tmp_path):
+    _fill(tmp_path / "steamapps" / "common", Game=700, Other=300)
+    found = walk_contents(str(tmp_path), rules=(("steamapps/common", "Installed games"),))
+    assert [(r.label, r.size_bytes) for r in found.rows] == [("Installed games", 1000)]
+
+
+def test_the_panel_says_which_folder_the_list_is_from(panel, tmp_path, qapp):  # noqa: F811
+    _fill(tmp_path / "1.0" / "msvc", bin=700, lib=300)
+    panel.populate(_entity(path=str(tmp_path), risk="Review", size_bytes=1000,
+                           entity_type="mixed_folder"))
+    panel._stop_contents_walk()
+    panel._on_contents_measured(str(tmp_path), walk_contents(str(tmp_path)))
+    qapp.processEvents()
+    assert panel._contents_meta.full_text() == "in 1.0\\msvc"
+    assert [r._name.full_text() for r in panel._content_row_pool
+            if not r.isHidden()] == ["bin", "lib"]

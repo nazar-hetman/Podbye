@@ -66,14 +66,14 @@ def test_4_protection_is_said_before_size(panel, tiny_bin):  # noqa: F811
                            entity_type="system_file", size_bytes=17 * GB))
     assert panel._btn_recycle.isHidden() and panel._btn_primary.isHidden()
     assert panel._bottom_lbl.text().startswith("Leave this alone.")
-    assert "Recycle Bin" not in panel._outcome_lbl.text()
+    assert "Recycle Bin" not in panel._recycle_step.note.text()
 
 
 def test_4_a_database_that_does_not_fit_is_not_offered_for_good(panel, tiny_bin):  # noqa: F811
     panel.populate(_entity(path="C:/none/library.db", risk="Review",
                            entity_type="database", size_bytes=5 * GB))
     assert not panel._btn_recycle.isEnabled()
-    assert "Recycle Bin can hold" in panel._outcome_lbl.text()
+    assert "Recycle Bin can hold" in panel._recycle_step.note.text()
     assert panel._btn_open.isEnabled()
     shown = [b.text().lower() for b in panel.findChildren(fd.QPushButton) if b.isVisible()]
     assert not any("permanent" in text for text in shown)

@@ -11,6 +11,10 @@ Updated on 22 December 2026 for [round 4](ui-round-4-plan.md): the plain line
 under the name, no permanent deletion, items that are gone, and programs that no
 longer lead with the Recycle Bin.
 
+Updated again the same day for [round 5](#round-5-installed-software), from a
+fresh scan of C: (9,648 findings): installed software cannot be ticked or
+recycled, and every button has its own line.
+
 ## The short version
 
 1. **Real cause of the mess: the panel had no notion of a case.** Text and
@@ -35,10 +39,14 @@ always in the small row and never anywhere else.
 | Case | Real examples | The line under the name | Leading button | Also offered |
 |---|---|---|---|---|
 | Program with its own uninstaller | VLC, VS Code, Ollama, MEmu, Miniconda | Installed software. If you don't need it, run its uninstaller. | **Run uninstaller** | – |
-| Folder holding several programs | Steam, NVIDIA Corporation (4 each) | Looks like installed software. If you don't need it, remove it through Installed apps. | **Open Installed apps** | Recycle, outlined |
-| Program without a findable uninstaller | gstreamer, Tailscale, FFmpeg, Microsoft SDKs | Same | **Open Installed apps** | Recycle, outlined |
-| Program with an uninstaller Windows does not list | PyCharm | …run the uninstaller in its folder. | **Show its uninstaller** (opens the folder, runs nothing) | Recycle, outlined |
-| Program Windows does not list, no uninstaller | Discord | …but Windows does not list it. Check its folder for your own files first. | none | Recycle, outlined |
+| Folder holding several programs | Steam, NVIDIA Corporation (4 each) | Looks like installed software. If you don't need it, remove it through Installed apps. | **Open Installed apps** | – |
+| Program without a findable uninstaller | gstreamer, Fortinet, Tailscale, Microsoft SDKs | Same | **Open Installed apps** | – |
+| Program outside the install folders that Windows lists only by name | FFmpeg in C:/ffmpeg | Same | **Open Installed apps** | Remove program folder…, asks first |
+| Program with an uninstaller Windows does not list | PyCharm | …run the uninstaller in its folder. | **Show its uninstaller** (opens the folder, runs nothing) | – |
+| Program Windows does not list, no uninstaller | Discord | …but Windows does not list it. Check its folder for your own files first. | none | Remove program folder…, asks first |
+| Portable program | C:/AMD | A program without an uninstaller. … check its folder for your own files first. | none | Remove program folder…, asks first |
+| Game Windows does not list | tests only | An installed game. … uninstall it in its launcher. | none | Remove program folder…, only outside Program Files |
+| Leftovers of a removed program | MiniTool Partition Wizard 12, a small client program | No program is left in this folder. Look inside, then remove it if you don't need what is there. | none | Recycle, outlined; has a checkbox |
 | Store app's data | Teams, Clipchamp | Belongs to an installed app. … uninstall it through Installed apps. | **Open Installed apps** | Recycle, outlined (it only resets the app) |
 | Windows component | Windows Defender, WindowsPowerShell, Edge and Copilot | Leave this alone. Windows or other programs may need it. | none | – |
 | Cache group, some parts Safe | Google, Forge, Microsoft | Several things from one place. The parts marked Safe can go. | **Move N safe parts to Recycle Bin** | Tick parts to choose others |
@@ -72,7 +80,7 @@ generated parts* is covered by tests and earlier sample renders only.
 
 ### When a button is disabled
 
-The reason is always the one line directly above the button.
+The reason is the line directly under that button.
 
 | Reason | Applies to |
 |---|---|
@@ -155,9 +163,59 @@ widest thing on the panel.
   group could not show this.
 - **Ticking a group opens it**, so you always see what you selected.
 - **No box means it cannot be removed here:** protected, kept, workspaces, and
-  programs with their own uninstaller.
+  every program. A line above the list says so.
 - Clicking the rest of the row still only opens the item. "Selected" now means
   ticked, nothing else, and the top button says *Move selected to Recycle Bin*.
+
+## Round 5: installed software
+
+**The old rule for the checkbox.** `can_tick()` refused a box only where a
+runnable uninstaller was found. In the fresh scan 52 programs with an uninstaller
+had none, and all 53 without one had a box. It was backwards.
+
+**"No uninstaller found" says little.** Of the 53, 22 are in Windows' list anyway.
+Fortinet runs two Windows services and is listed as "FortiClient"; .NET,
+PowerShell and Razer are listed under names their folders do not carry.
+
+### Who can be ticked or recycled
+
+| Program | In C: | Checkbox | On the panel |
+|---|---|---|---|
+| Has an uninstaller | 52 | no | Run uninstaller |
+| In Program Files, or Windows lists it where installers put things | 37 | no | Open Installed apps |
+| Uninstaller only in its own folder (PyCharm, Webots) | 2 | no | Show its uninstaller |
+| No other way out (Discord, C:/ffmpeg, C:/AMD) | 9 | no | Remove program folder…, asks first |
+| Confirmed leftover | 5 | yes | Move to Recycle Bin, never pre-selected |
+
+The same rules cover applications, portable programs, games and development
+environments. Games are covered by tests only: the 84 "games" in this scan, not
+counted above, are folders left by Podbye's own test runs.
+
+- **Why the button is gone, not just demoted.** Where there is another way out,
+  recycling is always the worse one: services keep files locked, so it can stop
+  half way, and the Windows entry stays. *Open in Explorer* is still there.
+- **Why it stays in one case.** Discord has no uninstaller and no Windows entry.
+  Its folder is the only way to remove it.
+- **What counts as a leftover.** All three: it lies directly in Program Files or
+  the user's Programs folder; every file was read and none can run; and neither
+  Windows' list nor the Start Menu has the name. Anything unreadable, linked or
+  over 2,000 entries does not count. NuGet's folder fails on the name: it holds
+  settings Visual Studio reads.
+- **Why a leftover stays Review.** MiniTool ShadowMaker's holds a small database.
+- **Store app data keeps both buttons.** It is data, not the program. The line
+  under Recycle says it only resets the app.
+
+### What's inside
+
+A folder that holds one folder is passed through until there is more than one
+thing, and the panel names the place: "in 1.0\msvc_x86_64". Findings with a row
+of their own do not count as a second thing. A second child stops it, however
+small, so MEmu still shows one row of 40.1 GB beside 78 MB of other data.
+
+### One line per button
+
+Each consequence is under its own button and nearer to it than to the next one.
+The same goes for the reason a button is off.
 
 ## AI analysis: quick and detailed
 

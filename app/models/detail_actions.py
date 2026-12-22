@@ -32,11 +32,12 @@ PRIMARY_SHOW_UNINSTALLER = "show_uninstaller"
 
 def primary_action(entity: dict, *, destructive: str, generated: int = 0,
                    bin_fit: str = "", through_windows: bool = False,
+                   shows_uninstaller: bool = False,
                    files_chosen: bool = False) -> str:
     """The one button the verdict supports, or PRIMARY_NONE.
 
     *destructive* is what the panel is able to offer at all ("recycle",
-    "uninstall", "parts" or ""). Moving something to the Recycle Bin is the
+    "uninstall", "parts", "folder" or ""). Moving something to the Recycle Bin is the
     headline only when Podbye itself says it is fine to remove.
 
     Where Podbye has nothing to recommend there is no headline. Opening the
@@ -52,13 +53,13 @@ def primary_action(entity: dict, *, destructive: str, generated: int = 0,
         return PRIMARY_RECYCLE_PARTS
     if through_windows:
         return PRIMARY_WINDOWS_APPS
-    if destructive != "recycle":
-        return PRIMARY_NONE
-    if entity.get("entity_type") in PROGRAM_TYPES:
+    if shows_uninstaller:
+        return PRIMARY_SHOW_UNINSTALLER
+    if destructive != "recycle" or entity.get("entity_type") in PROGRAM_TYPES:
         # Never the Recycle Bin for a whole program, not even one marked
         # Optional: its folder may hold settings or work, and what the rest of
-        # Windows knows about it stays behind. The button is still there.
-        return PRIMARY_SHOW_UNINSTALLER if entity.get("own_uninstaller") else PRIMARY_NONE
+        # Windows knows about it stays behind.
+        return PRIMARY_NONE
     if files_chosen and not bin_fit:
         # Ticking files in the list is the review, and it is an explicit choice.
         return PRIMARY_RECYCLE

@@ -36,9 +36,9 @@ import app.screens.findings_dashboard as fd
 from app.themes.theme_manager import build_qss
 
 
-def _entities(n):
+def _entities(n, kind="application"):
     return [{"path": f"C:/x/app_{i:05d}", "name": f"Application {i:05d}",
-             "entity_type": "application",
+             "entity_type": kind,
              "entity_type_label": "Installed application",
              "size_bytes": (i + 1) * 10 ** 6, "size": "10 MB",
              "file_count": 100 + i, "folder_count": 5,
@@ -52,12 +52,12 @@ def category(qapp):
     qapp.setStyleSheet(build_qss("forest"))
     made = []
 
-    def build(count):
+    def build(count, kind="application"):
         view = fd.CategoryDetailView()
         view._app_index_cache = {}
         view.resize(1500, 900)
         view.show()
-        view.set_category("Applications", _entities(count))
+        view.set_category("Applications", _entities(count, kind))
         for _ in range(4):
             qapp.processEvents()
         made.append(view)
@@ -145,7 +145,7 @@ def test_search_still_finds_what_is_not_painted(category):
 def test_select_all_reaches_every_safe_item_not_just_the_painted(category):
     """If it ever took only the painted rows, a bulk action would quietly act
     on a part of what the button says."""
-    view = category(5000)
+    view = category(5000, "cache_folder")      # programs cannot be ticked
     safe = sum(e["risk"] == "Safe" for e in view._all_entities())
     assert safe > fd.CategoryDetailView._ROW_RENDER_CAP
     assert view._btn_select_all.text() == f"Select {safe:,} safe items"

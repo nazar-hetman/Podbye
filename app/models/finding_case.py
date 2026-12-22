@@ -109,26 +109,116 @@ def own_uninstaller(path: str) -> str:
     return ""
 
 
+# What a program cannot run without. Scripts count: a folder with only those may
+# still be a tool somebody uses.
+_CODE = frozenset({
+    ".exe", ".dll", ".sys", ".com", ".scr", ".cpl", ".ocx", ".drv", ".msi", ".msix",
+    ".appx", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".mjs", ".py", ".pyc", ".pyd",
+    ".jar", ".class", ".node", ".asar", ".so", ".wasm", ".zip", ".7z", ".cab",
+})
+_LEFTOVER_LOOK = 2000      # entries; what an uninstaller leaves is small
+
+
+def _in_program_files(path: str) -> bool:
+    return any(_norm(path)[2:].startswith(root + "/") for root in _PROGRAM_FILES)
+
+
+def holds_no_program(path: str) -> bool:
+    """True when every file under *path* was seen and none of them can run.
+
+    Only for a folder directly in Program Files or in a user's Programs, where
+    nothing but an installer puts folders. That Windows lists no uninstaller
+    proves nothing: FortiClient, .NET and PowerShell are listed under names
+    their folders do not carry. Files that are not there cannot run, though.
+    Anything unreadable, linked or too large to check counts as "not proven".
+    """
+    parent = _norm(path).rpartition("/")[0]
+    if parent[2:] not in _PROGRAM_FILES and not parent.endswith("/appdata/local/programs"):
+        return False
+    queue, seen = [path], 0
+    try:
+        while queue:
+            with os.scandir(queue.pop(0)) as entries:
+                for entry in entries:
+                    seen += 1
+                    if (seen > _LEFTOVER_LOOK or entry.is_symlink() or entry.is_junction()
+                            or os.path.splitext(entry.name)[1].lower() in _CODE):
+                        return False
+                    if entry.is_dir(follow_symlinks=False):
+                        queue.append(entry.path)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _known_to_windows(path: str) -> bool:
+    from app.services.app_presence import known_to_windows
+    return known_to_windows(_norm(path).rpartition("/")[2])
+
+
+def is_leftover(entity: dict) -> bool:
+    """A program's folder with no program left in it; see with_uninstaller()."""
+    return bool(entity.get("leftover")) and is_program(entity)
+
+
+def has_way_out(entity: dict) -> bool:
+    """True when this program is removed some other way than by its folder.
+
+    Recycling the folder instead breaks the program and leaves its services,
+    shortcuts and Windows entry behind, so nothing may offer it. In Program
+    Files that holds even where Podbye found no uninstaller: only an installer
+    puts things there. A name match alone is believed only where installers
+    work; C:/ffmpeg may be a copy of what Windows lists, or not.
+    """
+    from app.services.uninstaller import uninstaller_is_runnable
+    if not is_program(entity) or is_leftover(entity):
+        return False
+    path = entity.get("path", "")
+    return bool(
+        entity.get("programs_inside") or entity.get("own_uninstaller")
+        or uninstaller_is_runnable(entity.get("uninstall_string") or "")
+        or _in_program_files(path)
+        or entity.get("listed_in_windows") and in_install_root(path))
+
+
+def folder_is_all(entity: dict) -> bool:
+    """True for a program that can only go by removing its folder."""
+    return (is_program(entity) and not is_leftover(entity)
+            and not has_way_out(entity))
+
+
+def folder_removal_note(entity: dict) -> str:
+    """What removing a program's folder does and does not do."""
+    if entity.get("entity_type") == "game":
+        return tr("This is not an uninstall. The game stops working, and its "
+                  "launcher still shows it as installed.")
+    if in_install_root(entity.get("path", "")) or entity.get("listed_in_windows"):
+        return tr("This is not an uninstall. The program stops working, and its "
+                  "settings, shortcuts and any entry in Windows' list stay behind.")
+    return tr("Removes the program and everything saved in its folder. Settings "
+              "it keeps elsewhere stay.")
+
+
 def leaves_through_windows(entity: dict) -> bool:
     """True when Windows' list of installed apps is where this is removed.
 
     For a program with no uninstaller of its own to run. A portable one that
-    the list does not mention is not removed there; its folder is all there is.
-    An installed one stays with the list even then: the names may differ.
+    the list does not mention is not removed there; its folder is all there is,
+    and a game's launcher knows the ones that are not listed. An installed one
+    stays with the list even then: the names may differ.
     """
     if is_store_data(entity):
         return True
-    if not is_program(entity):
+    if not is_program(entity) or is_leftover(entity):
         return False
     listed = bool(entity.get("programs_inside") or entity.get("listed_in_windows"))
-    if entity.get("entity_type") == "portable_app":
+    if entity.get("entity_type") == "game":
         return listed
+    if entity.get("entity_type") == "portable_app":
+        return listed or _in_program_files(entity.get("path", ""))
     if entity.get("entity_type") == "application":
         return listed or in_install_root(entity.get("path", ""))
-    if entity.get("entity_type") == "development_environment":
-        return (listed or any(root + "/" in _norm(entity.get("path", ""))
-                       for root in _PROGRAM_FILES))
-    return True
+    return listed or _in_program_files(entity.get("path", ""))
 
 
 def apply_rules(entity: dict) -> dict:
@@ -186,7 +276,12 @@ def with_uninstaller(entity: dict, find=None) -> dict:
         # Listed by Windows is what "verified" means for a program.
         changed["confidence_label"] = "Verified"
     elif not match.listed and not match.inside:
-        changed["own_uninstaller"] = own_uninstaller(entity.get("path", ""))
+        path = entity.get("path", "")
+        changed["own_uninstaller"] = own_uninstaller(path)
+        if (not changed["own_uninstaller"] and holds_no_program(path)
+                and not _known_to_windows(path)):
+            changed["leftover"] = True
+            changed["entity_type_label"] = "Program Leftovers"
     return changed
 
 
@@ -326,6 +421,10 @@ def _program_text(entity: dict) -> tuple[str, str]:
     name = entity.get("uninstall_name") or ""
     inside = int(entity.get("programs_inside") or 0)
     kind = entity.get("entity_type")
+    if is_leftover(entity):
+        return (tr("No program is left in this folder, and Windows lists none for it."),
+                tr("Usually what an uninstaller left behind: settings, logs or "
+                   "licences. It may still hold something you saved."))
     if entity.get("uninstall_string"):
         return (tr("Windows lists this as an installed program: {name}.", name=name)
                 if name else tr("Windows lists this as an installed program."),
@@ -383,7 +482,8 @@ def describe(entity: dict) -> tuple[str, str]:
     if is_program(entity) and entity.get("risk") != "Protected":
         what, meaning = _program_text(entity)
         known = stored_reason(entity)
-        return (what if entity.get("uninstall_string") else known or what), meaning
+        return (what if entity.get("uninstall_string") or is_leftover(entity)
+                else known or what), meaning
     what, meaning = _type_text(entity)
     return stored_reason(entity) or what, meaning
 
@@ -403,17 +503,17 @@ def can_tick(entity: dict, kept: bool | None = None) -> bool:
     """True when this may go into a cleanup selection.
 
     Not what Podbye or the user protects, not a folder of several projects,
-    and not a program that has an uninstaller: the panel offers no recycling
-    for those, so a tick must not be a way around it. *kept* spares a second
-    look at the keep list, which resolves the path on disk.
+    and no program, whether or not an uninstaller was found. The tick used to be
+    refused only where there was one, so the programs Podbye knew least about
+    were the ones that could be recycled in bulk. The exception is a folder with
+    no program left in it. *kept* spares a second look at the keep list, which
+    resolves the path on disk.
     """
     from app.services.keep_list import is_kept
-    from app.services.uninstaller import uninstaller_is_runnable
     action = entity.get("actionability") or actionability_for_type(
         entity.get("entity_type", ""), normalize_risk(entity.get("risk", "Review")))
     if (entity.get("gone") or action in ("protected", "kept") or kept
             or entity.get("entity_type") == "dev_workspace"
-            or is_program(entity)
-            and uninstaller_is_runnable(entity.get("uninstall_string") or "")):
+            or is_program(entity) and not is_leftover(entity)):
         return False
     return kept is False or not is_kept(entity.get("path", ""))

@@ -80,7 +80,8 @@ def test_powershell_is_part_of_windows_whatever_it_was_filed_as():
 def test_no_program_leads_with_the_recycle_bin(kind):
     for risk in ("Safe", "Optional", "Review"):
         entity = _app("C:/none/Tool", entity_type=kind, risk=risk)
-        assert da.primary_action(entity, destructive="recycle") == da.PRIMARY_NONE
+        for offered in ("recycle", "folder", ""):
+            assert da.primary_action(entity, destructive=offered) == da.PRIMARY_NONE
 
 
 def test_a_program_with_an_uninstaller_in_its_folder_leads_there(panel, tmp_path):  # noqa: F811
@@ -93,7 +94,7 @@ def test_a_program_with_an_uninstaller_in_its_folder_leads_there(panel, tmp_path
     panel.populate(entity)
     assert panel._btn_primary.text() == "Show its uninstaller"
     assert "run the uninstaller in its folder" in panel._bottom_lbl.text()
-    assert not panel._btn_recycle.isHidden(), "removing the folder stays possible"
+    assert panel._btn_recycle.isHidden(), "its uninstaller is the way out"
     panel._btn_primary.click()
     assert panel.state.calls == [("open", str(tool))], "shown, never run"
 

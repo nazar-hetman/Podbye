@@ -24,6 +24,9 @@ from app.widgets.pills import Badge
 PANEL_MARGINS = (12, 10, 12, 12)
 BLOCK_GAP = 12
 LINE_GAP = 5
+# Between one button with its line and the next. Wider than the gap inside such
+# a pair, so a line can only be read as belonging to the button above it.
+ACTION_GAP = 14
 
 _MONO = "font-family: 'JetBrains Mono'; "
 # Named, because the app-wide rule for text boxes is monospace.
@@ -251,6 +254,38 @@ class DetailCard(QFrame):
             f"QFrame#DetailCard {{ background: {p.get('panel', '#141d18')}; "
             f"border: 1px solid {p.get('border', '#213028')}; "
             "border-radius: 2px; }")
+class ActionStep(QWidget):
+    """One button and, right under it, what pressing it does.
+
+    One line used to serve the whole card. Above two buttons it described the
+    first and read as if it were about both. When the button is off, its line
+    says why.
+    """
+
+    def __init__(self, button: QPushButton, parent=None):
+        super().__init__(parent)
+        self.button = button
+        self.note = QLabel("")
+        self.note.setWordWrap(True)
+        self._column = QVBoxLayout(self)
+        self._column.setContentsMargins(0, 0, 0, 0)
+        self._column.setSpacing(4)
+        self._column.addWidget(button)
+        self._column.addWidget(self.note)
+        self.offer(False)
+
+    def offer(self, shown: bool, note: str = "", tone: str = "text_dim",
+              shrink: bool = False):
+        """*shrink* keeps a button that is off from being the widest thing."""
+        self.button.setVisible(shown)
+        self.note.setText(note if shown else "")
+        self.note.setVisible(bool(shown and note))
+        self.note.setStyleSheet(text_qss("note", tone))
+        self._column.setAlignment(
+            self.button, Qt.AlignLeft if shrink else Qt.Alignment())
+        self.setVisible(shown)
+
+
 class AnswerBox(QWidget):
     """The AI's half of the Why card: a quick answer, a detailed one, or both.
 

@@ -184,13 +184,18 @@ def test_no_uninstall_button_when_windows_registers_no_uninstaller(qapp):
     w.deleteLater()
 
 
-def test_recycle_stays_available_as_the_fallback(qapp):
-    """Hiding the dead button must not leave the user with no action at all."""
+def test_without_an_uninstaller_windows_list_is_the_fallback(qapp):
+    """Hiding the dead button must not leave the user with no action at all.
+
+    It used to be the Recycle Bin. WSL's folder is not WSL: recycling it stops
+    a Windows service from starting and leaves the entry behind.
+    """
     w = _detail_widget(qapp)
+    w._windows_apps_cb = lambda: None
     w.populate(_app_entity(""))
-    assert w._btn_recycle.isVisibleTo(w), (
-        "no uninstaller and no recycle — the entity has no available action"
-    )
+    assert w._btn_primary.text() == "Open Installed apps"
+    assert w._btn_primary.isVisibleTo(w)
+    assert not w._btn_recycle.isVisibleTo(w)
     w.deleteLater()
 
 

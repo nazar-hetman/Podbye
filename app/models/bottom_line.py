@@ -108,6 +108,12 @@ def _advice(entity: dict, lead: str, refused: bool) -> tuple[str, bool]:
     if lead == PRIMARY_SHOW_UNINSTALLER:
         return tr("Looks like installed software. If you don't need it, run the "
                   "uninstaller in its folder."), False
+    if finding_case.is_leftover(entity):
+        return tr("No program is left in this folder. Look inside, then remove it "
+                  "if you don't need what is there."), True
+    if kind == "game":
+        return tr("An installed game. If you don't play it any more, uninstall it "
+                  "in its launcher."), False
     if finding_case.is_program(entity):
         if finding_case.in_install_root(entity.get("path", "")):
             return tr("Looks like installed software, but Windows does not list "

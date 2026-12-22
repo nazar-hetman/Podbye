@@ -24,13 +24,19 @@ MAX_DESCENT = 8
 DOMINANT = 0.6
 
 
-def descend(root: str) -> str:
-    """The first folder at or under *root* that holds more than one folder."""
+def descend(root: str, skip=()) -> str:
+    """The first folder at or under *root* that holds more than one thing.
+
+    *skip* names folders to pass over, as normalised paths: findings with a row
+    of their own are not part of what is being described.
+    """
     for _ in range(MAX_DESCENT):
         inner = ""
         try:
             with os.scandir(root) as entries:
                 for entry in entries:
+                    if skip and entry.path.replace("\\", "/").lower() in skip:
+                        continue
                     if (inner or entry.is_symlink() or entry.is_junction()
                             or not entry.is_dir(follow_symlinks=False)):
                         return root
