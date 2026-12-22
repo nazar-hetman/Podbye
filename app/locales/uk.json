@@ -1895,5 +1895,12 @@
   "Programs make these files again when they need them, so their next start can be slower.": "Програми створюють ці файли знову за потреби, тож наступний запуск може бути повільнішим.",
   "Nothing was changed: another program is registered under this name now. Check what it is first.": "Нічого не змінено: під цією назвою тепер зареєстровано іншу програму. Спершу з'ясуйте, що це.",
   "Nothing was changed: Windows no longer lists this entry.": "Нічого не змінено: у Windows цього запису вже немає.",
-  "Nothing was changed: Podbye could not read the startup list again.": "Нічого не змінено: Podbye не вдалося перечитати список автозапуску."
+  "Nothing was changed: Podbye could not read the startup list again.": "Нічого не змінено: Podbye не вдалося перечитати список автозапуску.",
+  "{count} copies on different drives: {drives}": "Копій на різних дисках: {count} ({drives})",
+  "The same file on different drives. One copy may be your backup, so Podbye suggests removing none of them.": "Той самий файл на різних дисках. Одна з копій може бути вашою резервною, тож Podbye не пропонує вилучати жодної.",
+  "Nothing in identical files says which one is the original and which the backup. Compare the places below, and remove a copy yourself only if you are sure you don't need it there.": "Однакові файли не показують, де оригінал, а де резервна копія. Порівняйте місця нижче й вилучайте копію самостійно, лише якщо певні, що вона там не потрібна.",
+  "Identical files on different drives — one may be a backup, so Podbye proposes nothing here": "Однакові файли на різних дисках — один може бути резервною копією, тож Podbye тут нічого не пропонує",
+  "newest copy": "найновіша копія",
+  "older copy": "старіша копія",
+  "same date as the newest": "та сама дата, що й у найновішої"
 }

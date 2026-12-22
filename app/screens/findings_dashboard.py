@@ -44,6 +44,7 @@ from app.models.risk import (
 )
 from app.models.smart_entity import actionability_for_type
 from app.models.deletion_scope import deletion_scope_bytes, own_bytes
+from app.models.duplicate_copies import drive_label, drives_of, spans_volumes
 from app.models.detail_actions import (
     PRIMARY_NONE, PRIMARY_OPEN_BIN, PRIMARY_SHOW_UNINSTALLER, PRIMARY_RECYCLE,
     PRIMARY_RECYCLE_PARTS, PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
@@ -200,6 +201,7 @@ def _duplicate_locations(entity: dict) -> list[dict]:
                 "size_bytes": loc.get("size_bytes", 0),
                 "modified": loc.get("modified_display") or _safe_duplicate_date(loc.get("modified", "")),
                 "role": loc.get("role") or ("keep candidate" if idx == 0 else "extra copy candidate"),
+                "drive": drive_label(loc),
             })
         elif loc:
             normalized.append({
@@ -299,18 +301,20 @@ def _duplicate_title(entity: dict) -> str:
 
 
 def _short_parent(path: str, segments: int = 2) -> str:
-    """Collapse a long absolute path to its last few segments for display.
+    """Collapse a long absolute path to its drive and last few segments.
 
     e.g. ``E:/My Projects/client-odm-dev/lib/.../site-packages/cv2`` →
-    ``…/site-packages/cv2``. Keeps the readable tail, drops the noisy prefix.
+    ``E:/…/site-packages/cv2``. The drive stays: two copies that differ only
+    there read as one place without it.
     """
     norm = str(path or "").replace("\\", "/").rstrip("/")
     if not norm:
         return ""
-    parts = [p for p in norm.split("/") if p]
+    drive, rest = os.path.splitdrive(norm)
+    parts = [p for p in rest.split("/") if p]
     if len(parts) <= segments:
         return norm
-    return "…/" + "/".join(parts[-segments:])
+    return f"{drive}/…/" + "/".join(parts[-segments:])
 
 
 def _norm_path(path: str) -> str:
@@ -324,24 +328,22 @@ def _norm_path(path: str) -> str:
 
 
 def _duplicate_short_parents(entity: dict) -> list[str]:
-    """De-duplicated, shortened parent folders for a duplicate group."""
-    shorts: list[str] = []
-    seen: set[str] = set()
+    """The folders of a duplicate group, shortened where that keeps them apart."""
+    parents: dict[str, str] = {}
     for loc in _duplicate_locations(entity):
-        parent = loc.get("parent") or os.path.dirname(loc.get("path", ""))
-        sp = _short_parent(parent)
-        if not sp:
-            continue
-        key = sp.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        shorts.append(sp)
-    return shorts
+        parent = _norm_path(loc.get("parent") or os.path.dirname(loc.get("path", "")))
+        if parent:
+            parents.setdefault(parent.lower(), parent)
+    shorts = [_short_parent(parent) for parent in parents.values()]
+    return [parent if shorts.count(short) > 1 else short
+            for parent, short in zip(parents.values(), shorts)]
 
 
 def _duplicate_subtitle(entity: dict) -> str:
     copies = _duplicate_copy_count(entity)
+    if spans_volumes(entity):
+        return tr("{count} copies on different drives: {drives}", count=copies,
+                  drives=", ".join(drives_of(entity)))
     reclaimable = entity.get("dup_reclaimable", 0) or entity.get("reclaimable_bytes", 0)
     shorts = _duplicate_short_parents(entity)
     used_by = ""
@@ -398,13 +400,13 @@ def _duplicate_locations_text(entity: dict) -> str:
         return tr("No duplicate locations were captured for this saved group.")
     lines = []
     for idx, loc in enumerate(locations, 1):
-        # Short, readable path (tail segments) — the full primary path is
-        # already shown in the PATH field, so this avoids repeating long roots.
-        short = _short_parent(loc.get("path", ""), 3)
+        # The whole path. Cut to its last folders, copies on two drives or in
+        # two dated folders came out as the same line.
         role = tr(loc.get("role") or "review before removing")
         lines.append(
-            f"{idx}. {short}\n"
-            f"   {loc.get('size', '—')} · {loc.get('modified', '—')} · {role}"
+            f"{idx}. {loc.get('drive') or drive_label(loc)} · {role}\n"
+            f"   {_norm_path(loc.get('path', ''))}\n"
+            f"   {loc.get('size', '—')} · {loc.get('modified', '—')}"
         )
     return "\n".join(lines)
 
@@ -423,7 +425,7 @@ def _duplicate_is_per_app_binary(entity: dict) -> bool:
     Combines the file kind (library/executable) with the detector's ownership
     verdict (Review/Protected = lives inside an app, runtime, or Windows tree).
     """
-    if _duplicate_extension(entity) not in _BINARY_DUP_EXTS:
+    if spans_volumes(entity) or _duplicate_extension(entity) not in _BINARY_DUP_EXTS:
         return False
     return normalize_risk(entity.get("risk", "Review")) in ("Review", "Protected")
 
@@ -441,6 +443,10 @@ def _duplicate_explanation(entity: dict) -> str:
     where = ", ".join(shorts[:3]) if shorts else tr("several locations")
     saving = _format_size(reclaimable) if reclaimable else tr("space")
 
+    if spans_volumes(entity):
+        return tr("Nothing in identical files says which one is the original and "
+                  "which the backup. Compare the places below, and remove a copy "
+                  "yourself only if you are sure you don't need it there.")
     if _duplicate_is_per_app_binary(entity):
         return tr(
             "{count} identical copies of this file exist, each inside a separate "
@@ -3468,6 +3474,9 @@ class _PreallocDetailPanel(QWidget):
             return "uninstall" if self._uninstall_cb is not None else ""
         # A folder of several projects is not one thing to delete.
         if entity.get("entity_type") == "dev_workspace" or self._recycle_cb is None:
+            return ""
+        # Copies on different drives are shown, not offered.
+        if spans_volumes(entity):
             return ""
         # Nor is an installed program: without its folder it is broken, not
         # gone. Where nothing else can remove it, the folder still may, after a

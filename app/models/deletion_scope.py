@@ -38,6 +38,7 @@ actually listed somewhere and can be removed on its own.
 from __future__ import annotations
 
 import os
+from app.models.duplicate_copies import spans_volumes
 from app.services.path_safety import has_link_ancestor
 
 
@@ -101,6 +102,8 @@ def deletion_scope_bytes(entity: dict) -> int:
             except OSError:
                 pass
         return total
+    if spans_volumes(entity):
+        return 0
     if entity.get("entity_type") == "duplicate_group":
         locations = entity.get("duplicate_locations") or []
         removable = {p for p in (entity.get("removable_duplicate_paths") or []) if p}

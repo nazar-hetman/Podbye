@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from app.widgets.controls import ElidedLabel, TacticalCheckBox
 from app.models.finding import _format_size
 from app.models.deletion_scope import deletion_scope_bytes
+from app.models.duplicate_copies import spans_volumes
 from app.models.risk import (
     is_protected, normalize_risk, risk_fg as _risk_fg, risk_sort_index,
 )
@@ -119,7 +120,7 @@ def _cleanup_targets_for_item(item: dict, *, measure=True) -> list[dict]:
     Older saved duplicate groups that do not carry those paths are manual-review
     only.
     """
-    if is_protected(item.get("risk")):
+    if is_protected(item.get("risk")) or spans_volumes(item):
         return []
     # Kept by the user. Checked here as well as in the engine because this is
     # where the *plan* is built: a kept item must never be counted, sized or

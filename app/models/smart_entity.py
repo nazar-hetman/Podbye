@@ -11,8 +11,9 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from app.models import duplicate_copies
 from app.models.finding import _format_size, _format_age
-from app.models.reasons import reason_args_of, reason_key_of
+from app.models.reasons import Reason, reason_args_of, reason_key_of
 
 
 # ── Entity types ──────────────────────────────────────────────────
@@ -392,6 +393,7 @@ class SmartEntity:
     dup_reclaimable: int = 0             # bytes reclaimable from duplicate_group (all-but-one copy)
     duplicate_locations: list = field(default_factory=list)  # full duplicate location metadata
     removable_duplicate_paths: list = field(default_factory=list)  # duplicate files approved for cleanup
+    spans_volumes: bool = False          # copies on several drives: shown, never offered
 
     # Loose / grouped buckets: the actual files this entity stands for, so
     # cleanup targets those files instead of the entity's (folder/root) path.
@@ -434,6 +436,8 @@ class SmartEntity:
         if self.cloud_sync_provider and self.risk == "Safe":
             self.risk = "Review"
             self.risk_reason = f"cloud-synced ({self.cloud_sync_provider})"
+        if self.entity_type == "duplicate_group":
+            self._hold_back_copies()
         if not self.size:
             self.size = _format_size(self.size_bytes)
         if not self.age and self.modified:
@@ -441,6 +445,21 @@ class SmartEntity:
         if not self.summary:
             type_label = ENTITY_TYPES.get(self.entity_type, self.entity_type)
             self.summary = f"{type_label} · {self.file_count:,} files · {self.size}"
+
+    def _hold_back_copies(self):
+        """Propose nothing for copies on several drives. Here, so that a group
+        restored from a saved scan is treated like one just found."""
+        self.duplicate_locations = duplicate_copies.with_volumes(
+            list(self.duplicate_locations))
+        self.spans_volumes = duplicate_copies.spans_volumes(self)
+        if not self.spans_volumes:
+            return
+        self.duplicate_locations = duplicate_copies.with_roles(self.duplicate_locations)
+        self.removable_duplicate_paths = []
+        self.dup_reclaimable = 0
+        if self.risk != "Protected":
+            self.risk, self.risk_reason = "Review", Reason(duplicate_copies.REASON)
+        self.summary = f"{self.file_count} copies on different drives"
 
     @property
     def cache_key(self) -> str:
@@ -457,7 +476,9 @@ class SmartEntity:
         type_label = ENTITY_TYPES.get(self.entity_type, self.entity_type)
         self.summary = f"{type_label} · {self.file_count:,} files · {self.size}"
         if self.entity_type == "duplicate_group":
-            self.summary = f"{self.file_count} copies · {_format_size(self.dup_reclaimable)} reclaimable"
+            self.summary = (
+                f"{self.file_count} copies on different drives" if self.spans_volumes else
+                f"{self.file_count} copies · {_format_size(self.dup_reclaimable)} reclaimable")
 
     @property
     def category(self) -> str:
@@ -480,6 +501,8 @@ class SmartEntity:
     @property
     def actionability(self) -> str:
         """recycle | uninstall | review_only | protected — see actionability_for_type."""
+        if self.spans_volumes and self.risk != "Protected":
+            return "review_only"
         return actionability_for_type(self.entity_type, self.risk)
 
     @property
@@ -567,6 +590,7 @@ class SmartEntity:
             "dup_reclaimable": self.dup_reclaimable,
             "children_sample": list(self.children_sample),
             "duplicate_locations": list(self.duplicate_locations),
+            "spans_volumes": self.spans_volumes,
             "removable_duplicate_paths": list(self.removable_duplicate_paths),
             "removable_file_paths": list(self.removable_file_paths),
             "contained_bytes": self.contained_bytes,
@@ -605,6 +629,8 @@ class SmartEntity:
     def _removal_impact_text(self) -> str:
         if self.risk == "Protected" or self.entity_type == "protected_system":
             return "Windows or an installed app may stop working correctly"
+        if self.spans_volumes:
+            return "one of the copies may be a backup, so compare them before removing any"
         if self.entity_type == "duplicate_group":
             return "extra copies can free space while one copy is kept, but remove only copies you recognize"
         if self.entity_type in _AUTO_REGEN_TYPES:

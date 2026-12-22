@@ -1623,5 +1623,12 @@
   "Programs make these files again when they need them, so their next start can be slower.": "Programme legen diese Dateien bei Bedarf neu an, der nächste Start kann daher langsamer sein.",
   "Nothing was changed: another program is registered under this name now. Check what it is first.": "Es wurde nichts geändert: Unter diesem Namen ist jetzt ein anderes Programm eingetragen. Prüfen Sie zuerst, was es ist.",
   "Nothing was changed: Windows no longer lists this entry.": "Es wurde nichts geändert: Windows führt diesen Eintrag nicht mehr.",
-  "Nothing was changed: Podbye could not read the startup list again.": "Es wurde nichts geändert: Podbye konnte die Autostart-Liste nicht erneut lesen."
+  "Nothing was changed: Podbye could not read the startup list again.": "Es wurde nichts geändert: Podbye konnte die Autostart-Liste nicht erneut lesen.",
+  "{count} copies on different drives: {drives}": "{count} Kopien auf verschiedenen Laufwerken: {drives}",
+  "The same file on different drives. One copy may be your backup, so Podbye suggests removing none of them.": "Dieselbe Datei auf verschiedenen Laufwerken. Eine Kopie kann Ihre Sicherung sein, daher schlägt Podbye keine zum Entfernen vor.",
+  "Nothing in identical files says which one is the original and which the backup. Compare the places below, and remove a copy yourself only if you are sure you don't need it there.": "Identische Dateien verraten nicht, welche das Original und welche die Sicherung ist. Vergleichen Sie die Orte unten und entfernen Sie eine Kopie nur dann selbst, wenn Sie sie dort sicher nicht brauchen.",
+  "Identical files on different drives — one may be a backup, so Podbye proposes nothing here": "Identische Dateien auf verschiedenen Laufwerken – eine kann eine Sicherung sein, daher schlägt Podbye hier nichts vor",
+  "newest copy": "neueste Kopie",
+  "older copy": "ältere Kopie",
+  "same date as the newest": "gleiches Datum wie die neueste"
 }

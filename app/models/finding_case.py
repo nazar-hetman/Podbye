@@ -16,6 +16,7 @@ import os
 import re
 
 from app.i18n import tr
+from app.models.duplicate_copies import spans_volumes
 from app.models.reasons import translate_reason
 from app.models.risk import normalize_risk
 from app.models.smart_entity import ENTITY_TYPES, actionability_for_type
@@ -546,8 +547,8 @@ def goes_alone(entity: dict) -> bool:
 def can_tick(entity: dict, kept: bool | None = None) -> bool:
     """True when this may go into a cleanup selection.
 
-    Not what Podbye or the user protects, not a folder of several projects,
-    and no program, whether or not an uninstaller was found. The tick used to be
+    Not what Podbye or the user protects, not a folder of several projects, not
+    copies on different drives, and no program, whether or not an uninstaller was found. The tick used to be
     refused only where there was one, so the programs Podbye knew least about
     were the ones that could be recycled in bulk. The exception is a folder with
     no program left in it. *kept* spares a second look at the keep list, which
@@ -558,6 +559,6 @@ def can_tick(entity: dict, kept: bool | None = None) -> bool:
         entity.get("entity_type", ""), normalize_risk(entity.get("risk", "Review")))
     if (entity.get("gone") or action in ("protected", "kept") or kept
             or entity.get("entity_type") == "dev_workspace"
-            or goes_alone(entity)):
+            or spans_volumes(entity) or goes_alone(entity)):
         return False
     return kept is False or not is_kept(entity.get("path", ""))

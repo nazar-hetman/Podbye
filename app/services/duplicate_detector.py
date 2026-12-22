@@ -213,6 +213,9 @@ def build_group(files: list, others=()) -> SmartEntity | None:
 
     An extra with a second name elsewhere is not offered: deleting one name of
     a file frees nothing.
+
+    Copies on several drives are listed and nothing more; SmartEntity sees to
+    that, see app/models/duplicate_copies.py.
     """
     files = sorted(files, key=lambda ff: ff.modified, reverse=True)
     keeper = files[0]
@@ -230,6 +233,7 @@ def build_group(files: list, others=()) -> SmartEntity | None:
             role = "review before removing"
         locations.append({
             "path": ff.path,
+            "volume": ff.drive,
             "name": os.path.basename(ff.path),
             "parent": os.path.dirname(ff.path),
             "size_bytes": ff.size_bytes,
