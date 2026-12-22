@@ -33,7 +33,6 @@ def _entity(**over):
     ({"risk": "Review", "entity_type": "dev_project"}, {}, da.PRIMARY_OPEN),
     # Whatever it is rated, a project is never one click from the bin.
     ({"risk": "Safe", "entity_type": "dev_project"}, {}, da.PRIMARY_OPEN),
-    ({"risk": "Safe"}, {"blocked": True}, da.PRIMARY_RESCAN),
     ({"risk": "Safe"}, {"bin_fit": da.PERMANENT_TOO_LARGE}, da.PRIMARY_OPEN),
     ({"risk": "Safe"}, {"bin_fit": da.FOLDER_TOO_LARGE}, da.PRIMARY_OPEN),
     # Ticking files is the review.
@@ -46,9 +45,11 @@ def test_the_primary_action_follows_the_verdict(entity, extra, expected):
 
 def test_nothing_destructive_is_led_with_when_none_is_offered():
     assert da.primary_action(_entity(), destructive="") == da.PRIMARY_NONE
-    assert da.primary_action(_entity(), destructive="uninstall") == da.PRIMARY_NONE
-    assert da.primary_action(_entity(), destructive="uninstall",
-                             blocked=True) == da.PRIMARY_RESCAN
+
+
+def test_an_installed_program_leads_with_its_own_uninstaller():
+    assert da.primary_action(_entity(risk="Review"),
+                             destructive="uninstall") == da.PRIMARY_UNINSTALL
 
 
 # ── bigger than the bin ───────────────────────────────────────────

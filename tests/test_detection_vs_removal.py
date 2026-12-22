@@ -128,7 +128,6 @@ def test_the_inspector_shows_them_as_separate_rows(view):
 
     assert panel._kind_lbl.text() == "Portable Application"
     assert panel._rec_status_lbl.text() == "Confidence: strong"
-    assert panel._confidence_meter.level() == 3
     # The Why block gives the reason; the method is what the button says.
     assert panel._rec_text_lbl.text()
     assert "Recycle Bin" in panel._btn_recycle.text()

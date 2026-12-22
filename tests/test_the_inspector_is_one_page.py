@@ -182,12 +182,18 @@ def test_the_repeated_half_of_the_subtitle_is_on_the_tooltip(view):
     assert "Dependencies" in tip or "folders" in tip
 
 
-def test_both_lists_are_boxed_and_the_prose_is_not(view):
-    panel = view._detail_widget
+def test_two_cards_and_never_a_card_in_a_card(view):
+    from app.widgets.detail import DetailCard
 
-    assert "1px solid" in panel._parts_section.styleSheet()
-    assert "1px solid" in panel._contents_section.styleSheet()
-    assert "border: none" in panel._ai_frame.styleSheet()
+    panel = view._detail_widget
+    cards = panel.findChildren(DetailCard)
+    assert cards == [panel._ai_frame, panel._action_card]
+    for card in cards:
+        assert "1px solid" in card.styleSheet()
+        assert not card.findChildren(DetailCard)
+    for section in (panel._parts_section, panel._contents_section):
+        assert panel._action_card.isAncestorOf(section)
+        assert "1px solid" not in section.styleSheet()
 
 
 # -- long lists ----------------------------------------------------

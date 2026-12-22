@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QPointF, QRect, QSize
+from PySide6.QtCore import Qt, QPointF, QRect, QRectF, QSize
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QLabel, QPushButton,
                                QSizePolicy, QWidget)
@@ -73,8 +73,10 @@ def ask_ai_button_qss() -> str:
     border = p.get("border", "#213028")
     return (
         f"QPushButton {{ background: {soft}; color: {accent}; "
-        f"border: 1px solid {accent}; border-radius: 3px; "
-        f"padding: 3px 12px; font-size: 11px; font-weight: 600; }}"
+        f"border: 1px solid {accent}; border-radius: 2px; "
+        # Stated, or the app-wide 28px minimum makes it 36px tall.
+        f"min-height: 24px; max-height: 24px; "
+        f"padding: 0px 10px; font-size: 11px; font-weight: 600; }}"
         f"QPushButton:hover {{ background: {accent}; color: {bg}; }}"
         f"QPushButton:pressed {{ background: {accent}; color: {bg}; }}"
         f"QPushButton:disabled {{ background: transparent; color: {faint}; "
@@ -106,43 +108,6 @@ def ask_ai_quiet_qss() -> str:
     )
 
 
-class ConfidenceMeter(QWidget):
-    """How sure Podbye is, as four steps: Uncertain, Likely, Strong, Verified.
-
-    Decoration beside the word, never instead of it, so it is hidden rather
-    than drawn empty when there is no grade.
-    """
-
-    _STEPS = {"uncertain": 1, "likely": 2, "strong": 3, "verified": 4}
-    _BAR, _GAP = QSize(18, 4), 3
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._level = 0
-        self._tone = "text_dim"
-        self.setFixedSize(4 * self._BAR.width() + 3 * self._GAP, self._BAR.height())
-
-    def set_level(self, label: str, tone: str):
-        self._level = self._STEPS.get((label or "").strip().lower(), 0)
-        self._tone = tone
-        self.setVisible(self._level > 0)
-        self.update()
-
-    def level(self) -> int:
-        return self._level
-
-    def paintEvent(self, _event):
-        p = get_palette()
-        painter = QPainter(self)
-        for step in range(4):
-            painter.fillRect(
-                step * (self._BAR.width() + self._GAP), 0,
-                self._BAR.width(), self._BAR.height(),
-                QColor(p.get(self._tone if step < self._level else "border_alt",
-                             "#8a9b8f")))
-        painter.end()
-
-
 class ToggleSwitch(QPushButton):
     """An on/off switch that shows a state it is told, not one it decides.
 
@@ -150,13 +115,23 @@ class ToggleSwitch(QPushButton):
     calls :meth:`set_on`, so a refused change never leaves the switch lying.
     The button text is the action ("Disable at startup"): it is not painted,
     but it is what a screen reader and the tooltip announce.
+
+    Outlined like the app's checkboxes: the accent marks "on", never the green
+    that means Safe.
     """
+
+    _TRACK = QSize(38, 20)
+    _SIZE = QSize(38, 28)       # taller than the track, so it is easy to hit
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._on = False
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(52, 28)
+        # The app-wide button rule adds a minimum height and padding, and a
+        # stylesheet beats setFixedSize: 28px was drawn as 44.
+        self.setStyleSheet("min-height: 0px; padding: 0px; border: none; "
+                           "background: transparent;")
+        self.setFixedSize(self._SIZE)
 
     def set_on(self, on: bool):
         self._on = bool(on)
@@ -167,7 +142,7 @@ class ToggleSwitch(QPushButton):
 
     def sizeHint(self) -> QSize:
         # The text is announced, not drawn, so it asks for no width.
-        return QSize(52, 28)
+        return QSize(self._SIZE)
 
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
@@ -179,19 +154,23 @@ class ToggleSwitch(QPushButton):
 
     def paintEvent(self, _event):
         p = get_palette()
+        accent = p.get("accent", "#7cc596")
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        track = self.rect().adjusted(2, 2, -2, -2)
-        radius = track.height() / 2
-        painter.setPen(QPen(QColor(p.get("text" if self.hasFocus() else
-                                         "border_hover", "#3a5648")), 1.5))
-        painter.setBrush(QColor(p.get("safe" if self._on else "border_alt", "#2b3d33")))
-        painter.drawRoundedRect(track, radius, radius)
-        knob = track.height() - 6
-        left = track.right() - knob - 2 if self._on else track.left() + 3
+        track = QRectF(0.75, (self.height() - self._TRACK.height()) / 2 + 0.75,
+                       self._TRACK.width() - 1.5, self._TRACK.height() - 1.5)
+        edge = (p.get("text", "#d6e2da") if self.hasFocus() else accent
+                if self._on else p.get("text_faint", "#57685e"))
+        painter.setPen(QPen(QColor(edge), 1.5))
+        painter.setBrush(QColor(p.get("accent_soft" if self._on else "bg_deep",
+                                      "#080d0a")))
+        painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
+        knob = track.height() - 8
+        left = track.right() - knob - 4 if self._on else track.left() + 4
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(p.get("bg_deep" if self._on else "text_dim", "#080d0a")))
-        painter.drawEllipse(left, track.top() + 3, knob, knob)
+        painter.setBrush(QColor(accent if self._on
+                                else p.get("text_dim", "#8a9b8f")))
+        painter.drawEllipse(QRectF(left, track.top() + 4, knob, knob))
         painter.end()
 
 

@@ -1,10 +1,8 @@
-"""The action footer in the finding inspector, and Black's semantic colours.
+"""The buttons in the finding inspector, and Black's semantic colours.
 
-Three buttons shared an object name and a row, but only two of them were given
-the utility style, so Keep alone kept the base #SecondaryAction rule — a larger
-font and roomier padding than the controls either side of it. Deep Uninstall
-sat full-width directly under Move to Recycle Bin, reading as a second primary
-action competing with the first.
+Two places can hold a button. The action card has the ones the verdict decides,
+full width and one height; the row under it has the everyday ones, small and
+one height. A button used to change place and size with the kind of item.
 """
 import inspect
 
@@ -71,42 +69,28 @@ def test_keep_still_reads_as_a_control(panel):
     assert "background:" in qss
 
 
-# ── Deep Uninstall is an alternative, not a headline ──────────────
+# ── two places, two sizes ─────────────────────────────────────────
 
 @pytest.mark.parametrize("panel", _THEMES, indirect=True)
-def test_the_footer_is_two_rows_of_two(panel):
-    """Keep now says what it does, and the longer label no longer fits beside
-    three others at the panel's minimum width in every language."""
-    ys = {n: _geom(panel, n)[1]
-          for n in ("_btn_open", "_btn_copy", "_btn_keep", "_btn_uninstall")}
-    assert ys["_btn_open"] == ys["_btn_copy"], ys
-    assert ys["_btn_keep"] == ys["_btn_uninstall"], ys
-    assert ys["_btn_open"] < ys["_btn_keep"], ys
-
-
-@pytest.mark.parametrize("panel", _THEMES, indirect=True)
-def test_deep_uninstall_sits_to_the_right_of_the_utility_actions(panel):
-    keep_x = _geom(panel, "_btn_keep")[0]
-    unin_x = _geom(panel, "_btn_uninstall")[0]
-    assert unin_x > keep_x
+def test_every_card_button_has_one_place_and_one_size(panel):
+    """The uninstaller was small and at the right end of the Keep row. It is
+    never offered together with the Recycle Bin, so at full width the two do
+    not compete: whichever applies is the main action."""
+    recycle, uninstall = (_geom(panel, n) for n in ("_btn_recycle", "_btn_uninstall"))
+    assert recycle[0] == uninstall[0]
+    assert recycle[2:] == uninstall[2:]
+    for name in ("_btn_open", "_btn_copy", "_btn_keep"):
+        x, y, w, h = _geom(panel, name)
+        assert y > max(recycle[1], uninstall[1]), name
+        assert w < recycle[2] and h < recycle[3], name
 
 
 @pytest.mark.parametrize("panel", _THEMES, indirect=True)
-def test_deep_uninstall_is_no_longer_full_width(panel):
-    """Full width under the primary made it a second primary."""
-    unin_w = _geom(panel, "_btn_uninstall")[2]
-    recycle_w = _geom(panel, "_btn_recycle")[2]
-    assert unin_w < recycle_w
-
-
-# ── the primary action is untouched ───────────────────────────────
-
-@pytest.mark.parametrize("panel", _THEMES, indirect=True)
-def test_move_to_recycle_bin_is_still_the_full_width_primary(panel):
-    assert panel._btn_recycle.objectName() == "Primary"
-    _x, y, w, _h = _geom(panel, "_btn_recycle")
-    assert w > _geom(panel, "_btn_uninstall")[2]
-    assert y < _geom(panel, "_btn_open")[1], "the primary must sit above the footer"
+def test_the_everyday_buttons_share_a_row_when_they_fit(panel, qapp):
+    panel.resize(700, 800)
+    qapp.processEvents()
+    ys = {_geom(panel, n)[1] for n in ("_btn_open", "_btn_copy", "_btn_keep")}
+    assert len(ys) == 1
 
 
 def test_the_button_texts_say_what_they_do(panel):

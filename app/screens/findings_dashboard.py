@@ -46,7 +46,7 @@ from app.models.smart_entity import actionability_for_type
 from app.models.deletion_scope import deletion_scope_bytes, own_bytes
 from app.models.detail_actions import (
     FOLDER_TOO_LARGE, PERMANENT_BIN_OFF, PRIMARY_OPEN, PRIMARY_RECYCLE,
-    PRIMARY_RESCAN, PRIMARY_REVIEW_PARTS, BinOutlook, bin_outlook,
+    PRIMARY_REVIEW_PARTS, BinOutlook, bin_outlook,
     can_look_deeper, generated_parts, primary_action, rebuild_confirmed)
 from app.models.entity_grouping import (group_entities, group_label,
                                         group_locations, location_label,
@@ -60,8 +60,11 @@ from app.widgets.tables import install_header_fit
 from app.i18n import tr, tr_count
 from app.widgets.panels import (
     apply_section_header, apply_tactical_label, meta_caption)
+from app.widgets.detail import (
+    BLOCK_GAP, LINE_GAP, PANEL_MARGINS, DetailCard, FlowRow, VerdictLine,
+    style_button, text_qss)
 from app.widgets.controls import (
-    ConfidenceMeter, ElidedLabel, TacticalCheckBox, TacticalComboBox, ask_ai_button_qss,
+    ElidedLabel, TacticalCheckBox, TacticalComboBox, ask_ai_button_qss,
     restyle_needed, style_container)
 
 
@@ -149,12 +152,6 @@ def _get_category_color(category: str) -> str:
 def _status_color(risk: str) -> str:
     """Theme-aware accent color for a risk/status level (canonical)."""
     return _risk_fg(risk)
-
-
-def _verdict_tone(risk: str) -> str:
-    """The palette key a verdict is drawn in."""
-    return {"Safe": "safe", "Optional": "optional",
-            "Protected": "risk"}.get(normalize_risk(risk), "review")
 
 
 def _status_variant(risk: str) -> str:
@@ -2284,7 +2281,6 @@ class _PreallocDetailPanel(QWidget):
         back_cb: Callable | None = None,
         review_parts_cb: Callable | None = None,
         blocked_cb: Callable | None = None,
-        rescan_cb: Callable | None = None,
         parent=None,
         compact: bool = False,
     ):
@@ -2307,7 +2303,6 @@ class _PreallocDetailPanel(QWidget):
         self._review_parts_cb = review_parts_cb
         # "" when these results may be cleaned from, else one line saying why not.
         self._blocked_cb = blocked_cb
-        self._rescan_cb = rescan_cb
         self._compact = compact
         self._primary = ""
         self._generated: list = []
@@ -2320,6 +2315,8 @@ class _PreallocDetailPanel(QWidget):
         self._current_risk: str = "Review"
         self._current_recommendation: str = ""
         self._ai_has_long_reasoning = False
+        # Palette key for the explanation while it is not simply there.
+        self._ai_tone = ""
         # Contents state: what was measured, whether the tail is unfolded,
         # which files of a collection are ticked, and the walk in flight.
         self._contents = None
@@ -2348,8 +2345,8 @@ class _PreallocDetailPanel(QWidget):
         self._info_page = QWidget()
         outer.addWidget(self._info_page)
         root = QVBoxLayout(self._info_page)
-        root.setContentsMargins(12, 10, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(*PANEL_MARGINS)
+        root.setSpacing(BLOCK_GAP)
 
         # ── Identity ───────────────────────────────────────
         # Four lines instead of a seven-row CATEGORY:/TYPE:/PATH:/SIZE: table.
@@ -2359,14 +2356,13 @@ class _PreallocDetailPanel(QWidget):
         # Where you are, when you have drilled into something. Hidden at the
         # top level, which is almost always.
         self._crumb_btn = QPushButton("")
-        self._crumb_btn.setObjectName("Subtle")
-        self._crumb_btn.setStyleSheet("font-size: 10px; padding: 1px 7px;")
         self._crumb_btn.setCursor(Qt.PointingHandCursor)
         self._crumb_btn.clicked.connect(self._on_crumb_clicked)
         self._crumb_btn.setVisible(False)
         root.addWidget(self._crumb_btn, alignment=Qt.AlignLeft)
 
         hdr = QHBoxLayout()
+        hdr.setSpacing(10)
         # The parts pane disappears for a thing with one part, so this is the
         # only place a lone folder can be armed for a batch cleanup. It arms
         # whatever the inspector is showing, which is the deletion unit.
@@ -2384,49 +2380,29 @@ class _PreallocDetailPanel(QWidget):
         # which is what identifies these names, and the whole string is on the
         # tooltip.
         self._name_lbl = ElidedLabel("", mode=Qt.ElideMiddle)
-        self._name_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 15px; font-weight: bold;"
-        )
         hdr.addWidget(self._name_lbl, stretch=1)
 
-        root.addLayout(hdr)
-
+        facts = QVBoxLayout()
+        facts.setSpacing(LINE_GAP)
+        facts.addLayout(hdr)
         self._kind_lbl = ElidedLabel("")
-        self._kind_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 11px;")
-        root.addWidget(self._kind_lbl)
-
+        facts.addWidget(self._kind_lbl)
         # Elided in the middle so the drive and the leaf both survive; the
         # whole path is the tooltip.
         self._path_lbl = ElidedLabel("", mode=Qt.ElideMiddle)
-        self._path_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 11px;")
-        root.addWidget(self._path_lbl)
-
+        facts.addWidget(self._path_lbl)
         self._scale_lbl = ElidedLabel("")
-        self._scale_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 11px;")
-        root.addWidget(self._scale_lbl)
+        facts.addWidget(self._scale_lbl)
+        root.addLayout(facts)
 
         # ── Is it safe? One verdict, said once ────────────────
-        # The badge is the verdict and the grade beside it is how sure Podbye
+        # The badge is the verdict and the words beside it are how sure Podbye
         # is of what it found. They stay two things: an Uncertain detection
         # with a calm-looking badge must still read as uncertain.
-        self._verdict_frame = QFrame()
-        self._verdict_frame.setObjectName("VerdictBlock")
-        verdict_row = QHBoxLayout(self._verdict_frame)
-        verdict_row.setContentsMargins(10, 9, 10, 9)
-        verdict_row.setSpacing(12)
-        self._risk_badge = Badge("REVIEW", "review")
-        verdict_row.addWidget(self._risk_badge, alignment=Qt.AlignVCenter)
-        grade = QVBoxLayout()
-        grade.setSpacing(4)
-        self._confidence_meter = ConfidenceMeter()
-        grade.addWidget(self._confidence_meter)
-        self._rec_status_lbl = ElidedLabel("")
-        grade.addWidget(self._rec_status_lbl)
-        verdict_row.addLayout(grade, stretch=1)
-        root.addWidget(self._verdict_frame)
+        self._verdict_line = VerdictLine()
+        self._risk_badge = self._verdict_line.badge
+        self._rec_status_lbl = self._verdict_line.caption
+        root.addWidget(self._verdict_line)
 
         # ── Contents ─────────────────────────────────────
         # What will actually go. Named components where Podbye has a rule for
@@ -2442,7 +2418,6 @@ class _PreallocDetailPanel(QWidget):
         contents_hdr = QHBoxLayout()
         contents_hdr.setSpacing(8)
         self._contents_title = QLabel(tr("CONTENTS"))
-        apply_section_header(self._contents_title)
         contents_hdr.addWidget(self._contents_title)
         self._contents_meta = ElidedLabel("")
         self._contents_meta.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
@@ -2455,9 +2430,6 @@ class _PreallocDetailPanel(QWidget):
         # Secondary by design: the default view already answers the question,
         # and this only widens the tail.
         self._btn_contents_more = QPushButton("")
-        self._btn_contents_more.setObjectName("Subtle")
-        self._btn_contents_more.setStyleSheet(
-            "font-size: 10px; padding: 1px 7px;")
         self._btn_contents_more.setCursor(Qt.PointingHandCursor)
         self._btn_contents_more.clicked.connect(self._on_contents_more)
         self._btn_contents_more.setVisible(False)
@@ -2479,7 +2451,6 @@ class _PreallocDetailPanel(QWidget):
         remain_hdr.setContentsMargins(0, 6, 0, 0)
         remain_hdr.setSpacing(8)
         self._remain_title = QLabel("")
-        apply_section_header(self._remain_title)
         remain_hdr.addWidget(self._remain_title)
         self._remain_meta = ElidedLabel("")
         self._remain_meta.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
@@ -2528,7 +2499,6 @@ class _PreallocDetailPanel(QWidget):
         parts_hdr = QHBoxLayout()
         parts_hdr.setSpacing(8)
         self._parts_title = QLabel(tr("PARTS"))
-        apply_section_header(self._parts_title)
         parts_hdr.addWidget(self._parts_title)
         self._parts_meta = ElidedLabel("")
         self._parts_meta.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
@@ -2541,16 +2511,12 @@ class _PreallocDetailPanel(QWidget):
         # Scoped, and it says its scope. The old "Select all visible" armed
         # every entity behind every collapsed header without showing it.
         self._btn_select_parts = QPushButton(tr("Select all parts"))
-        self._btn_select_parts.setObjectName("Subtle")
-        self._btn_select_parts.setStyleSheet("font-size: 10px; padding: 1px 7px;")
         self._btn_select_parts.setCursor(Qt.PointingHandCursor)
         self._btn_select_parts.clicked.connect(self.parts_select_all.emit)
         parts_hdr.addWidget(self._btn_select_parts)
         # Same tail-folding CONTENTS uses. NVIDIA Corporation has 57 parts, and
         # 57 rows between the identity and the classification would bury both.
         self._btn_parts_more = QPushButton("")
-        self._btn_parts_more.setObjectName("Subtle")
-        self._btn_parts_more.setStyleSheet("font-size: 10px; padding: 1px 7px;")
         self._btn_parts_more.setCursor(Qt.PointingHandCursor)
         self._btn_parts_more.clicked.connect(self._on_parts_more)
         self._btn_parts_more.setVisible(False)
@@ -2579,7 +2545,6 @@ class _PreallocDetailPanel(QWidget):
         dup_hdr = QHBoxLayout()
         dup_hdr.setSpacing(8)
         self._dup_title = QLabel(tr("DUPLICATE COPIES"))
-        apply_section_header(self._dup_title)
         dup_hdr.addWidget(self._dup_title)
         self._dup_meta = QLabel()
         self._dup_meta.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
@@ -2617,15 +2582,9 @@ class _PreallocDetailPanel(QWidget):
         # small for one language or too wide for another.
         self._ai_title.setMinimumWidth(self._ai_title.sizeHint().width())
 
-        self._ai_frame = QFrame()
-        self._ai_frame.setObjectName("ReasoningBlock")
-        ai_frame_layout = QVBoxLayout(self._ai_frame)
-        ai_frame_layout.setContentsMargins(0, 0, 0, 0)
-        ai_frame_layout.setSpacing(5)
+        self._ai_frame = DetailCard()
+        ai_frame_layout = self._ai_frame.body
 
-        ai_hdr_row = QHBoxLayout()
-        ai_hdr_row.setSpacing(8)
-        ai_hdr_row.addWidget(self._ai_title)
         # "Available · Simplified Chinese" — the language makes this the one
         # variable-length item in the row, and a plain label treats its full
         # text as a hard minimum, so it pushed the whole inspector wider than
@@ -2644,10 +2603,17 @@ class _PreallocDetailPanel(QWidget):
         # first. Reported when "Summary" became "Podbye's summary" (naming who
         # wrote the text) and the extra 40px came out of the heading.
         self._ai_state_badge.setMinimumWidth(24)
-        self._ai_state_badge.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
-        ai_hdr_row.addWidget(self._ai_state_badge)
-        ai_hdr_row.addStretch()
-        ai_frame_layout.addLayout(ai_hdr_row)
+
+        # The panel's one Ask AI, in the corner of the card it writes into. The
+        # first click gets a quick read; with an answer on screen it becomes
+        # "Detailed look", which samples the folder.
+        self._ai_ask_btn = QPushButton(tr("Ask AI"))
+        self._ai_ask_btn.setCursor(Qt.PointingHandCursor)
+        self._ai_ask_btn.setStyleSheet(ask_ai_button_qss())
+        self._ai_ask_btn.setVisible(False)
+        self._ai_ask_btn.clicked.connect(self._on_ask_ai_clicked)
+        self._ai_frame.add_header(self._ai_title, self._ai_state_badge,
+                                  trailing=self._ai_ask_btn)
 
         self._rec_text_lbl = QLabel("")
         self._rec_text_lbl.setWordWrap(True)
@@ -2655,14 +2621,6 @@ class _PreallocDetailPanel(QWidget):
         self._rec_evidence_lbl = QLabel("")
         self._rec_evidence_lbl.setWordWrap(True)
         ai_frame_layout.addWidget(self._rec_evidence_lbl)
-
-        # The panel's one Ask AI. The first click gets a quick read; with an
-        # answer on screen it becomes "Detailed look", which samples the folder.
-        self._ai_ask_btn = QPushButton(tr("Ask AI"))
-        self._ai_ask_btn.setCursor(Qt.PointingHandCursor)
-        self._ai_ask_btn.setStyleSheet(ask_ai_button_qss())
-        self._ai_ask_btn.setVisible(False)
-        self._ai_ask_btn.clicked.connect(self._on_ask_ai_clicked)
 
         # A plain container, not a scroll area. This block used to be a 156 px
         # QScrollArea holding a 132 px self-scrolling QTextEdit, inside the
@@ -2675,7 +2633,6 @@ class _PreallocDetailPanel(QWidget):
         ai_layout.setContentsMargins(0, 0, 0, 0)
         ai_layout.setSpacing(4)
         self._ai_content_lbl = QLabel()
-        self._ai_content_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 12px;")
         self._ai_content_lbl.setWordWrap(True)
         self._ai_content_lbl.setVisible(False)
         ai_layout.addWidget(self._ai_content_lbl)
@@ -2684,16 +2641,13 @@ class _PreallocDetailPanel(QWidget):
         # grows to its document and lets the panel scroll instead.
         self._ai_text = QTextEdit()
         self._ai_text.setReadOnly(True)
-        self._ai_text.setStyleSheet(
-            "QTextEdit { background: transparent; border: none; padding: 0; "
-            "font-family: 'JetBrains Mono'; font-size: 12px; }"
-        )
         # The block already has its own padding, and the app-wide stylesheet
         # gives every QTextEdit another 12px top and bottom for the input
         # fields it was written for — which is what made a two-line answer read
         # as an oversized empty text box. The answer is prose in a card, not a
-        # field, so the padding above goes and the document keeps a hairline.
-        self._ai_text.document().setDocumentMargin(2)
+        # field, so the padding above goes and the document keeps none, so
+        # it lines up with the reason above it.
+        self._ai_text.document().setDocumentMargin(0)
         self._ai_text.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._ai_text.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._ai_text.setFrameShape(QFrame.NoFrame)
@@ -2709,7 +2663,6 @@ class _PreallocDetailPanel(QWidget):
 
         self._ai_body.setVisible(False)
         ai_frame_layout.addWidget(self._ai_body)
-        ai_frame_layout.addWidget(self._ai_ask_btn, alignment=Qt.AlignLeft)
 
         self._ai_section = QWidget()
         ai_sec_l = QVBoxLayout(self._ai_section)
@@ -2718,42 +2671,39 @@ class _PreallocDetailPanel(QWidget):
         ai_sec_l.addWidget(self._ai_frame)
         root.addWidget(self._ai_section)
 
-        # Stretch BEFORE the preview, so it and the buttons sit together at the
-        # bottom of the panel however much the assessment above them says.
-        root.addStretch(1)
-
-        # ── What will happen, directly above what makes it happen ─────
+        # ── What will happen, and what makes it happen ────────────────
+        self._action_card = DetailCard()
+        root.addWidget(self._action_card)
+        card = self._action_card.body
         self._preview_title = QLabel("")
         apply_section_header(self._preview_title)
-        root.addWidget(self._preview_title)
-        root.addWidget(self._parts_section)
-        root.addWidget(self._contents_section)
-        root.addWidget(self._dup_section)
+        self._action_card.add_header(self._preview_title)
+        card.addWidget(self._parts_section)
+        card.addWidget(self._contents_section)
+        card.addWidget(self._dup_section)
 
-        # ── Smart action buttons ──────────────────────────────────────
         action_stack = QVBoxLayout()
-        action_stack.setSpacing(6)
+        action_stack.setContentsMargins(0, 5, 0, 0)
+        action_stack.setSpacing(8)
         self._action_stack = action_stack
+        card.addLayout(action_stack)
 
         # Where it goes and whether it can come back, or why nothing can be
-        # removed right now.
+        # removed right now. Always directly above the button it is about.
         self._outcome_lbl = QLabel("")
-        self._outcome_lbl.setObjectName("Dim")
         self._outcome_lbl.setWordWrap(True)
         self._outcome_lbl.setVisible(False)
         action_stack.addWidget(self._outcome_lbl)
 
         # The headline action whenever that is not removal: open the folder,
-        # open a project's generated parts, or go and scan again.
+        # or open a project's generated parts.
         self._btn_primary = QPushButton("")
-        self._btn_primary.setObjectName("Primary")
         self._btn_primary.setCursor(Qt.PointingHandCursor)
         self._btn_primary.clicked.connect(self._on_primary)
         self._btn_primary.setVisible(False)
         action_stack.addWidget(self._btn_primary)
 
         self._btn_recycle = QPushButton(tr("Move to Recycle Bin"))
-        self._btn_recycle.setObjectName("Primary")
         self._btn_recycle.setCursor(Qt.PointingHandCursor)
         self._btn_recycle.clicked.connect(self._on_recycle)
         action_stack.addWidget(self._btn_recycle)
@@ -2762,44 +2712,31 @@ class _PreallocDetailPanel(QWidget):
         # figure is this entity's *exclusive* share — correct for totals,
         # and not what recycling a folder takes.
         self._workspace_lbl = QLabel("")
-        self._workspace_lbl.setObjectName("Dim")
         self._workspace_lbl.setWordWrap(True)
         self._workspace_lbl.setVisible(False)
         action_stack.addWidget(self._workspace_lbl)
 
         self._scope_lbl = QLabel("")
-        self._scope_lbl.setObjectName("Dim")
         self._scope_lbl.setWordWrap(True)
-        self._scope_lbl.setAlignment(Qt.AlignCenter)
         self._scope_lbl.setVisible(False)
         action_stack.addWidget(self._scope_lbl)
 
-        # Built here, placed at the end of the footer row below. It is the
-        # alternative route for one kind of entity, not the headline action,
-        # and at full width directly under Move to Recycle Bin it read as a
-        # second primary button competing with the first.
-        # "Deep" promised a leftover sweep this never did: it launches the
-        # program's own uninstaller, and the label now says exactly that.
+        # A program leaves through its own uninstaller, so where there is one
+        # this is the main action. "Deep" promised a leftover sweep this never
+        # did: it launches that uninstaller, and the label says exactly that.
         self._btn_uninstall = QPushButton(tr("Run uninstaller"))
-        self._btn_uninstall.setObjectName("Subtle")
         self._btn_uninstall.setCursor(Qt.PointingHandCursor)
         self._btn_uninstall.clicked.connect(self._on_uninstall)
+        action_stack.addWidget(self._btn_uninstall)
 
-        utility_row = QHBoxLayout()
-        utility_row.setSpacing(6)
+        # ── Everything that does not depend on the verdict ────────────
         self._btn_open = QPushButton(tr("Open in Explorer"))
-        self._btn_open.setObjectName("SecondaryAction")
         self._btn_open.setCursor(Qt.PointingHandCursor)
         self._btn_open.clicked.connect(self._on_open)
-        utility_row.addWidget(self._btn_open)
 
         self._btn_copy = QPushButton(tr("Copy path"))
-        self._btn_copy.setObjectName("SecondaryAction")
         self._btn_copy.setCursor(Qt.PointingHandCursor)
         self._btn_copy.clicked.connect(self._on_copy)
-        utility_row.addWidget(self._btn_copy)
-        utility_row.addStretch()
-        action_stack.addLayout(utility_row)
 
         # Keep — the user's own standing instruction about this path. Sits
         # with the utility actions rather than the destructive ones: it is
@@ -2809,18 +2746,14 @@ class _PreallocDetailPanel(QWidget):
         # The label says what it does. It hides nothing: the row stays in the
         # list, marked, and no cleanup will select or delete it.
         self._btn_keep = QPushButton(tr("Keep · never clean up"))
-        self._btn_keep.setObjectName("SecondaryAction")
         self._btn_keep.setCursor(Qt.PointingHandCursor)
         self._btn_keep.clicked.connect(self._on_keep)
-        # A line of its own: with the longer label the four do not fit side by
-        # side at the panel's minimum width in every language.
-        standing_row = QHBoxLayout()
-        standing_row.setSpacing(6)
-        standing_row.addWidget(self._btn_keep)
-        standing_row.addStretch()
-        standing_row.addWidget(self._btn_uninstall)
-        action_stack.addLayout(standing_row)
-        root.addLayout(action_stack)
+        utility_row = FlowRow()
+        utility_row.add(self._btn_open, self._btn_copy, self._btn_keep)
+        root.addWidget(utility_row)
+
+        # Last, so the column stays packed from the top whatever it holds.
+        root.addStretch(1)
 
         self._apply_block_styles()
 
@@ -2921,8 +2854,6 @@ class _PreallocDetailPanel(QWidget):
         if not is_workspace:
             lbl.setVisible(False)
             return
-        p = get_palette()
-        lbl.setStyleSheet(f"font-size: 11px; color: {p.get('text_dim', '#8a9b8f')};")
         lbl.setText(tr(
             "This folder holds several separate projects, so there is nothing "
             "here to remove as one piece. Open a project inside and decide "
@@ -2946,9 +2877,6 @@ class _PreallocDetailPanel(QWidget):
         if not allow_recycle or not keeps_something_inside(entity):
             lbl.setVisible(False)
             return
-        p = get_palette()
-        lbl.setStyleSheet(
-            f"font-size: 11px; color: {p.get('text_dim', '#8a9b8f')};")
         # Reassurance, not a warning. The figure on the button is the figure
         # on the row; this says what stays behind and why, so a folder that
         # survives the removal is expected rather than alarming.
@@ -2962,8 +2890,6 @@ class _PreallocDetailPanel(QWidget):
     def _on_primary(self):
         if self._primary == PRIMARY_REVIEW_PARTS and self._review_parts_cb:
             self._review_parts_cb(self._current_entity, list(self._generated))
-        elif self._primary == PRIMARY_RESCAN and self._rescan_cb:
-            self._rescan_cb()
         elif self._primary == PRIMARY_OPEN:
             self._on_open()
 
@@ -2976,7 +2902,6 @@ class _PreallocDetailPanel(QWidget):
         return primary_action(
             entity, destructive=self._destructive_action(entity),
             generated=len(self._generated),
-            blocked=bool(self._blocked_reason()),
             bin_fit=self._bin_outlook.fit,
             is_container=(bool(entity.get("path")) and not entity.get("is_group")
                           and _is_content_container(entity)
@@ -2994,7 +2919,6 @@ class _PreallocDetailPanel(QWidget):
 
         label = {
             PRIMARY_OPEN: tr("Open in Explorer"),
-            PRIMARY_RESCAN: tr("Scan again"),
             PRIMARY_REVIEW_PARTS: tr_count(
                 "Review {n} generated parts", len(self._generated),
                 singular="Review {n} generated part", n=len(self._generated)),
@@ -3015,17 +2939,19 @@ class _PreallocDetailPanel(QWidget):
         nothing_ticked = self._file_selection_active and not self._checked_files
         self._btn_recycle.setEnabled(
             offered and not blocked and not refused and not nothing_ticked)
-        # Headline or afterthought: one button in one of two places. Below the
-        # everyday actions, removal is still there without being the suggestion.
         lead = primary == PRIMARY_RECYCLE
-        self._action_stack.removeWidget(self._btn_recycle)
-        self._action_stack.insertWidget(
-            self._action_stack.indexOf(self._btn_primary) + 1 if lead
-            else self._action_stack.count(), self._btn_recycle)
-        self._action_stack.removeWidget(self._scope_lbl)
-        self._action_stack.insertWidget(
-            self._action_stack.indexOf(self._btn_recycle) + 1, self._scope_lbl)
-        self._style_recycle(lead)
+        style_button(self._btn_recycle, "main" if lead else "danger")
+        # The line belongs to the button under it. A warning about removal goes
+        # above the removal button, not above whatever leads.
+        about_removal = bool(blocked or refused or (outlook.permanent and offered))
+        order = ([self._btn_primary, self._outcome_lbl] if about_removal
+                 else [self._outcome_lbl, self._btn_primary])
+        order += [self._btn_uninstall, self._btn_recycle, self._scope_lbl,
+                  self._workspace_lbl]
+        for index, widget in enumerate(order):
+            if self._action_stack.indexOf(widget) != index:
+                self._action_stack.removeWidget(widget)
+                self._action_stack.insertWidget(index, widget)
         if destructive == "uninstall":
             self._btn_uninstall.setEnabled(not blocked)
 
@@ -3068,38 +2994,23 @@ class _PreallocDetailPanel(QWidget):
         self._outcome_lbl.setVisible(bool(outcome))
         tone = ("review" if blocked or refused else
                 "risk" if outlook.permanent and offered else "text_dim")
-        self._outcome_lbl.setStyleSheet(
-            f"font-size: 11px; color: {get_palette().get(tone, '#8a9b8f')};")
+        self._outcome_lbl.setStyleSheet(text_qss("note", tone))
         self._btn_recycle.setToolTip("" if lead or blocked or refused
                                      or outlook.permanent else tr(
             "Moves to the Recycle Bin. You can usually restore it from "
             "there, but Windows may remove old items when the bin is full."))
 
-        # The heading for everything between the assessment and the buttons.
-        # "What will happen" is only true once something would.
+        # The card's heading. "What will happen" is only true once something
+        # would; over a plain listing it says what is inside.
         previewing = not all(section.isHidden() for section in (
             self._parts_section, self._contents_section, self._dup_section))
-        will_happen = lead or destructive == "uninstall"
+        will_happen = (not blocked and (lead or destructive == "uninstall")
+                       or outlook.permanent)
         self._preview_title.setText(
-            tr("WHAT WILL HAPPEN") if will_happen or outlook.permanent
-            else tr("WHAT'S INSIDE"))
-        self._preview_title.setVisible(previewing or will_happen)
-
-    def _style_recycle(self, lead: bool):
-        p = get_palette()
-        accent = p.get("accent", "#7cc596")
-        risk = p.get("risk", "#d68a78")
-        self._btn_recycle.setStyleSheet(
-            "QPushButton { font-size: 11px; "
-            + (f"padding: 6px 10px; color: {p.get('bg_deep', '#080d0a')}; "
-               f"background: {accent}; border: 1px solid {accent}; "
-               if lead else
-               f"padding: 5px 10px; color: {risk}; background: transparent; "
-               f"border: 1px solid {_finding_rgba(risk, 110)}; ")
-            + "border-radius: 2px; } "
-            "QPushButton:disabled { "
-            f"color: {p.get('text_faint', '#57685e')}; background: transparent; "
-            f"border: 1px solid {p.get('border', '#213028')}; }}")
+            tr("WHAT'S INSIDE") if previewing and not will_happen
+            else tr("WHAT WILL HAPPEN"))
+        self._action_card.setVisible(previewing or not all(
+            widget.isHidden() for widget in order))
 
     def _on_recycle(self):
         if self._current_entity and self._recycle_cb:
@@ -3144,10 +3055,8 @@ class _PreallocDetailPanel(QWidget):
         self._ai_ask_btn.setText(tr("Asking AI…"))
         self._ai_section.setVisible(True)
         self._ai_state_badge.setText(tr("Analyzing"))
-        self._ai_state_badge.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; "
-            f"color: {get_palette().get('review', '#d8b46a')};"
-        )
+        self._ai_tone = "review"
+        self._style_explanation()
         self._ai_content_lbl.setText(tr("Reasoning will appear when analysis finishes."))
         # The previous selection may have had AI prose. Without this reset the
         # stale flag re-showed its answer under the "analyzing" note.
@@ -3738,7 +3647,8 @@ class _PreallocDetailPanel(QWidget):
         # Only what the headline button would do. Offered underneath, removal is
         # a possibility and not something the preview may announce.
         action = self._destructive_action(entity)
-        if action == "recycle" and self._decide_primary(entity) != PRIMARY_RECYCLE:
+        if (action == "recycle" and self._decide_primary(entity) != PRIMARY_RECYCLE
+                or action and self._blocked_reason()):
             action = ""
         # Never over FINDINGS INSIDE. Those rows are separate findings that
         # this cleanup leaves alone — they are the *remain* side — so naming
@@ -3750,9 +3660,6 @@ class _PreallocDetailPanel(QWidget):
             tr("POTENTIALLY RECLAIMABLE") if is_items and self._generated else
             tr("FINDINGS INSIDE") if is_items else
             tr("FILES") if is_files else tr("CONTENTS"))
-        # "CONTENTS" straight under "WHAT'S INSIDE" says one thing twice.
-        self._contents_title.setVisible(
-            bool(action_header) or is_items or is_files)
 
         # The thing being acted on, as the root of what sits under it. Without
         # it the rows float under a heading and the reader has to infer which
@@ -3839,7 +3746,10 @@ class _PreallocDetailPanel(QWidget):
                        measured=_format_size(contents.total_bytes),
                        total=_format_size(known))]
         else:
-            meta = [_format_size(contents.total_bytes)]
+            # Said only where it differs from the figure in the facts above.
+            total = _format_size(contents.total_bytes)
+            meta = ([total] if is_files or is_items or contents.truncated
+                    or total != _format_size(known) else [])
             if contents.truncated:
                 meta.append(tr("PARTIAL"))
         if is_files or is_items:
@@ -3849,6 +3759,7 @@ class _PreallocDetailPanel(QWidget):
             meta = [tr("{n} selected", n=len(self._checked_files)),
                     _format_size(deletion_scope_bytes(scope))]
         self._contents_meta.setText(" · ".join(meta))
+        self._contents_meta.setVisible(bool(meta))
         self._contents_meta.setToolTip(
             tr("Only part of this folder was measured, so the breakdown "
                "covers what was reached.") if contents.truncated else "")
@@ -3891,6 +3802,12 @@ class _PreallocDetailPanel(QWidget):
             spare.setVisible(False)
 
         self._render_remain(split)
+        # The card's own heading already says "What will happen" or "What's
+        # inside". This one speaks only where it adds something: which list
+        # this is, or which of two branches.
+        self._contents_title.setVisible(
+            is_items or is_files
+            or bool(action_header) and not self._remain_hdr_host.isHidden())
 
         self._btn_contents_more.setVisible(bool(hidden) or self._contents_expanded)
         self._btn_contents_more.setText(
@@ -3932,13 +3849,8 @@ class _PreallocDetailPanel(QWidget):
         return all(_path_key(row.path) in above for row in named)
 
     def _apply_contents_style(self):
-        p = get_palette()
-        self._contents_meta.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {p.get('text_faint', '#57685e')};")
-        self._consequence_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; "
-            f"color: {p.get('text_dim', '#8a9b8f')};")
+        self._contents_meta.setStyleSheet(text_qss("sub"))
+        self._consequence_lbl.setStyleSheet(text_qss("note"))
         for widget in self._content_row_pool:
             if not widget.isHidden():
                 widget.apply_style()
@@ -4046,141 +3958,39 @@ class _PreallocDetailPanel(QWidget):
         self._crumb_btn.setVisible(True)
 
     def _apply_block_styles(self):
-        """Quiet workstation styling for the inspector sections.
-
-        A card where a card groups something, and none where it does not. The
-        two lists — what the selected thing is made of, and where its copies
-        are — are nested tables inside a column of prose, and a box is what
-        stops them merging into the lines above and below them. The reasoning
-        block is prose itself, so it is drawn as prose: a heading and its text,
-        with space doing the separating.
-
-        This is one rectangle deep now, not three. The panes above and below no
-        longer carry borders of their own — the inspector shell draws the one
-        card, and these sit inside it.
-        """
-        p = get_palette()
-        border = p.get("border", "#213028")
-        self._ai_frame.setStyleSheet(
-            "QFrame#ReasoningBlock { background: transparent; border: none; }"
-        )
-        if self._ai_frame.layout():
-            self._ai_frame.layout().setContentsMargins(0, 4, 0, 4)
-        self._dup_section.setStyleSheet(
-            f"QFrame#DuplicateLocationsBlock {{ background: transparent; "
-            f"border: 1px solid {border}; border-radius: 2px; }}"
-        )
-        if self._dup_section.layout():
-            self._dup_section.layout().setContentsMargins(10, 9, 10, 9)
-        self._name_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 15px; font-weight: bold; color: {p.get('text', '#d6e2da')};"
-        )
-        # The identity block: one bright line (what kind of thing), two quiet
-        # ones (where, how big). No repeated column headings.
-        self._kind_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; "
-            f"color: {p.get('text_dim', '#8a9b8f')};"
-        )
-        for lbl in (self._path_lbl, self._scale_lbl):
-            lbl.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 11px; "
-                f"color: {p.get('text_faint', '#57685e')};"
-            )
-        self._contents_section.setStyleSheet(
-            f"QFrame#ContentsBlock {{ background: transparent; "
-            f"border: 1px solid {border}; border-radius: 2px; }}"
-        )
-        if self._contents_section.layout():
-            self._contents_section.layout().setContentsMargins(10, 9, 10, 9)
-        # A rung above CONTENTS and well below the findings list: the brighter
-        # of the two borders, because every row in here is a decision with its
-        # own checkbox and its own risk, and the reader has to see at a glance
-        # that this list is not the passive one.
-        self._parts_section.setStyleSheet(
-            f"QFrame#PartsBlock {{ background: transparent; "
-            f"border: 1px solid {p.get('border_alt', '#2b3d33')}; "
-            f"border-radius: 2px; }}"
-        )
-        if self._parts_section.layout():
-            self._parts_section.layout().setContentsMargins(10, 9, 10, 9)
-        self._parts_meta.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {p.get('text_dim', '#8a9b8f')};")
+        """Dress every part from the shared set in app.widgets.detail."""
+        for card in (self._ai_frame, self._action_card):
+            card.restyle()
+        for label, role in (
+                (self._name_lbl, "title"), (self._kind_lbl, "kind"),
+                (self._path_lbl, "path"), (self._scale_lbl, "caption"),
+                (self._rec_text_lbl, "reason"), (self._rec_evidence_lbl, "advice"),
+                (self._scope_lbl, "note"), (self._workspace_lbl, "note"),
+                (self._contents_title, "sub"), (self._remain_title, "sub"),
+                (self._parts_title, "sub"), (self._dup_title, "sub"),
+                (self._parts_meta, "sub"), (self._remain_meta, "sub"),
+                (self._dup_meta, "sub")):
+            label.setStyleSheet(text_qss(role))
+        self._verdict_line.restyle()
+        for edit, role in ((self._ai_text, "prose"), (self._dup_text, "caption")):
+            edit.setStyleSheet(f"QTextEdit {{ {text_qss(role)} }}")
         self._apply_contents_style()
-        self._ai_content_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 12px; color: {p.get('text', '#d6e2da')};"
-        )
-        self._ai_text.setStyleSheet(
-            f"QTextEdit {{ background: transparent; border: none; padding: 0; "
-            f"font-family: 'JetBrains Mono'; font-size: 12px; color: {p.get('text', '#d6e2da')}; }}"
-        )
-        self._dup_meta.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; color: {p.get('text_dim', '#8a9b8f')};"
-        )
-        self._dup_text.setStyleSheet(
-            f"QTextEdit {{ background: transparent; border: none; padding: 0; "
-            f"font-family: 'JetBrains Mono'; font-size: 11px; color: {p.get('text', '#d6e2da')}; }}"
-        )
-        accent = p.get("accent", "#7cc596")
-        self._btn_primary.setStyleSheet(
-            f"font-size: 11px; padding: 6px 10px; "
-            f"color: {p.get('bg_deep', '#080d0a')}; background: {accent}; "
-            f"border: 1px solid {accent}; border-radius: 2px;")
-        self._style_recycle(self._primary == PRIMARY_RECYCLE)
-        # _finding_rgba, not a hex alpha suffix: "#d8b46a" + "88" is an
-        # eight-digit hex and Qt reads those as #AARRGGBB, so the border was
-        # drawn in a rotated colour rather than a faded review gold. 136 is the
-        # 0x88 it meant. Third site of this bug, after Analyze's stage chips
-        # and History's badges — and this file already had the helper.
-        self._btn_uninstall.setStyleSheet(
-            "QPushButton { font-size: 11px; padding: 5px 10px; "
-            f"color: {p.get('review', '#d8b46a')}; "
-            f"background: transparent; "
-            f"border: 1px solid {_finding_rgba(p.get('review', '#d8b46a'), 136)}; "
-            "border-radius: 2px; } "
-            "QPushButton:disabled { "
-            f"color: {p.get('text_faint', '#57685e')}; "
-            f"border: 1px solid {p.get('border', '#213028')}; }}"
-        )
-        utility_style = (
-            "QPushButton#SecondaryAction { "
-            f"font-size: 11px; padding: 5px 10px; "
-            f"color: {p.get('text', '#d6e2da')}; "
-            f"background: {p.get('panel_alt', '#18241e')}; "
-            f"border: 1px solid {p.get('border_alt', '#2b3d33')}; "
-            "border-radius: 2px; } "
-            "QPushButton#SecondaryAction:hover { "
-            f"background: {p.get('panel_hover', '#1d2c25')}; "
-            f"border-color: {p.get('border_hover', '#3a5648')}; }} "
-            "QPushButton#SecondaryAction:disabled { "
-            f"color: {p.get('text_faint', '#57685e')}; "
-            f"background: {p.get('bg_deep', '#080d0a')}; "
-            f"border-color: {p.get('border', '#213028')}; }}"
-        )
-        self._btn_open.setStyleSheet(utility_style)
-        self._btn_copy.setStyleSheet(utility_style)
-        # Keep was left out, so it alone kept the base #SecondaryAction rule:
-        # a larger font and 7px/14px padding against the other two at 11px and
-        # 5px/10px. Same object name, same row, different button — which is
-        # what made it read as a label sitting between two controls.
-        self._btn_keep.setStyleSheet(utility_style)
-        self._apply_verdict_style()
+        self._style_explanation()
+        self._ai_ask_btn.setStyleSheet(ask_ai_button_qss())
+        style_button(self._btn_primary, "main")
+        style_button(self._btn_uninstall, "main")
+        style_button(self._btn_recycle,
+                     "main" if self._primary == PRIMARY_RECYCLE else "danger")
+        for button in (self._btn_open, self._btn_copy, self._btn_keep,
+                       self._crumb_btn, self._btn_contents_more,
+                       self._btn_parts_more, self._btn_select_parts):
+            style_button(button, "small")
 
-    def _apply_verdict_style(self):
-        p = get_palette()
-        tone = p.get(_verdict_tone(self._current_risk), "#d8b46a")
-        self._verdict_frame.setStyleSheet(
-            "QFrame#VerdictBlock { background: transparent; "
-            f"border: 1px solid {_finding_rgba(tone, 90)}; border-radius: 2px; }}")
-        self._rec_status_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {p.get('text_dim', '#8a9b8f')};")
-        self._rec_text_lbl.setStyleSheet(
-            f"font-size: 13px; font-weight: 650; color: {p.get('text', '#d6e2da')};"
-        )
-        self._rec_evidence_lbl.setStyleSheet(
-            f"font-size: 12px; color: {p.get('text_dim', '#8a9b8f')};"
-        )
+    def _style_explanation(self):
+        """Colour the author label and the note by how the answer is going."""
+        self._ai_state_badge.setStyleSheet(
+            text_qss("caption", self._ai_tone))
+        self._ai_content_lbl.setStyleSheet(text_qss("prose", self._ai_tone))
 
     def changeEvent(self, event):
         from PySide6.QtCore import QEvent
@@ -4291,11 +4101,11 @@ class _PreallocDetailPanel(QWidget):
 
         _status, rec_text, rec_evidence, _accent = _finding_recommendation(entity)
         grade = _detection_confidence_text(entity)
-        self._confidence_meter.set_level(entity.get("confidence_label", ""),
-                                         _verdict_tone(risk))
+        # Kept is the user's own mark, not a verdict Podbye could be sure of.
+        graded = bool(grade) and not is_kept(path)
         self._rec_status_lbl.setText(
-            tr("Confidence: {level}", level=grade.lower()) if grade else "")
-        self._rec_status_lbl.setVisible(bool(grade))
+            tr("Confidence: {level}", level=grade.lower()) if graded else "")
+        self._rec_status_lbl.setVisible(graded)
         if entity.get("parts_review"):
             why, method = tr(
                 "Tools created these folders. Tick the ones you no longer "
@@ -4305,7 +4115,6 @@ class _PreallocDetailPanel(QWidget):
         self._rec_text_lbl.setText(why)
         self._rec_evidence_lbl.setText(method)
         self._rec_evidence_lbl.setVisible(bool(method))
-        self._apply_verdict_style()
 
         # ── Contents: what exactly will be removed? ────────────────
         self._populate_contents(entity)
@@ -4343,8 +4152,10 @@ class _PreallocDetailPanel(QWidget):
             if ask_again else "")
         self._ai_ask_btn.setVisible(can_ask_ai)
         self._ai_ask_btn.setEnabled(True)
-        # Quiet, integrated reasoning block — no accent glow.
-        self._apply_block_styles()
+        self._ai_tone = (
+            "review" if ai_status in ("pending", "analyzing", "stopping")
+            else "risk" if not has_ai_prose and not is_container
+            and ai_status in ("failed", "error", "cancelled") else "")
         if ai_status in ("pending", "analyzing", "stopping"):
             self._ai_has_long_reasoning = False
             # Waiting its turn, being answered, or being stopped: three
@@ -4352,17 +4163,10 @@ class _PreallocDetailPanel(QWidget):
             self._ai_state_badge.setText(
                 tr("Analyzing") if ai_status == "analyzing"
                 else tr("Stopping") if ai_status == "stopping" else tr("Queued"))
-            self._ai_state_badge.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('review', '#d8b46a')};"
-            )
             self._ai_content_lbl.setText(
                 tr("Stopping… waiting for the AI server to finish the request it is "
                    "already working on.") if ai_status == "stopping"
                 else tr("Reasoning will appear when analysis finishes."))
-            self._ai_content_lbl.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                f"color: {get_palette().get('review', '#d8b46a')};"
-            )
             self._apply_ai_reasoning_visibility()
         elif has_ai_prose:
             self._ai_has_long_reasoning = True
@@ -4382,62 +4186,35 @@ class _PreallocDetailPanel(QWidget):
                 # language setting when it may not have.
                 else tr("AI answer · original language unknown")
             )
-            self._ai_state_badge.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-            )
             self._ai_text.setPlainText(ai_explanation)
             self._apply_ai_reasoning_visibility()
         elif is_duplicate and ai_status not in ("failed", "error", "cancelled"):
             # Rule-based duplicate explanation in place of AI prose.
             self._ai_has_long_reasoning = False
             self._ai_state_badge.setText(tr("Podbye rules"))
-            self._ai_state_badge.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-            )
             self._ai_content_lbl.setText(_duplicate_explanation(entity))
-            self._ai_content_lbl.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                f"color: {get_palette().get('text', '#d6e2da')};"
-            )
             self._apply_ai_reasoning_visibility()
         elif is_container:
             # Rule-based help for personal/mixed containers — what it holds
             # and how to reclaim space without deleting the whole folder.
             self._ai_has_long_reasoning = False
             self._ai_state_badge.setText(tr("Podbye rules"))
-            self._ai_state_badge.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-            )
             self._ai_content_lbl.setText(_container_explanation(entity))
-            self._ai_content_lbl.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                f"color: {get_palette().get('text', '#d6e2da')};"
-            )
             self._apply_ai_reasoning_visibility()
         elif ai_status in ("failed", "error", "cancelled"):
             self._ai_has_long_reasoning = False
             self._ai_state_badge.setText(tr("Stopped") if ai_status == "cancelled"
                                          else tr("Unavailable"))
-            self._ai_state_badge.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('risk', '#d68a78')};"
-            )
             from app.services.ai_explainer import explain_ai_error
             ai_error = entity.get("ai_error", "") or tr("Unknown error")
             self._ai_content_lbl.setText(tr("Analysis was cancelled.")
                 if ai_status == "cancelled" else explain_ai_error(ai_error))
-            self._ai_content_lbl.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                f"color: {get_palette().get('risk', '#d68a78')}; "
-            )
             self._apply_ai_reasoning_visibility()
         else:
             # Podbye's reason stands on its own. No box inviting a question:
             # the button under it already does.
             self._ai_has_long_reasoning = False
             self._ai_state_badge.setText(tr("Podbye rules"))
-            self._ai_state_badge.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-            )
             self._ai_body.setVisible(False)
 
         if is_duplicate:
@@ -4560,7 +4337,6 @@ class RightSidebar(QFrame):
         back_cb: Callable | None = None,
         review_parts_cb: Callable | None = None,
         blocked_cb: Callable | None = None,
-        rescan_cb: Callable | None = None,
         scrolls: bool = True,
         parent=None,
     ):
@@ -4581,8 +4357,9 @@ class RightSidebar(QFrame):
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
+        # The same style as the list's title beside it: they are one level.
         title = QLabel(tr("SELECTED ITEM"))
-        apply_section_header(title)
+        apply_tactical_label(title, font_size=9, letter_spacing=2)
         hdr.addWidget(title)
         self._meta = QLabel(tr("// details"))
         self._meta.setObjectName("Muted")
@@ -4630,11 +4407,15 @@ class RightSidebar(QFrame):
             back_cb=back_cb,
             review_parts_cb=review_parts_cb,
             blocked_cb=blocked_cb,
-            rescan_cb=rescan_cb,
             compact=True,
         )
         style_container(self.detail_widget, "background: transparent; border: none;")
-        self.detail_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        # Preferred inside a scroll area, so it is as tall as its text needs at
+        # this width. Minimum took the size hint instead, which measures wrapped
+        # text at a narrow width: 815px for 741px of content.
+        self.detail_widget.setSizePolicy(
+            QSizePolicy.Expanding,
+            QSizePolicy.Preferred if scrolls else QSizePolicy.Minimum)
         # The page the stack shows when there is something to inspect: the
         # scroll area, or the panel itself when the scrolling is somebody
         # else's job.
@@ -5222,7 +5003,6 @@ class CategoryDetailView(QFrame):
     #: where Settings is.
     ai_settings_requested = Signal()
     #: "Scan again" in the inspector, over results cleanup will not act on.
-    rescan_requested = Signal()
 
     def __init__(self, parent=None, on_back: Callable = None):
         super().__init__(parent)
@@ -5489,7 +5269,6 @@ class CategoryDetailView(QFrame):
             back_cb=self._drill_back,
             review_parts_cb=self._review_generated_parts,
             blocked_cb=self._cleanup_blocked_reason,
-            rescan_cb=self.rescan_requested.emit,
         )
         self._detail_widget = self._right_sidebar.detail_widget
         # Arming and opening both come from rows the inspector owns now, so
@@ -7235,6 +7014,7 @@ class FindingsDashboard(QWidget):
             notice = getattr(self, "_partial_notice", None)
             if notice is not None:
                 notice.apply_style()
+            self._btn_scan_again.setStyleSheet(ask_ai_button_qss())
             if hasattr(self, "_overview_view") and self._overview_view is not None:
                 self._overview_view._apply_panel_colors()
                 if hasattr(self._overview_view, "_donut"):
@@ -7246,12 +7026,6 @@ class FindingsDashboard(QWidget):
                     cv._apply_title_color()
                 if hasattr(cv, "_detail_widget") and cv._detail_widget is not None:
                     cv._detail_widget._apply_block_styles()
-                    # Built with the palette that was live at construction, so
-                    # without this the Ask AI button kept the old theme's
-                    # accent and border after a switch.
-                    btn = getattr(cv._detail_widget, "_ai_ask_btn", None)
-                    if btn is not None:
-                        btn.setStyleSheet(ask_ai_button_qss())
                 # Same for the sort dropdown: apply_reference_style() bakes the
                 # palette in, and nothing re-applied it.
                 combo = getattr(cv, "_sort_combo", None)
@@ -7299,12 +7073,17 @@ class FindingsDashboard(QWidget):
         _on_row = QHBoxLayout(self._outdated_notice)
         _on_row.setContentsMargins(22, 7, 22, 7)
         _on_row.setSpacing(10)
-        _on_row.addWidget(Badge(tr("SCAN AGAIN"), "partial_halted"),
-                          alignment=Qt.AlignVCenter)
+        # The only "Scan again" on the page: this is about every result shown,
+        # not about whichever one is selected.
         self._outdated_text = QLabel("")
         self._outdated_text.setObjectName("Dim")
         self._outdated_text.setWordWrap(True)
         _on_row.addWidget(self._outdated_text, stretch=1, alignment=Qt.AlignVCenter)
+        self._btn_scan_again = QPushButton(tr("Scan again"))
+        self._btn_scan_again.setCursor(Qt.PointingHandCursor)
+        self._btn_scan_again.setStyleSheet(ask_ai_button_qss())
+        self._btn_scan_again.clicked.connect(self.navigate_to_analyze.emit)
+        _on_row.addWidget(self._btn_scan_again, alignment=Qt.AlignVCenter)
         self._outdated_notice.setVisible(False)
         self._main_layout.addWidget(self._outdated_notice)
 
@@ -7333,7 +7112,6 @@ class FindingsDashboard(QWidget):
         self._category_view = CategoryDetailView(on_back=self._on_back_to_dashboard)
         self._category_view.ai_settings_requested.connect(
             self.ai_settings_requested)
-        self._category_view.rescan_requested.connect(self.navigate_to_analyze)
         self._stack.addWidget(self._category_view)
 
         # View 6: By folder — the escape hatch when a classification is wrong.

@@ -307,22 +307,23 @@ def test_selection_separates_from_an_ordinary_row_in_every_theme(theme):
 #
 # The panel stacked an ON/OFF pill over an "Optional at startup" badge over a
 # BOOT IMPACT chip, then boxed an assessment that was often empty. The state is
-# now the largest thing on it, the verdict is one badge in one tinted box, and
-# everything Podbye or the model has to say is a single unboxed block.
+# now the largest text on it, the verdict is one badge with no box of its own,
+# and everything Podbye or the model has to say is a single card.
 
 
 @pytest.mark.parametrize("theme", _THEMES)
-def test_only_the_state_and_the_verdict_are_boxed(qapp, theme):
+def test_the_panel_is_made_of_the_shared_card(qapp, theme):
+    from app.widgets.detail import DetailCard
     tm._current_theme_key = theme
     qapp.setStyleSheet(build_qss(theme))
     panel = st.StartupInspectorPanel()
     try:
         panel.set_entry(_entry("Grammarly"))
-        for frame in (panel._state_frame, panel._verdict_frame):
-            assert "1px solid" in frame.styleSheet()
-        for frame in (panel._explanation_host, panel._control_frame,
-                      panel._action_frame):
-            assert "border: none" in frame.styleSheet()
+        cards = panel.findChildren(DetailCard)
+        assert cards == [panel._state_frame, panel._explanation_host,
+                         panel._control_frame]
+        assert len({card.styleSheet() for card in cards}) == 1
+        assert not any(card.findChildren(DetailCard) for card in cards)
     finally:
         panel.deleteLater()
 
@@ -354,8 +355,11 @@ def test_the_verdict_is_said_once_and_carries_its_colour(qapp):
         styles = set()
         for risk in ("Safe", "Optional", "Review"):
             panel.set_entry(_entry("X", risk=risk))
-            assert panel._risk_badge.text() == risk.upper()
-            styles.add(panel._verdict_frame.styleSheet())
+            row = st.StartupListRow(_entry("X", risk=risk))
+            assert panel._risk_badge.text() == row._risk_badge.text()
+            assert panel._risk_badge.styleSheet() == row._risk_badge.styleSheet()
+            row.deleteLater()
+            styles.add(panel._risk_badge.styleSheet())
         assert len(styles) == 3
         assert len(panel.findChildren(Badge)) == 1
     finally:

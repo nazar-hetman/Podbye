@@ -105,9 +105,9 @@ def test_nothing_inside_the_panel_scrolls(qapp, sidebar):
     assert len(bars) <= 1
 
 
-def test_the_next_question_sits_under_the_answer(qapp, sidebar):
-    """One Ask AI control. A quick answer is followed by the offer of a
-    detailed one, so it comes after the text it goes further than."""
+def test_the_next_question_stays_in_the_corner_of_the_card(qapp, sidebar):
+    """One Ask AI control, in one place before and after an answer: beside the
+    heading of the card it writes into."""
     panel = sidebar.detail_widget
     _answer(qapp, sidebar, SHORT)
 
@@ -115,4 +115,5 @@ def test_the_next_question_sits_under_the_answer(qapp, sidebar):
         return w.mapTo(panel._ai_frame, w.rect().topLeft()).y()
 
     assert panel._ai_ask_btn.text() == "Detailed look"
-    assert _top(panel._ai_ask_btn) > _top(panel._ai_text)
+    assert _top(panel._ai_ask_btn) < _top(panel._ai_text)
+    assert abs(_top(panel._ai_ask_btn) - _top(panel._ai_title)) < 16

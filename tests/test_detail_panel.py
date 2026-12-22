@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QMessageBox
 import app.screens.findings_dashboard as fd
 import app.screens.startups as st
 from app.models import detail_actions as da
+from app.models.entity_contents import MODE_CONTENTS, ContentRow, Contents
 from app.models.startup_entry import StartupEntry
 
 GB = 1024 ** 3
@@ -50,8 +51,7 @@ def panel(qapp):
         record("open"), record("copy"), recycle_cb=record("recycle"),
         uninstall_cb=record("uninstall"), ask_ai_cb=record("ask"),
         keep_cb=record("keep"), entities_cb=lambda: state.world,
-        review_parts_cb=record("review"), blocked_cb=lambda: state.blocked,
-        rescan_cb=record("rescan"))
+        review_parts_cb=record("review"), blocked_cb=lambda: state.blocked)
     p.resize(420, 1300)      # tall enough that nothing is squeezed
     p.show()
     p.state = state
@@ -88,7 +88,8 @@ def test_a_project_leads_with_its_generated_parts(panel, qapp):
     qapp.processEvents()
     assert panel._btn_primary.text() == "Review 2 generated parts"
     assert _above(panel, panel._btn_primary, panel._btn_recycle)
-    assert _above(panel, panel._btn_copy, panel._btn_recycle)
+    assert _above(panel, panel._btn_recycle, panel._btn_copy), (
+        "both belong to the action card")
     assert panel._contents_title.text() == "POTENTIALLY RECLAIMABLE"
 
     panel._btn_primary.click()
@@ -114,6 +115,10 @@ def test_rebuilt_is_claimed_only_where_it_was_confirmed(panel, monkeypatch):
 def test_an_unknown_folder_is_opened_and_shows_what_is_inside(panel, qapp):
     panel.populate(_entity(entity_type="unknown_folder", risk="Review",
                            confidence_label="Uncertain", children_sample=["a", "b"]))
+    panel._stop_contents_walk()
+    panel._on_contents_measured("C:/none/thing", Contents(
+        mode=MODE_CONTENTS, total_bytes=GB, total_files=2,
+        rows=[ContentRow(label="a", size_bytes=GB, path="C:/none/thing/a")]))
     qapp.processEvents()
     assert panel._btn_primary.text() == "Open in Explorer"
     assert not panel._btn_open.isVisible(), "the same button twice"
@@ -150,10 +155,21 @@ def test_outdated_results_disable_removal_and_say_why(panel, qapp):
     qapp.processEvents()
     assert panel._btn_recycle.isVisible() and not panel._btn_recycle.isEnabled()
     assert panel._outcome_lbl.text() == "Rescan required: because."
-    assert panel._btn_primary.text() == "Scan again"
+    assert _above(panel, panel._outcome_lbl, panel._btn_recycle)
+    assert not panel._btn_primary.isVisible(), "the banner has the one rescan"
+    assert panel._preview_title.text() != "WHAT WILL HAPPEN" or (
+        panel._contents_section.isHidden())
     panel._btn_recycle.click()
-    panel._btn_primary.click()
-    assert panel.state.calls == [("rescan",)]
+    assert panel.state.calls == []
+
+
+def test_a_rescan_does_not_block_looking(panel):
+    panel.state.world = [PROJECT, *PARTS]
+    panel.state.blocked = "Rescan required: because."
+    panel.populate(PROJECT)
+    assert panel._btn_primary.isEnabled()
+    assert panel._btn_primary.text() == "Review 2 generated parts"
+    assert not panel._btn_recycle.isEnabled()
 
 
 def test_only_results_cleanup_refuses_are_blocked():
@@ -191,6 +207,9 @@ def test_an_oversized_file_says_it_will_be_deleted_for_good(panel, small_bin, qa
     assert panel._btn_recycle.text().startswith("Delete permanently…")
     assert "deleted permanently" in panel._outcome_lbl.text()
     assert "restore it from" not in panel._outcome_lbl.text()
+    assert _above(panel, panel._btn_primary, panel._outcome_lbl)
+    assert _above(panel, panel._outcome_lbl, panel._btn_recycle), (
+        "the warning sits on the button it is about")
     assert panel._primary != da.PRIMARY_RECYCLE
 
 

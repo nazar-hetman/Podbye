@@ -149,6 +149,10 @@ def inspector(qapp):
 
 
 def test_the_inspector_points_at_task_manager(inspector):
+    """Where Podbye has no switch of its own. Beside a working switch it was a
+    second way to do one thing, and the page header carries it anyway."""
+    assert inspector._tm_btn.isHidden()
+    inspector.set_entry(_elevated_entry())
     labels = [b.text() for b in inspector.findChildren(QPushButton)
               if b.isVisibleTo(inspector) and b.text()]
 

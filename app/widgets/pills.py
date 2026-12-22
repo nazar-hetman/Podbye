@@ -31,7 +31,7 @@ _BORDERLESS = frozenset({"status"})
 
 _VARIANT_BG_MAP = {
     "safe":      "safe_soft",
-    "optional":  "accent_soft",
+    "optional":  "optional_soft",
     "review":    "review_soft",
     "risk":      "risk_soft",
     "protected": "risk_soft",

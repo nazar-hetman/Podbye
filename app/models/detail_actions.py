@@ -23,11 +23,11 @@ PRIMARY_NONE = ""
 PRIMARY_RECYCLE = "recycle"
 PRIMARY_REVIEW_PARTS = "review_parts"
 PRIMARY_OPEN = "open"
-PRIMARY_RESCAN = "rescan"
+PRIMARY_UNINSTALL = "uninstall"
 
 
 def primary_action(entity: dict, *, destructive: str, generated: int = 0,
-                   blocked: bool = False, bin_fit: str = "",
+                   bin_fit: str = "",
                    is_container: bool = False,
                    files_chosen: bool = False) -> str:
     """The one button the verdict supports.
@@ -37,11 +37,12 @@ def primary_action(entity: dict, *, destructive: str, generated: int = 0,
     only when Podbye itself says it is fine to remove. Everything it asks the
     user to look at first leads with looking, and removal stays available
     underneath.
+
+    Results that need a new scan change nothing here: the same button leads,
+    and the panel disables the ones that remove something.
     """
-    if destructive and blocked:
-        return PRIMARY_RESCAN
     if destructive == "uninstall":
-        return PRIMARY_NONE
+        return PRIMARY_UNINSTALL
     if destructive != "recycle":
         return PRIMARY_OPEN if is_container else PRIMARY_NONE
     if files_chosen:
