@@ -121,6 +121,9 @@ def _why_title(entry: StartupEntry) -> str:
     """
     from app.services.startup_detector import (
         REMOTE_ACCESS_REASON, REMOTE_EVIDENCE_REASON)
+    if _target_missing(entry):
+        # "It manages a device" is about a program that is not there.
+        return tr("There is no file at this path any more.")
     reason = entry.risk_reason or ""
     return {
         "Windows system component — leave managed by Windows":
@@ -255,12 +258,26 @@ def _target_missing(entry: StartupEntry) -> bool:
             and look(path) == MISSING)
 
 
+def _what_it_does(entry: StartupEntry) -> str:
+    """Podbye's own text about the entry, for when no model has said more."""
+    if not _target_missing(entry):
+        return entry.explanation_fallback
+    if entry.source == "scheduled_task":
+        return tr("This task was set up to run it. A task can do other things as "
+                  "well, and Podbye shows only the first program it names.")
+    return tr("This entry was set up to start it. Usually that is what a program "
+              "leaves behind when it is uninstalled or moved.")
+
+
 def _bottom_line(entry: StartupEntry) -> str:
     """What to do about this entry, in one plain line under its name.
 
     From Podbye's rules, like the line in Findings (app/models/bottom_line.py).
     """
     if _target_missing(entry):
+        if entry.source == "scheduled_task" and entry.enabled:
+            return tr("The program this task runs is no longer there. Look at the "
+                      "task in Task Scheduler before you change it.")
         return (tr("Its program is no longer there, so this entry does nothing. "
                    "You can turn it off.") if entry.enabled else
                 tr("Its program is no longer there, and this is already off."))
@@ -476,7 +493,7 @@ class StartupAIWorker(QThread):
                     if getattr(entry, "system_managed", False):
                         entry.ai_status = "disabled"
                         entry.ai_explanation = (
-                            entry.explanation_fallback
+                            _what_it_does(entry)
                             or "Managed by Windows or the device vendor — the reason above is exact.")
                         self.entry_updated.emit(entry)
                         continue
@@ -489,7 +506,9 @@ class StartupAIWorker(QThread):
                     publisher=entry.publisher_display,
                     path=entry.path or "Unknown",
                     source=entry.source_label,
-                    status=entry.status_label,
+                    status=entry.status_label + (
+                        "; its program file no longer exists, so it starts nothing"
+                        if _target_missing(entry) else ""),
                     risk=entry.risk,
                     risk_reason=entry.risk_reason,
                     language=language,
@@ -1209,7 +1228,7 @@ class StartupInspectorPanel(QFrame):
         self._rec_text_lbl.setText(_why_title(entry))
         self._apply_state_style()
         # What the program does at sign-in, until a model has said it better.
-        explanation = "" if entry.ai_explanation else entry.explanation_fallback
+        explanation = "" if entry.ai_explanation else _what_it_does(entry)
         # Never as rich text: it opens with a name some program chose.
         self._explanation_lbl.setPlainText(explanation)
         self._explanation_lbl.setVisible(bool(explanation))

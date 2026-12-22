@@ -1913,5 +1913,9 @@
   "The copies on the other drives are no longer there": "Les copies sur les autres lecteurs ne sont plus là",
   "Which copy to keep was decided when all of them were there. Another scan decides it again from the ones that are left.": "La copie à garder a été choisie quand toutes étaient là. Une nouvelle analyse choisira parmi celles qui restent.",
   "Copies missing": "Copies manquantes",
-  "drive not connected": "lecteur non connecté"
+  "drive not connected": "lecteur non connecté",
+  "There is no file at this path any more.": "Il n'y a plus de fichier à cet emplacement.",
+  "This task was set up to run it. A task can do other things as well, and Podbye shows only the first program it names.": "Cette tâche a été créée pour l'exécuter. Une tâche peut faire autre chose, et Podbye n'affiche que le premier programme qu'elle indique.",
+  "This entry was set up to start it. Usually that is what a program leaves behind when it is uninstalled or moved.": "Cette entrée a été créée pour le lancer. C'est en général ce que laisse un programme désinstallé ou déplacé.",
+  "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "Le programme lancé par cette tâche n'est plus là. Regardez la tâche dans le Planificateur de tâches avant de la modifier."
 }

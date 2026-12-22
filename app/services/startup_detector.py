@@ -481,9 +481,28 @@ def _infer_publisher(exe_path: str) -> str:
     return ""
 
 
+def _is_placeholder(text: str) -> bool:
+    """True for the text a project template puts where a name should go.
+
+    "TODO: <Company name>", in whatever language the vendor's Visual Studio
+    was. Shipped as it is, it names nobody.
+    """
+    return bool(re.match(r"\s*todo\s*(:|$)", text or "", re.IGNORECASE))
+
+
+def _maker_left_blank(exe_path: str) -> bool:
+    return _is_placeholder(_read_version_value(exe_path, "CompanyName"))
+
+
 def _get_publisher(exe_path: str) -> str:
-    """Resolve publisher from version metadata first, then known path inference."""
+    """Resolve publisher from version metadata first, then known path inference.
+
+    A maker left as a placeholder is unknown. Guessing one from the folder
+    would name a publisher where the file itself says it has none.
+    """
     publisher = _read_version_value(exe_path, "CompanyName")
+    if _is_placeholder(publisher):
+        return ""
     if publisher:
         return publisher
     product = _read_version_value(exe_path, "ProductName")
@@ -496,10 +515,10 @@ def _get_publisher(exe_path: str) -> str:
 
 def _get_product_name(exe_path: str, fallback_name: str) -> str:
     product = _read_version_value(exe_path, "ProductName")
-    if product:
+    if product and not _is_placeholder(product):
         return product
     desc = _read_version_value(exe_path, "FileDescription")
-    if desc:
+    if desc and not _is_placeholder(desc):
         return desc
     return fallback_name
 
@@ -898,7 +917,7 @@ def _read_scheduled_tasks() -> list[StartupEntry]:
         name = task_path.rsplit("\\", 1)[-1] or task_path or "Scheduled Task"
         exe = _task_exe(info["command"])
         publisher = _get_publisher(exe) if exe else ""
-        if not publisher and info["author"]:
+        if not publisher and info["author"] and not _maker_left_blank(exe):
             publisher = _infer_publisher(info["author"])
         product_name = _get_product_name(exe, name) if exe else name
 

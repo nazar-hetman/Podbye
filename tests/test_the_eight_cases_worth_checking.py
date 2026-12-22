@@ -95,7 +95,9 @@ def test_5_state_and_missing_program_are_both_said(
         side = screen.findChild(StartupInspectorPanel)
         assert side._state_lbl.text() == ("ON" if enabled else "OFF")
         assert "no longer there" in side._bottom_lbl.text()
-        assert ("turn it off" in side._bottom_lbl.text()) is enabled
+        # A task may do more than start this program, so no advice to turn it off.
+        assert "turn it off" not in side._bottom_lbl.text()
+        assert ("Look at the task" in side._bottom_lbl.text()) is enabled
         assert not side._toggle_btn.isVisible(), "no switch where Podbye has none"
         assert side._tm_btn.isVisible() and button in side._tm_btn.text()
     finally:

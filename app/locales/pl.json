@@ -1662,5 +1662,9 @@
   "The copies on the other drives are no longer there": "Kopii na innych dyskach już nie ma",
   "Which copy to keep was decided when all of them were there. Another scan decides it again from the ones that are left.": "O tym, którą kopię zachować, zdecydowano, gdy były wszystkie. Kolejne skanowanie wybierze ponownie spośród tych, które zostały.",
   "Copies missing": "Brak kopii",
-  "drive not connected": "dysk niepodłączony"
+  "drive not connected": "dysk niepodłączony",
+  "There is no file at this path any more.": "Pod tą ścieżką nie ma już pliku.",
+  "This task was set up to run it. A task can do other things as well, and Podbye shows only the first program it names.": "To zadanie utworzono, aby go uruchamiać. Zadanie może robić też inne rzeczy, a Podbye pokazuje tylko pierwszy program, który wskazuje.",
+  "This entry was set up to start it. Usually that is what a program leaves behind when it is uninstalled or moved.": "Ten wpis utworzono, aby go uruchamiać. Zwykle zostaje on po odinstalowaniu lub przeniesieniu programu.",
+  "The program this task runs is no longer there. Look at the task in Task Scheduler before you change it.": "Programu, który uruchamia to zadanie, już nie ma. Sprawdź zadanie w Harmonogramie zadań, zanim je zmienisz."
 }

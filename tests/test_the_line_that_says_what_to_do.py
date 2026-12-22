@@ -280,7 +280,7 @@ def test_nothing_sits_against_the_strip_above_the_results(qapp, where):
 
 def _startup(**over):
     base = dict(enabled=True, system_managed=False, impact="Background sync", risk="Optional",
-                publisher="Acme", path="")
+                publisher="Acme", path="", source="run_hkcu")
     return SimpleNamespace(**{**base, **over})
 
 

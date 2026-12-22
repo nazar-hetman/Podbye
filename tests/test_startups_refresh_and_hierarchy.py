@@ -394,7 +394,9 @@ def test_the_rules_speak_and_are_named_when_ai_did_not(qapp):
         assert panel._bottom_lbl.text().startswith("You can turn this off")
         assert panel._why_author.full_text() == "Podbye's own rules, no AI"
 
-        panel.set_entry(_entry("Grammarly", ai="ready"))
+        answered = _entry("Grammarly", ai="ready")
+        answered.path = __file__
+        panel.set_entry(answered)
         assert panel._ai_status_lbl.text().startswith("AI answer")
         assert panel._rec_text_lbl.text() == entry.risk_reason
     finally:
