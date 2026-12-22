@@ -33,7 +33,9 @@ def parent_stamp(path):
 
 def chain_stamp(chain):
     """parent_stamp of an ancestor chain: (path, identity) pairs, nearest first."""
-    if any(not item[1] for _, item in chain):
+    # The root of an exFAT or FAT32 drive has no file ID. Its volume names it,
+    # and no other folder can take its place; every folder below needs one.
+    if any(not item[1] and os.path.dirname(path) != path for path, item in chain):
         return b""
     return hashlib.sha256(repr(chain).encode("utf-8", "surrogatepass")).digest()
 

@@ -22,7 +22,8 @@ from app.services import cleanup_engine as engine
 from app.services.recycle_api import BatchReceipt
 from tests.outcome_helpers import assert_outcome_accounting
 
-KNOWN = ["too_large", "bin_disabled", "policy_unknown", "filesystem_unsupported"]
+KNOWN = ["too_large", "bin_disabled", "policy_unknown", "no_recycle_bin",
+         "filesystem_unsupported"]
 
 
 def run(worker):

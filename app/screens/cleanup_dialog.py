@@ -780,6 +780,9 @@ class CleanupConfirmDialog(QDialog):
                 tr("This drive's file system is not supported for cleanup in "
                    "this version. Nothing was removed.")
                 if why == "filesystem_unsupported" else
+                tr("This drive has no Recycle Bin, so removing it would have "
+                   "been permanent")
+                if why == "no_recycle_bin" else
                 tr("Too large for the Recycle Bin, so removing it would have "
                    "been permanent")))
         from app.services.cleanup_engine import verification_messages

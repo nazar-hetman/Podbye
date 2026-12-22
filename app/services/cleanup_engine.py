@@ -21,7 +21,8 @@ from typing import Optional
 from PySide6.QtCore import QObject, QThread, Signal
 
 from app.services.keep_list import cleanup_settings_current, is_kept, kept_inside
-from app.services.recycle_api import RecycleMismatch, UnverifiedRecycle, recycle_batch
+from app.services.recycle_api import (
+    RecycleMismatch, UnverifiedRecycle, expected_identity, recycle_batch)
 from app.services.windows_file_metadata import file_change_time
 from app.services.cleanup_identity import (
     NamedDataError, ancestors, checked_handle, file_stamp, parent_stamp, remove_verified)
@@ -507,6 +508,8 @@ MEMBER_REFUSAL_REASONS = {
                      "off for this drive. Podbye left it in place."),
     "policy_unknown": ("The Recycle Bin would not take it: this drive's Recycle Bin "
                        "settings could not be verified. Podbye left it in place."),
+    "no_recycle_bin": ("The Recycle Bin would not take it: this drive has none. "
+                       "Podbye left it in place."),
     "filesystem_unsupported": ("The Recycle Bin would not take it: this drive's file "
                                "system is not supported for cleanup in this version. "
                                "Podbye left it in place."),
@@ -901,11 +904,10 @@ def _refuses_to_recycle(path: str, size: int) -> str:
     An unreadable or incomplete policy refuses the operation before touching
     the file. Post-hoc bin measurements are diagnostics, not a safety guard.
 
-    A volume whose file system is not qualified for the identity-checked
-    recycle (anything but NTFS in beta.8) is refused first, as
-    "filesystem_unsupported". That reason is deliberately absent from the
-    refusals that offer permanent deletion: the user asked for the Recycle
-    Bin, and an unqualified file system is no reason to offer anything else.
+    A drive that has no bin ("no_recycle_bin") or whose file system Podbye
+    cannot confirm a move on ("filesystem_unsupported") is refused first. The
+    second is deliberately absent from the refusals that offer permanent
+    deletion: Windows may well have a bin there.
     """
     try:
         from app.services.recycle_bin import filesystem_refusal, recycle_bin_policy
@@ -967,7 +969,8 @@ def move_to_recycle_bin(paths: list) -> CleanupResult:
             path, lambda _: not checks._handoff_issue(files[0], result),
             # Keyed by the path submitted to the recycler, which looks it up by
             # that spelling; files[0].path is its absolute form.
-            {path: (files[0].volume, files[0].file_id, files[0].size)})
+            {path: expected_identity(path, files[0].volume, files[0].file_id,
+                                     files[0].size)})
         if isinstance(err, UnverifiedRecycle):
             result.errors_by_path[path] = str(err)
             _record_error_code(result, path, err)
@@ -1244,7 +1247,8 @@ class CleanupWorker(QThread):
                 return not problem
 
             self.progress.emit(index, len(members), chunk[0].path)
-            expected = {f.path: (f.volume, f.file_id, f.size) for f in chunk}
+            expected = {f.path: expected_identity(f.path, f.volume, f.file_id, f.size)
+                        for f in chunk}
             receipt = recycle_batch(tuple(by_path), verify, expected)
             for path in receipt.confirmed:
                 _record_success(result, path, by_path[path].size)
@@ -1470,10 +1474,10 @@ class CleanupWorker(QThread):
                         continue
                     # A group refusal must not make smaller files eligible for
                     # permanent deletion. A partial selection never covers a root.
-                    # An unqualified file system refuses the folder whatever it
-                    # holds and never offers permanent deletion, so it keeps
-                    # its own reason: "select fewer files" would be wrong advice.
-                    if refusal != "filesystem_unsupported" and (
+                    # A drive that cannot recycle refuses the folder whatever it
+                    # holds, so it keeps its own reason: "select fewer files"
+                    # would be wrong advice.
+                    if refusal not in ("filesystem_unsupported", "no_recycle_bin") and (
                             not members or omitted or (refusal == "too_large" and any(
                                 _refuses_to_recycle(f.path, f.size) != "too_large"
                                 for f in members))):
@@ -1508,7 +1512,8 @@ class CleanupWorker(QThread):
                         path, lambda _: not self._handoff_issue(
                             member, result, check_streams=check_streams),
                         # Keyed by the submitted path, as the recycler sees it.
-                        {path: (member.volume, member.file_id, member.size)})
+                        {path: expected_identity(path, member.volume, member.file_id,
+                                                 member.size)})
             if isinstance(err, UnverifiedRecycle):
                 if isinstance(err, RecycleMismatch):
                     result.mismatched.append(path)

@@ -165,6 +165,7 @@ def _fixtures_live_on_a_qualified_filesystem(monkeypatch):
     """
     from app.services import recycle_bin
     monkeypatch.setattr(recycle_bin, "volume_filesystem", lambda _path: "NTFS")
+    monkeypatch.setattr(recycle_bin, "drive_kind", lambda _path: 3)     # fixed
 
 
 @pytest.fixture(autouse=True)

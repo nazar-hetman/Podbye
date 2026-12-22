@@ -100,7 +100,8 @@ FOLDER_TOO_LARGE = "folder_too_large"   # a folder, which cleanup refuses whole
 TOGETHER_TOO_LARGE = "together_too_large"   # each fits, all of them do not
 BIN_OFF = "bin_off"                     # the bin is switched off on this drive
 BIN_UNKNOWN = "bin_unknown"             # its settings could not be read
-UNSUPPORTED = "unsupported"             # not a drive Podbye can recycle on
+NO_BIN = "no_bin"                       # Windows keeps none on this drive
+UNSUPPORTED = "unsupported"             # a move there could not be confirmed
 
 
 @dataclass(frozen=True)
@@ -123,12 +124,13 @@ def _policy(path: str):
     return recycle_bin_policy(path)
 
 
-def _supported_filesystem(path: str) -> bool:
+def _drive_refusal(path: str) -> str:
     from app.services.recycle_bin import filesystem_refusal
-    return not filesystem_refusal(path)
+    return filesystem_refusal(path)
 
 
-_REFUSALS = {"bin_disabled": BIN_OFF, "policy_unknown": BIN_UNKNOWN}
+_REFUSALS = {"bin_disabled": BIN_OFF, "policy_unknown": BIN_UNKNOWN,
+             "no_recycle_bin": NO_BIN, "filesystem_unsupported": UNSUPPORTED}
 
 
 def _by_drive(entity: dict) -> dict:
@@ -174,8 +176,8 @@ def bin_outlook(entity: dict) -> BinOutlook:
         or entity.get("entity_type") == "duplicate_group")
     for where, size in _by_drive(entity).values():
         try:
-            if not _supported_filesystem(where):
-                return BinOutlook(UNSUPPORTED)
+            if drive := _drive_refusal(where):
+                return BinOutlook(_REFUSALS[drive])
             policy = _policy(where)
             refusal = policy.refuses(size)
         except Exception:
@@ -241,9 +243,10 @@ def refusal_text(outlook: BinOutlook) -> str:
             "Podbye could not read this drive's Recycle Bin settings, so it will "
             "not move this. Set a custom size in the bin's Properties, then try "
             "again."),
+        NO_BIN: tr("This drive has no Recycle Bin, so there is nowhere to move this."),
         UNSUPPORTED: tr(
-            "Podbye can use the Recycle Bin only on NTFS drives, so it will not "
-            "move this."),
+            "Podbye cannot confirm a move to the Recycle Bin on this drive, so "
+            "it will not move this."),
     }.get(outlook.fit, "")
 
 

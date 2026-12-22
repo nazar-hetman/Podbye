@@ -1,11 +1,10 @@
-"""T0: in beta.8, cleanup recycles only on qualified file systems (NTFS).
+"""T0: cleanup recycles only on file systems where it can confirm the move.
 
-Podbye confirms each recycle by the recycled item's file ID. FAT32 and exFAT
-derive that ID from the directory entry's position, so the move into
-$Recycle.Bin changes it and every recycle would be reported as a different
-file. ReFS has not been qualified yet. Anything but NTFS, including a file
-system that cannot be read, is therefore refused before Windows is asked to
-do anything, and the refusal never offers permanent deletion instead.
+Podbye confirms each recycle: by file ID on NTFS, by the record Windows writes
+beside the recycled file on exFAT, FAT32 and ReFS
+(tests/test_a_fixed_drive_has_its_bin.py). Any other file system, including one
+that cannot be read, is refused before Windows is asked to do anything, and
+that refusal never offers permanent deletion instead.
 
 Nothing here reaches the Shell or deletes anything: the single-file recycler
 and the batch recycler are spies, and permanent deletion fails the test if it
@@ -24,7 +23,7 @@ from app.services.recycle_bin import volume_filesystem as real_volume_filesystem
 from app.services.recycle_bin import RecyclePolicy
 from tests.outcome_helpers import assert_outcome_accounting
 
-UNQUALIFIED = ["exFAT", "FAT32", "FAT", "ReFS", ""]
+UNQUALIFIED = ["UDF", "CDFS", ""]
 
 
 def run(worker):
@@ -81,9 +80,10 @@ def _drive(tmp_path, name):
 
 @pytest.mark.parametrize("name,refused", [
     ("NTFS", False), ("ntfs", False),
-    ("exFAT", True), ("FAT32", True), ("FAT", True), ("ReFS", True), ("", True),
+    ("exFAT", False), ("FAT32", False), ("FAT", False), ("ReFS", False),
+    ("UDF", True), ("CDFS", True), ("", True),
 ])
-def test_only_ntfs_is_qualified(monkeypatch, name, refused):
+def test_which_file_systems_are_qualified(monkeypatch, name, refused):
     monkeypatch.setattr(recycle_bin, "volume_filesystem", lambda _path: name)
     assert recycle_bin.filesystem_refusal("X:/fixture") == (
         "filesystem_unsupported" if refused else "")
@@ -125,7 +125,7 @@ def test_a_volume_that_cannot_be_read_is_refused(monkeypatch):
 
 
 def test_the_engine_refuses_before_reading_the_bin_policy(monkeypatch):
-    monkeypatch.setattr(recycle_bin, "volume_filesystem", lambda _path: "exFAT")
+    monkeypatch.setattr(recycle_bin, "volume_filesystem", lambda _path: "UDF")
     monkeypatch.setattr(recycle_bin, "recycle_bin_policy",
                         lambda _path: pytest.fail("policy read for a refused volume"))
     assert engine._refuses_to_recycle("F:/fixture", 1) == "filesystem_unsupported"
@@ -159,7 +159,7 @@ def test_a_single_file_is_kept_and_the_run_continues(tmp_path, drives, name):
 def test_a_folder_is_kept_whole_and_none_of_its_files_is_submitted(tmp_path, drives):
     filesystems, recycled = drives
     other = _drive(tmp_path, "other")
-    filesystems[str(other)] = "exFAT"
+    filesystems[str(other)] = "UDF"
     root = other / "cache"
     root.mkdir()
     for name in ("a", "b"):
@@ -180,7 +180,7 @@ def test_an_empty_folder_is_reported_with_the_file_system_reason(tmp_path, drive
     # "batch_capacity" ("select fewer files"), advice that is wrong here.
     filesystems, recycled = drives
     other = _drive(tmp_path, "other")
-    filesystems[str(other)] = "exFAT"
+    filesystems[str(other)] = "UDF"
     root = other / "empty"
     root.mkdir()
 
@@ -195,10 +195,10 @@ def test_an_empty_folder_is_reported_with_the_file_system_reason(tmp_path, drive
 
 def test_only_bin_refusals_offer_permanent_deletion(tmp_path, drives, monkeypatch):
     # Control in the same run: a file too large for the bin on NTFS still
-    # gets its separately-confirmed permanent offer; the exFAT file never does.
+    # gets its separately-confirmed permanent offer; the UDF file never does.
     filesystems, recycled = drives
     other = _drive(tmp_path, "other")
-    filesystems[str(other)] = "exFAT"
+    filesystems[str(other)] = "UDF"
     unsupported = other / "fixture.bin"
     unsupported.write_bytes(b"fixture")
     big = tmp_path / "big.bin"
@@ -220,7 +220,7 @@ def test_only_bin_refusals_offer_permanent_deletion(tmp_path, drives, monkeypatc
 def test_the_legacy_recycle_path_refuses_too(tmp_path, drives):
     filesystems, recycled = drives
     other = _drive(tmp_path, "other")
-    filesystems[str(other)] = "FAT32"
+    filesystems[str(other)] = "UDF"
     refused = other / "fixture.bin"
     refused.write_bytes(b"fixture")
 
@@ -236,16 +236,15 @@ def test_the_legacy_recycle_path_refuses_too(tmp_path, drives):
 
 HEADLINE = ("This drive's file system is not supported for cleanup in this "
             "version. Nothing was deleted.")
-DETAIL = ("In this beta, Podbye recycles only from NTFS drives, where it can "
-          "confirm which file Windows moved. This is a temporary limitation, "
-          "and scanning this drive still works. You can delete these files "
-          "yourself in File Explorer.")
+DETAIL = ("Podbye recycles only where it can confirm which file Windows moved, "
+          "and on this drive it cannot. Scanning still works. You can delete "
+          "these files yourself in File Explorer.")
 BREAKDOWN = "file system not supported"
 ITEM_REASON = ("This drive's file system is not supported for cleanup in this "
                "version. Nothing was removed.")
 
 
-def test_the_result_names_the_file_system_and_that_it_is_temporary():
+def test_the_result_names_the_file_system():
     from app.services.cleanup_result_classifier import assess_cleanup_counts
 
     nothing = assess_cleanup_counts(succeeded_count=0, in_use_count=0, failed_count=0,
@@ -294,5 +293,3 @@ def test_every_line_is_translated(code, key):
     path = Path(__file__).resolve().parent.parent / "app" / "locales" / f"{code}.json"
     value = json.loads(path.read_text(encoding="utf-8")).get(key)
     assert value and value != key
-    if key == DETAIL:
-        assert "NTFS" in value

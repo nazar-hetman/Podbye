@@ -116,7 +116,7 @@ def test_what_the_bin_would_do(bin_says, refusal, entity, expected):
 
 def test_a_drive_podbye_cannot_recycle_on_is_not_a_fit(bin_says, monkeypatch):
     bin_says("")
-    monkeypatch.setattr(da, "_supported_filesystem", lambda _p: False)
+    monkeypatch.setattr(da, "_drive_refusal", lambda _p: "filesystem_unsupported")
     assert da.bin_outlook(_entity()).fit == da.UNSUPPORTED
 
 

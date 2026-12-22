@@ -107,18 +107,21 @@ class RecyclePolicy:
         return ""
 
 
-# ── Which file systems the checked recycle path is qualified on ───
+# ── Which drives have a Recycle Bin Podbye can check ──────────────
 #
-# Podbye confirms each recycle by comparing the recycled item's file ID with
-# the one it checked, so it needs a file ID that survives the move into
-# $Recycle.Bin. NTFS keeps it. FAT32 and exFAT derive it from where the
-# directory entry sits, so the move changes it and every recycle would read
-# as a different file. ReFS is expected to keep it but has not been qualified
-# on real hardware. Beta.8 therefore recycles only on NTFS; anything else,
-# including a file system that cannot be read, is refused before Windows is
-# asked to do anything. This is a temporary beta.8 limitation, and it applies
-# to cleanup only: scanning and inspection work on every file system.
-QUALIFIED_FILESYSTEMS = frozenset({"NTFS"})
+# Windows keeps a bin on every local fixed drive, whatever its file system:
+# a USB disk formatted exFAT has one. Memory sticks and network drives have
+# none, and there Windows deletes for good.
+#
+# Podbye confirms each recycle. On NTFS the file ID it checked survives the
+# move into $Recycle.Bin. exFAT and FAT32 derive that ID from where the
+# directory entry sits, so it changes; there the confirmation is the record
+# Windows writes beside the recycled file, which names the original path and
+# size. ReFS is confirmed the same way, because whether its IDs survive has
+# not been checked on real hardware. A file system that is not on the list, or
+# cannot be read, is refused: unknown is not the same as supported.
+FILE_ID_SURVIVES = frozenset({"NTFS"})
+QUALIFIED_FILESYSTEMS = FILE_ID_SURVIVES | {"EXFAT", "FAT32", "FAT", "REFS"}
 
 
 # File system by volume, keyed by the st_dev of a file on it. Cleanup asks for
@@ -159,14 +162,48 @@ def volume_filesystem(path: str) -> str:
     return name.value or ""
 
 
-def filesystem_refusal(path: str) -> str:
-    """``"filesystem_unsupported"`` unless *path* is on a qualified file system.
+# GetDriveTypeW: removable, network and optical drives have no Recycle Bin.
+_WITHOUT_A_BIN = frozenset({2, 4, 5})
+_KIND_BY_VOLUME: dict[int, int] = {}
 
-    An unreadable file system is refused too: unknown is not qualified.
+
+def drive_kind(path: str) -> int:
+    """GetDriveTypeW for the drive holding *path*; 0 when it cannot be read."""
+    import os
+
+    target = os.path.abspath(path)
+    try:
+        volume = os.lstat(target).st_dev
+    except OSError:
+        volume = 0
+    if volume in _KIND_BY_VOLUME:
+        return _KIND_BY_VOLUME[volume]
+    try:
+        from app.services.drives import volume_root
+        kind = int(ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(volume_root(target))))
+    except Exception:
+        return 0
+    if volume:
+        _KIND_BY_VOLUME[volume] = kind
+    return kind
+
+
+def filesystem_refusal(path: str) -> str:
+    """Why the drive holding *path* cannot recycle at all, or "".
+
+    "no_recycle_bin" where Windows has none, "filesystem_unsupported" where
+    Podbye could not confirm what Windows did.
     """
+    if drive_kind(path) in _WITHOUT_A_BIN:
+        return "no_recycle_bin"
     if volume_filesystem(path).upper() in QUALIFIED_FILESYSTEMS:
         return ""
     return "filesystem_unsupported"
+
+
+def file_id_survives(path: str) -> bool:
+    """True where a recycled file keeps the ID it had before the move."""
+    return volume_filesystem(path).upper() in FILE_ID_SURVIVES
 
 
 def _volume_guid(path: str) -> str:

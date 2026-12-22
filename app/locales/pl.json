@@ -6,7 +6,6 @@
   "None of these files could be verified, so nothing can be moved.": "Nie udało się zweryfikować żadnego z tych plików, więc nie można niczego przenieść.",
   "This selection contains no files. Folders stay in place, so there is nothing to move.": "To zaznaczenie nie zawiera plików. Foldery pozostają na miejscu, więc nie ma czego przenieść.",
   "This drive's file system is not supported for cleanup in this version. Nothing was deleted.": "System plików tego dysku nie jest obsługiwany przy czyszczeniu w tej wersji. Niczego nie usunięto.",
-  "In this beta, Podbye recycles only from NTFS drives, where it can confirm which file Windows moved. This is a temporary limitation, and scanning this drive still works. You can delete these files yourself in File Explorer.": "W tej wersji beta Podbye przenosi do Kosza tylko pliki z dysków NTFS, na których może potwierdzić, który plik przeniósł system Windows. To tymczasowe ograniczenie, a skanowanie tego dysku nadal działa. Możesz samodzielnie usunąć te pliki w Eksploratorze plików.",
   "file system not supported": "system plików nieobsługiwany",
   "This drive's file system is not supported for cleanup in this version. Nothing was removed.": "System plików tego dysku nie jest obsługiwany przy czyszczeniu w tej wersji. Niczego nie usunięto.",
   "This selection cannot be recycled as a group. Select fewer files.": "Nie można przenieść całej grupy do Kosza. Wybierz mniej plików.",
@@ -1450,7 +1449,6 @@
   "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Razem są większe, niż mieści Kosz tego dysku ({limit}). Wybierz mniej i usuwaj partiami.",
   "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "Kosz jest wyłączony dla tego dysku, więc Podbye niczego z niego nie usunie. Można go włączyć we właściwościach Kosza.",
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye nie mógł odczytać ustawień Kosza tego dysku, więc tego nie przeniesie. Ustaw własny rozmiar we właściwościach Kosza i spróbuj ponownie.",
-  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye może używać Kosza tylko na dyskach NTFS, więc tego nie przeniesie.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye usunął zaznaczenia, bo te elementy się zmieniły. Zaznacz to, co nadal chcesz usunąć.",
   "Nothing is ticked, so nothing would be removed.": "Nic nie zaznaczono, więc nic nie zostanie usunięte.",
   "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Może być częścią zdalnego dostępu lub VPN — wyłącz tylko, jeśli nigdy nie łączysz się z tym komputerem zdalnie",
@@ -1672,5 +1670,13 @@
   "Not every copy's place is recorded": "Nie zapisano położenia wszystkich kopii",
   "Without that, Podbye cannot tell which copy would stay, or whether one is a backup on another drive.": "Bez tego Podbye nie wie, która kopia by została ani czy któraś jest kopią zapasową na innym dysku.",
   "The saved results do not say where every copy is, so Podbye proposes nothing here": "Zapisane wyniki nie mówią, gdzie jest każda kopia, więc Podbye nic tu nie proponuje",
-  "details were not saved": "szczegółów nie zapisano"
+  "details were not saved": "szczegółów nie zapisano",
+  "This drive has no Recycle Bin. Nothing was deleted.": "Ten dysk nie ma Kosza. Niczego nie usunięto.",
+  "Windows keeps no Recycle Bin on memory sticks, memory cards and network drives, so removing something there is always permanent.": "Windows nie ma Kosza na pendrive’ach, kartach pamięci i dyskach sieciowych, więc usunięcie stamtąd jest zawsze trwałe.",
+  "no Recycle Bin": "brak Kosza",
+  "Podbye recycles only where it can confirm which file Windows moved, and on this drive it cannot. Scanning still works. You can delete these files yourself in File Explorer.": "Podbye przenosi do Kosza tylko tam, gdzie może potwierdzić, który plik przeniósł Windows, a na tym dysku nie może. Skanowanie nadal działa. Możesz samodzielnie usunąć te pliki w Eksploratorze.",
+  "The Recycle Bin would not take it: this drive has none. Podbye left it in place.": "Kosz tego nie przyjmie: ten dysk go nie ma. Podbye zostawił to na miejscu.",
+  "This drive has no Recycle Bin, so removing it would have been permanent": "Ten dysk nie ma Kosza, więc usunięcie byłoby trwałe",
+  "This drive has no Recycle Bin, so there is nowhere to move this.": "Ten dysk nie ma Kosza, więc nie ma dokąd tego przenieść.",
+  "Podbye cannot confirm a move to the Recycle Bin on this drive, so it will not move this.": "Podbye nie może potwierdzić przeniesienia do Kosza na tym dysku, więc tego nie przeniesie."
 }

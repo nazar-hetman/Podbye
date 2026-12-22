@@ -30,6 +30,7 @@ _NOT_RECYCLABLE_HEADLINE = {
     "too_large": "Too large for the Recycle Bin. Nothing was deleted.",
     "bin_disabled": ("The Recycle Bin is turned off for this drive. "
                      "Nothing was deleted."),
+    "no_recycle_bin": "This drive has no Recycle Bin. Nothing was deleted.",
     "filesystem_unsupported": ("This drive's file system is not supported for "
                                "cleanup in this version. Nothing was deleted."),
 }
@@ -44,17 +45,20 @@ _NOT_RECYCLABLE_DETAIL = {
                      "than to the Recycle Bin, so there would have been no way "
                      "back. Turn the Recycle Bin on for this drive, then try "
                      "again."),
-    "filesystem_unsupported": ("In this beta, Podbye recycles only from NTFS "
-                               "drives, where it can confirm which file Windows "
-                               "moved. This is a temporary limitation, and "
-                               "scanning this drive still works. You can delete "
-                               "these files yourself in File Explorer."),
+    "no_recycle_bin": ("Windows keeps no Recycle Bin on memory sticks, memory "
+                       "cards and network drives, so removing something there "
+                       "is always permanent."),
+    "filesystem_unsupported": ("Podbye recycles only where it can confirm which "
+                               "file Windows moved, and on this drive it cannot. "
+                               "Scanning still works. You can delete these files "
+                               "yourself in File Explorer."),
 }
 _NOT_RECYCLABLE_BREAKDOWN = {
     "batch_capacity": "Kept on disk",
     "policy_unknown": "Recycle Bin settings unknown",
     "too_large": "too large for the bin",
     "bin_disabled": "Recycle Bin off",
+    "no_recycle_bin": "no Recycle Bin",
     "filesystem_unsupported": "file system not supported",
 }
 

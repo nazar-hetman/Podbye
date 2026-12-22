@@ -6,7 +6,6 @@
   "None of these files could be verified, so nothing can be moved.": "No se pudo verificar ninguno de estos archivos, así que no se puede mover nada.",
   "This selection contains no files. Folders stay in place, so there is nothing to move.": "Esta selección no contiene archivos. Las carpetas se quedan donde están, así que no hay nada que mover.",
   "This drive's file system is not supported for cleanup in this version. Nothing was deleted.": "El sistema de archivos de esta unidad no es compatible con la limpieza en esta versión. No se eliminó nada.",
-  "In this beta, Podbye recycles only from NTFS drives, where it can confirm which file Windows moved. This is a temporary limitation, and scanning this drive still works. You can delete these files yourself in File Explorer.": "En esta beta, Podbye solo envía a la Papelera archivos de unidades NTFS, donde puede confirmar qué archivo movió Windows. Es una limitación temporal, y el análisis de esta unidad sigue funcionando. Puedes eliminar estos archivos tú mismo en el Explorador de archivos.",
   "file system not supported": "sistema de archivos no compatible",
   "This drive's file system is not supported for cleanup in this version. Nothing was removed.": "El sistema de archivos de esta unidad no es compatible con la limpieza en esta versión. No se eliminó nada.",
   "This selection cannot be recycled as a group. Select fewer files.": "No se puede enviar este grupo a la Papelera. Selecciona menos archivos.",
@@ -1439,7 +1438,6 @@
   "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Juntos superan lo que cabe en la Papelera de esta unidad ({limit}). Elige menos y quítalos por turnos.",
   "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "La Papelera está desactivada en esta unidad, así que Podbye no quitará nada de ella. Puedes activarla en las Propiedades de la Papelera.",
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye no pudo leer la configuración de la Papelera de esta unidad, así que no moverá esto. Define un tamaño personalizado en las Propiedades de la Papelera e inténtalo de nuevo.",
-  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye solo puede usar la Papelera en unidades NTFS, así que no moverá esto.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye quitó tus marcas porque estos elementos cambiaron. Marca lo que aún quieras quitar.",
   "Nothing is ticked, so nothing would be removed.": "No hay nada marcado, así que no se quitaría nada.",
   "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Puede formar parte de un acceso remoto o una VPN: desactívalo solo si nunca te conectas a este PC a distancia",
@@ -1663,5 +1661,13 @@
   "Not every copy's place is recorded": "No consta la ubicación de todas las copias",
   "Without that, Podbye cannot tell which copy would stay, or whether one is a backup on another drive.": "Sin eso, Podbye no puede saber qué copia quedaría ni si alguna es un respaldo en otra unidad.",
   "The saved results do not say where every copy is, so Podbye proposes nothing here": "Los resultados guardados no dicen dónde está cada copia, así que Podbye no propone nada aquí",
-  "details were not saved": "no se guardaron los detalles"
+  "details were not saved": "no se guardaron los detalles",
+  "This drive has no Recycle Bin. Nothing was deleted.": "Esta unidad no tiene Papelera de reciclaje. No se ha eliminado nada.",
+  "Windows keeps no Recycle Bin on memory sticks, memory cards and network drives, so removing something there is always permanent.": "Windows no tiene Papelera de reciclaje en memorias USB, tarjetas de memoria ni unidades de red, así que lo que se elimina allí se elimina siempre de forma permanente.",
+  "no Recycle Bin": "sin Papelera",
+  "Podbye recycles only where it can confirm which file Windows moved, and on this drive it cannot. Scanning still works. You can delete these files yourself in File Explorer.": "Podbye solo envía a la Papelera donde puede confirmar qué archivo ha movido Windows, y en esta unidad no puede. El análisis sigue funcionando. Puede eliminar estos archivos usted mismo en el Explorador.",
+  "The Recycle Bin would not take it: this drive has none. Podbye left it in place.": "La Papelera no puede aceptarlo: esta unidad no tiene. Podbye lo ha dejado en su sitio.",
+  "This drive has no Recycle Bin, so removing it would have been permanent": "Esta unidad no tiene Papelera, así que la eliminación habría sido permanente",
+  "This drive has no Recycle Bin, so there is nowhere to move this.": "Esta unidad no tiene Papelera de reciclaje, así que no hay adónde mover esto.",
+  "Podbye cannot confirm a move to the Recycle Bin on this drive, so it will not move this.": "Podbye no puede confirmar un envío a la Papelera en esta unidad, así que no moverá esto."
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import stat
+import struct
 from dataclasses import dataclass, field
 
 
@@ -54,16 +55,82 @@ def _recycled_identity(item):
     return info.st_dev, info.st_ino, info.st_size
 
 
+def recycle_record(recycled_path):
+    """``(original path, size)`` from the record Windows keeps beside a recycled
+    file ("$I..." for "$R..."), or None when there is none or it does not parse.
+    """
+    folder, name = os.path.split(recycled_path)
+    if not name[:2].upper() == "$R" or "$recycle.bin" not in folder.lower().split(os.sep):
+        return None
+    try:
+        with open(os.path.join(folder, "$I" + name[2:]), "rb") as handle:
+            data = handle.read(1 << 17)
+        version, size, _when = struct.unpack_from("<qqq", data)
+        if version != 2:                # Windows 10 and later
+            return None
+        length = struct.unpack_from("<i", data, 24)[0]
+        text = data[28:28 + 2 * length]
+        if length <= 0 or len(text) != 2 * length:
+            return None
+        return text.decode("utf-16-le", "surrogatepass").rstrip("\0"), size
+    except (OSError, struct.error, UnicodeDecodeError):
+        return None
+
+
+@dataclass(frozen=True)
+class RecordedMove:
+    """What is known of a recycled file on a drive where file IDs do not survive."""
+    volume: int
+    size: int
+    original: str
+    recorded_size: int
+
+
+def _recorded_identity(item):
+    """RecordedMove for a receipt's Shell item, or None if anything is unreadable."""
+    try:
+        from win32com.shell import shellcon
+        path = item.GetDisplayName(shellcon.SIGDN_FILESYSPATH)
+        info = os.lstat(path)
+    except Exception:
+        return None
+    record = recycle_record(path)
+    if record is None or not stat.S_ISREG(info.st_mode):
+        return None
+    return RecordedMove(info.st_dev, info.st_size, *record)
+
+
+def _record_verdict(want, path, move):
+    """The same three answers as _identity_verdict, from Windows' own record."""
+    if move is None:
+        return "uncertain"
+    if (move.volume != want[0] or os.path.normcase(move.original)
+            != os.path.normcase(os.path.abspath(path))):
+        return "mismatched"
+    if move.size != want[2] or move.recorded_size != want[2] or os.path.lexists(path):
+        return "uncertain"
+    return "confirmed"
+
+
+def expected_identity(path, volume, file_id, size):
+    """What a receipt for *path* has to show; file ID None where it cannot."""
+    from app.services.recycle_bin import file_id_survives
+    return volume, file_id if file_id_survives(path) else None, size
+
+
 def _identity_verdict(expected, path, identity):
     """Compare a receipt's identity against the scan-approved expectation.
 
-    *expected* maps path -> (volume, file_id, size). Returns "confirmed",
+    *expected* maps path -> (volume, file_id, size), with file_id None where
+    the drive does not keep it and Windows' record decides. Returns "confirmed",
     "mismatched", or "uncertain": only a full identity match with a matching
     size counts as confirmed. A missing expectation, a zero expected file_id,
     an unreadable identity, or a differing size are all uncertain - never a
     silent success. Only a differing identity is a mismatch.
     """
     want = expected.get(path) if expected else None
+    if want is not None and want[1] is None:
+        return _record_verdict(want, path, identity)
     if want is None or want[1] == 0:
         return "uncertain"
     if identity is None:
@@ -109,6 +176,7 @@ def _make_sink(pythoncom, shell):
             self.receipts = 0
             self.guard = None
             self.after = None
+            self.by_record = False  # this drive does not keep file IDs
 
         def PreDeleteItem(self, flags, item):
             # TSF_DELETE_RECYCLE_IF_POSSIBLE. Raise a COM failure: merely
@@ -128,7 +196,8 @@ def _make_sink(pythoncom, shell):
             # The Shell also reports COPYENGINE_S_DONT_PROCESS_CHILDREN
             # for a successful move to the bin on Windows.
             self.recycled = result in (0, 0x270008) and recycled_item is not None
-            identity = _recycled_identity(recycled_item) if self.recycled else None
+            read = _recorded_identity if self.by_record else _recycled_identity
+            identity = read(recycled_item) if self.recycled else None
             if self.after and not self.after(self.started and self.recycled
                                             and self.receipts == 1, identity):
                 raise COMException("Windows did not confirm recycling", scode=-2147467260)
@@ -236,6 +305,8 @@ def recycle_batch(paths, verify, expected=None) -> BatchReceipt:
 
         for path in paths:
             sink = _make_sink(pythoncom, shell)
+            want = expected.get(path) if expected else None
+            sink.by_record = want is not None and want[1] is None
             sink.guard = lambda item, p=path: guard(item, p)
             sink.after = lambda ok, ident, p=path: after(ok, p, ident)
             wrapped = pythoncom.WrapObject(sink, shell.IID_IFileOperationProgressSink,
