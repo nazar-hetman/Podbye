@@ -55,7 +55,7 @@ def test_the_why_block_says_who_wrote_it(panel, qapp):
     ran; the label beside the heading names the author of the longer text."""
     _show(panel, qapp, ai_status="none")
     assert panel._ai_title.text() == "WHY"
-    assert panel._why_author.full_text() == "Podbye rules"
+    assert panel._why_author.full_text() == "Podbye's own rules, no AI"
     reason = panel._rec_text_lbl.text()
     assert reason
     assert panel._ai_text.isHidden(), "an empty assessment box is back"

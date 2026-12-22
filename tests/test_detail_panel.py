@@ -126,7 +126,8 @@ def test_an_unknown_folder_has_no_headline_and_shows_what_is_inside(panel, qapp)
     assert panel._primary == da.PRIMARY_NONE
     assert not panel._btn_primary.isVisible()
     assert panel._btn_open.isVisible()
-    assert panel._rec_status_lbl.text() == "Podbye could not identify this"
+    assert panel._bottom_lbl.text().startswith("Podbye does not know what this is.")
+    assert panel._rec_status_lbl.text() == "", "and it is said once"
     assert panel._preview_title.text() == "WHAT'S INSIDE"
     assert "BIN" not in panel._contents_title.text()
     panel._btn_open.click()
@@ -191,7 +192,7 @@ def test_only_results_cleanup_refuses_are_blocked():
     assert cleanup_block_reason(results(age=10 ** 6)) == ""
     for blocked in (results(current=False), results(unchecked=True)):
         reason = cleanup_block_reason(blocked)
-        assert reason.startswith("Rescan required") and "\n" not in reason
+        assert "Scan this location again first." in reason and "\n" not in reason
 
 
 # ── bigger than the Recycle Bin ───────────────────────────────────

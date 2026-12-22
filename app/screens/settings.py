@@ -76,6 +76,13 @@ _DESC_SIDE_MIN_WIDTH = (_LABEL_COL_WIDTH + _ROW_SPACING + _CONTROL_COL_WIDTH
                         + _ROW_SPACING + _DESC_COL_WIDTH + _ROW_CHROME)
 
 
+def _ollama_model_help() -> str:
+    return tr("Any Ollama model id works — gemma3:4b, llama3.2:3b, "
+              "qwen2.5-coder:7b, gpt-oss:20b. Models can require several "
+              "gigabytes of disk space, and nothing downloads until you "
+              "press Download.")
+
+
 def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
     """A setting row: label col + widget col, with optional description."""
     p = get_palette()
@@ -103,6 +110,7 @@ def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
         # reserve fewer lines than a translated description needs.
         d.setMinimumHeight(d.heightForWidth(_LABEL_COL_WIDTH))
         label_col.addWidget(d)
+        outer.desc_label = d
     row.addLayout(label_col)
 
     has_embedded_field = _contains_widget_type(widget, (QLineEdit, QComboBox, QSlider))
@@ -1435,13 +1443,9 @@ class SettingsScreen(QWidget):
         self._pull_status_lbl.setVisible(False)
         dl_v.addWidget(self._pull_status_lbl)
 
-        srv_lay.addLayout(_setting_row(
-            tr("Get a model"),
-            tr("Any Ollama model id works — gemma3:4b, llama3.2:3b, "
-               "qwen2.5-coder:7b, gpt-oss:20b. Models can require several "
-               "gigabytes of disk space, and nothing downloads until you "
-               "press Download."),
-            dl_w))
+        get_model = _setting_row(tr("Get a model"), _ollama_model_help(), dl_w)
+        self._pull_help_lbl = get_model.desc_label
+        srv_lay.addLayout(get_model)
         # The aligned outer holder must propagate the download widget's
         # minimum size to the row and scroll content, not just its size hint.
         dl_w.parentWidget().layout().setVerticalSizeConstraint(QLayout.SetMinimumSize)
@@ -2335,12 +2339,25 @@ class SettingsScreen(QWidget):
                 and self._management_endpoint == self._endpoint_input.text().strip())
 
     def _sync_model_management(self):
+        from app.services import ollama_client as oc
         if not hasattr(self, "_btn_download"):
             return
         allowed = self._can_manage_models()
         hint = "" if allowed else tr("Model downloads and removal require an Ollama server.")
         self._btn_download.setEnabled(allowed and not self._pull_busy)
         self._btn_download.setToolTip(hint)
+        # LM Studio and llama.cpp have no download Podbye could ask for, and
+        # they do not know Ollama's model names. A field that can only fail is
+        # worse than none.
+        theirs = self._management_backend == oc.BACKEND_OPENAI
+        self._pull_controls.setVisible(not theirs)
+        help_text = (tr("This server downloads its own models. Get one there "
+                        "(in LM Studio: the search page), load it, then press "
+                        "Refresh.") if theirs else _ollama_model_help())
+        if self._pull_help_lbl.text() != help_text:
+            self._pull_help_lbl.setText(help_text)
+            self._pull_help_lbl.setMinimumHeight(
+                self._pull_help_lbl.heightForWidth(_LABEL_COL_WIDTH))
         self._btn_remove_model.setEnabled(allowed and not self._pull_busy)
         installed = self._model_combo.currentIndex() >= 0 and self._model_combo.currentData() is not None
         self._btn_remove_model.setVisible(allowed and installed)

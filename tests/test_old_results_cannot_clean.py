@@ -137,6 +137,10 @@ class _Screen:
         self._scan_state = state
         state.session_context = self._session_context = ("test", 1)
 
+    @staticmethod
+    def _fits_the_bin(_items):
+        return True
+
 
 ITEM = [{"path": "D:/Temp", "risk": "Safe", "entity_type": "temp_folder",
          "_session_context": ("test", 1)}]

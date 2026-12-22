@@ -380,14 +380,15 @@ def test_the_reason_outranks_the_prose_that_supports_it(qapp):
 def test_the_rules_speak_and_are_named_when_ai_did_not(qapp):
     """The verdict does not depend on the model, and is not credited to it."""
     entry = _entry("Grammarly", risk="Optional", ai="none")
+    entry.path = __file__       # something that is there
     panel = st.StartupInspectorPanel()
     try:
         panel.set_entry(entry)
 
         assert "WHY" in [w.text() for w in panel.findChildren(QLabel)]
         assert panel._rec_text_lbl.text() == entry.risk_reason
-        assert "Recommendation" in panel._rec_evidence_lbl.text()
-        assert panel._why_author.full_text() == "Podbye rules"
+        assert panel._bottom_lbl.text().startswith("You can turn this off")
+        assert panel._why_author.full_text() == "Podbye's own rules, no AI"
 
         panel.set_entry(_entry("Grammarly", ai="ready"))
         assert panel._ai_status_lbl.text().startswith("AI answer")

@@ -16,11 +16,13 @@ KEEP, UNINSTALL, REMOVE, PARTS, CHECK = "keep", "uninstall", "remove", "parts", 
 ADVICE = (KEEP, CHECK, UNINSTALL, PARTS, REMOVE)
 
 ADVICE_RULE = (
-    "After the text, add one last line holding only one of these tags, in "
-    "English: [KEEP] if it should stay, [UNINSTALL] if it is an installed "
-    "program that should go through its uninstaller, [PARTS] if only some of "
-    "its subfolders may go, [REMOVE] if the whole folder can be deleted, "
-    "[CHECK] if you cannot tell. The tag must agree with your text."
+    "The reader wants disk space back. After the text, add one last line "
+    "holding only one of these tags, in English: [KEEP] if deleting it would "
+    "lose something for good or break a program, [UNINSTALL] if it is an "
+    "installed program that should go through its uninstaller, [PARTS] if only "
+    "some of its subfolders may go, [REMOVE] if programs make or download it "
+    "again by themselves, even when that takes time, [CHECK] if you cannot "
+    "tell. The text must give the same advice as the tag."
 )
 
 _TAG = re.compile(r"[\s*_`(\[]*\b(KEEP|UNINSTALL|REMOVE|PARTS|CHECK)\b[\s*_`)\].]*$")

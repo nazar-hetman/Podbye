@@ -73,21 +73,16 @@ def test_the_property_table_is_gone(view):
         assert not hasattr(panel, gone), gone
 
 
-def test_last_active_is_only_claimed_when_it_is_a_fact(view):
-    """Windows disables last-access updates by default.
+def test_the_header_makes_no_claim_about_use(view):
+    """The date is when files last changed, and it is called that.
 
-    Measured on the reporting machine: fsutil reports DisableLastAccess=1 and
-    82% of entities have an access time within a day of their modification
-    time, median gap 0.0 days. Printing "last active" regardless dresses the
-    modification date up as something it is not.
+    "Last active" came from the access time, which Windows does not keep by
+    default and which a backup or a virus scan moves as well.
     """
-    same = _entity("C:/x/a", "A", modified=1_760_000_000.0,
-                   accessed=1_760_000_050.0, last_access="Oct 9")
-    assert "last active" not in _panel(view, same)._scale_lbl.text()
-
     later = _entity("C:/x/b", "B", modified=1_700_000_000.0,
                     accessed=1_760_000_000.0, last_access="Oct 9")
-    assert "last active" in _panel(view, later)._scale_lbl.text()
+    text = _panel(view, later)._scale_lbl.text()
+    assert "active" not in text and "Oct 9" not in text and "updated" in text
 
 
 # ── what is inside, on the page ───────────────────────────────────

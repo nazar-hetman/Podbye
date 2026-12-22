@@ -204,7 +204,8 @@ def test_the_button_says_how_many_it_will_arm(view):
     view.set_category("Cache & Temp", APP_PARTS + [LONE])
     view._btn_select_all.setVisible(True)
     view._refresh_select_all_label()
-    assert "4" in view._btn_select_all.text()
+    safe = [e for e in APP_PARTS + [LONE] if e["risk"] == "Safe"]
+    assert str(len(safe)) in view._btn_select_all.text()
 
 
 # ── switching things keeps the panes in step ──────────────────────

@@ -152,16 +152,6 @@ def _startup_unknown_publisher(entry: StartupEntry) -> bool:
     return not publisher or publisher in {"unknown", "unknown publisher"}
 
 
-def _startup_high_boot_impact(entry: StartupEntry) -> bool:
-    impact = (entry.impact or "").strip()
-    impact_l = impact.lower()
-    return (
-        "high" in impact_l
-        or "heavy" in impact_l
-        or impact in _HIGH_BOOT_IMPACT_ROLES
-    )
-
-
 def _rgba(hex_color: str, alpha: int) -> str:
     color = QColor(hex_color)
     return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
@@ -219,80 +209,58 @@ def _rail_tooltip(entry: StartupEntry) -> str:
     return tr(entry.impact) if entry.impact else ""
 
 
-def _startup_recommendation(entry: StartupEntry) -> tuple[str, str, str, str]:
-    """Return (status, recommendation, evidence, accent_color)."""
-    p = get_palette()
-    unknown = _startup_unknown_publisher(entry)
-    high_impact = _startup_high_boot_impact(entry)
-    accent_safe = p.get("safe", "#7cc596")
-    accent_review = p.get("review", "#d8b46a")
-    accent_risk = p.get("risk", "#d68a78")
-    accent_info = p.get("accent", "#7ab8d4")
+def _target_missing(entry: StartupEntry) -> bool:
+    """True when the program this starts is gone.
 
-    if not entry.enabled:
-        return (
-            tr("Disabled"),
-            tr("This entry is already disabled. No startup change is needed."),
-            tr(entry.risk_reason),
-            accent_info,
-        )
+    Only for a full path to a program file. A path cut short while reading an
+    unquoted command would be missing too, and would prove nothing.
+    """
+    from app.services.still_there import MISSING, look
+    path = entry.path or ""
+    return (os.path.isabs(path)
+            and os.path.splitext(path)[1].lower() in (".exe", ".com", ".bat", ".cmd", ".scr")
+            and look(path) == MISSING)
+
+
+def _bottom_line(entry: StartupEntry) -> str:
+    """What to do about this entry, in one plain line under its name.
+
+    From Podbye's rules, like the line in Findings (app/models/bottom_line.py).
+    """
+    if _target_missing(entry):
+        return (tr("Its program is no longer there, so this entry does nothing. "
+                   "You can turn it off.") if entry.enabled else
+                tr("Its program is no longer there, and this is already off."))
     if getattr(entry, "system_managed", False):
-        return (
-            tr("SYSTEM-MANAGED"),
-            tr("Recommendation: keep this enabled unless you are deliberately changing a security, driver, or hardware workflow."),
-            tr(entry.risk_reason) or tr("This startup entry is tied to protected system or device behavior."),
-            accent_risk,
-        )
+        return (tr("Leave this on. Windows or your hardware may need it.")
+                if entry.enabled else
+                tr("This belongs to Windows or your hardware, and it is off. Turn "
+                   "it back on if something stopped working."))
     if entry.impact == "Remote access service":
-        return (
-            tr("NEEDS REVIEW"),
-            tr("Recommendation: leave this on if you, or anyone who helps you, connects to this PC from somewhere else."),
-            tr(entry.risk_reason),
-            accent_review,
-        )
-    if unknown and high_impact:
-        return (
-            tr("NEEDS REVIEW"),
-            tr("Recommendation: check who made this program, and consider disabling it to reduce startup load."),
-            tr("Unknown publisher plus persistent startup behavior is worth checking before you leave it enabled."),
-            accent_review,
-        )
-    if unknown:
-        return (
-            tr("NEEDS REVIEW"),
-            tr("Recommendation: review the executable path and publisher before keeping this enabled at startup."),
-            tr("The program file does not name a publisher, so Podbye cannot say who made it."),
-            accent_review,
-        )
-    if high_impact:
-        return (
-            tr("BOOT IMPACT"),
-            tr("Recommendation: consider disabling this if you do not need it immediately after sign-in."),
-            tr("This role can add background work during login: {impact}.").format(
-                impact=tr(entry.impact)),
-            accent_review,
-        )
-    if entry.risk == "Safe":
-        return (
-            tr("LOW CONCERN"),
-            tr("Recommendation: safe to disable if automatic launch is just a convenience."),
-            tr(entry.risk_reason) or tr("This appears to be a non-critical convenience startup entry."),
-            accent_safe,
-        )
-    if entry.risk == "Optional":
-        return (
-            tr("OPTIONAL AT STARTUP"),
-            tr("Recommendation: keep enabled only if you use this immediately after Windows starts."),
-            tr(entry.recommendation) or tr(entry.risk_reason)
-            or tr("Manual launch is usually enough for this item."),
-            accent_info,
-        )
-    return (
-        tr("NEEDS REVIEW"),
-        tr("Recommendation: inspect the path and purpose before changing this startup entry."),
-        tr(entry.risk_reason) or tr("Podbye does not have enough confidence to mark this as safe."),
-        accent_review,
-    )
+        return (tr("Leave this on if you or anyone else connects to this PC from "
+                   "somewhere else.") if entry.enabled else
+                tr("This is off. Turn it on if you need to reach this PC from "
+                   "somewhere else."))
+    if not entry.enabled:
+        return tr("This is already off. Nothing to do.")
+    if _startup_unknown_publisher(entry):
+        return tr("Podbye cannot tell who made this. Check the file before you "
+                  "leave it on.")
+    if entry.risk in ("Safe", "Optional"):
+        if entry.impact == "Update helper":
+            return tr("You can turn this off. Its updates then wait until you "
+                      "open the program.")
+        return tr("You can turn this off and open it yourself when you need it.")
+    return tr("Podbye is not sure what this is for. Look it up before you change it.")
+
+
+def _risk_help(risk: str) -> str:
+    """What a verdict means on this screen, for the badge's tooltip."""
+    return {
+        "Safe": tr("Safe: nothing you rely on stops when this is off."),
+        "Optional": tr("Optional: a convenience. Turn it off if you do not miss it."),
+        "Review": tr("Review: find out what it is for before you change it."),
+    }.get(risk, "")
 
 
 def _clear_layout(layout):
@@ -834,6 +802,9 @@ class StartupInspectorPanel(QFrame):
         facts.setSpacing(LINE_GAP)
         layout.addLayout(facts)
         facts.addWidget(self._name_lbl)
+        self._bottom_lbl = QLabel("")
+        self._bottom_lbl.setWordWrap(True)
+        facts.addWidget(self._bottom_lbl)
 
         self._impact_lbl = QLabel("")
         self._impact_lbl.setWordWrap(True)
@@ -894,7 +865,7 @@ class StartupInspectorPanel(QFrame):
         expl_layout = self._explanation_host.body
         expl_hdr = QLabel(tr("WHY"))
         apply_section_header(expl_hdr)
-        self._why_author = ElidedLabel(tr("Podbye rules"))
+        self._why_author = ElidedLabel(tr("Podbye's own rules, no AI"))
         self._why_author.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self._why_author.setMinimumWidth(24)
         self._explanation_host.add_header(expl_hdr, self._why_author)
@@ -902,10 +873,6 @@ class StartupInspectorPanel(QFrame):
         self._rec_text_lbl = QLabel("")
         self._rec_text_lbl.setWordWrap(True)
         expl_layout.addWidget(self._rec_text_lbl)
-        self._rec_evidence_lbl = QLabel("")
-        self._rec_evidence_lbl.setWordWrap(True)
-        expl_layout.addWidget(self._rec_evidence_lbl)
-
         # A QTextEdit, as the Findings inspector uses for the same kind of
         # content, because generated prose can contain a token no line break
         # fits: this text opens with the entry's own name, and a wrapping
@@ -1094,12 +1061,12 @@ class StartupInspectorPanel(QFrame):
                      self._control_frame):
             card.restyle()
         for label, role in (
-                (self._name_lbl, "title"), (self._impact_lbl, "kind"),
+                (self._name_lbl, "title"), (self._bottom_lbl, "bottom"), (self._impact_lbl, "kind"),
                 (self._publisher_lbl, "kind"), (self._path_lbl, "path"),
                 (self._meta_lbl, "caption"), (self._state_caption, "note"),
                 (self._switch_caption, "prose"), (self._change_note, "note"),
                 (self._why_author, "caption"), (self._rec_text_lbl, "reason"),
-                (self._rec_evidence_lbl, "advice")):
+                ):
             label.setStyleSheet(text_qss(role))
         self._verdict_line.restyle()
         # padding: 0 — the app-wide sheet gives every QTextEdit 12px of it for
@@ -1184,6 +1151,8 @@ class StartupInspectorPanel(QFrame):
             self._name_lbl.setText(tr("Select a startup entry"))
             self._publisher_lbl.setText(tr("Choose an entry on the left to inspect impact and recommendation."))
             self._state_lbl.setText("")
+            self._bottom_lbl.setText("")
+            self._bottom_lbl.setVisible(False)
             self._impact_lbl.setText("")
             self._meta_lbl.setText("")
             self._path_lbl.setText("")
@@ -1210,9 +1179,12 @@ class StartupInspectorPanel(QFrame):
         self._risk_badge.set_badge(_startup_risk_label(entry.risk),
                                    _RISK_VARIANT.get(entry.risk, "info"))
         self._rec_status_lbl.setText(_verdict_basis(entry))
-        _status, advice, evidence, _accent = _startup_recommendation(entry)
-        self._rec_text_lbl.setText(tr(entry.risk_reason) or evidence)
-        self._rec_evidence_lbl.setText(advice)
+        self._risk_badge.setToolTip(_risk_help(entry.risk))
+        self._bottom_lbl.setText(_bottom_line(entry))
+        self._bottom_lbl.setVisible(True)
+        self._rec_text_lbl.setText(
+            tr(entry.risk_reason)
+            or tr("Podbye does not have enough confidence to mark this as safe."))
         self._apply_state_style()
         # What the program does at sign-in, until a model has said it better.
         explanation = "" if entry.ai_explanation else entry.explanation_fallback

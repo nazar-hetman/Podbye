@@ -91,10 +91,18 @@ def test_no_answer_may_suggest_clearing_parts_of_a_program():
         assert "never suggest clearing some of them" in _prompt(sample)
 
 
+def test_a_cache_that_comes_back_by_itself_is_not_one_to_keep():
+    """Asked about five real caches, a model said "keep" of three because they
+    save time, and Podbye would have reported a disagreement over each."""
+    from app.services.ai_answer import ADVICE_RULE
+    assert "[KEEP] if deleting it would lose something for good" in ADVICE_RULE
+    assert "[REMOVE] if programs make or download it again" in ADVICE_RULE
+
+
 @pytest.mark.parametrize("sample", ["", "Measured contents: lib (3 GB)."])
 def test_no_answer_may_judge_use_from_a_date(sample):
     prompt = _prompt(sample)
-    assert "Never judge from a date" in prompt
+    assert "Never judge use by dates" in prompt
     assert "newest file" not in prompt and "abandoned" not in prompt
 
 

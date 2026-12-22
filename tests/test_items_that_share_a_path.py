@@ -153,3 +153,31 @@ def test_a_folder_keeps_the_answers_it_already_has_on_disk():
     folder = SmartEntity(path="C:/x", name="x", entity_type="cache_folder",
                          size_bytes=7, modified=3.0)
     assert folder.cache_key == "entity|c:/x|7|3"
+
+
+# ── a row with an arrow opens what it names ───────────────────────
+
+def test_what_a_project_keeps_can_be_opened_from_its_panel(qapp):
+    """The rows had their arrow and no key, so a click did nothing."""
+    from tests.test_detail_panel import GB, PARTS, PROJECT, _entity
+    logs = _entity(path="C:/none/app/logs", name="logs", entity_type="log_folder",
+                   category="System Logs", size_bytes=GB)
+    opened = []
+    panel = fd._PreallocDetailPanel(
+        lambda *_a: None, lambda *_a: None, recycle_cb=lambda *_a: None,
+        entities_cb=lambda: [PROJECT, *PARTS, logs], drill_cb=opened.append,
+        review_parts_cb=lambda *_a: None)
+    try:
+        panel.resize(420, 1300)
+        panel.show()
+        panel.populate(PROJECT)
+        qapp.processEvents()
+        rows = [w for w in panel._remain_row_pool if w.isVisible() and w._drillable]
+        assert rows, "the other finding is named beside the project"
+        rows[0].clicked.emit(rows[0]._key)
+        assert opened == [item_key(logs)]
+    finally:
+        panel.stop_background_work()
+        panel.close()
+        panel.deleteLater()
+        qapp.processEvents()

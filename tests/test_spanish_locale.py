@@ -68,12 +68,8 @@ def test_spanish_dynamic_cleanup_and_recommendation_templates_format_naturally()
             "3 categorías limpiadas · 2 archivos siguen en uso; "
             "más abajo se muestran los pasos para terminar."
         )
-        recommendation = tr(
-            "Recommendation: consider disabling this if you do not need it "
-            "immediately after sign-in."
-        )
-        assert recommendation.startswith("Recomendación:")
-        assert "desactivarlo" in recommendation
+        advice = tr("You can turn this off and open it yourself when you need it.")
+        assert "desactivarlo" in advice
         cloud = tr(
             "{n} item(s) are inside a cloud-sync folder. Deletion will "
             "propagate to your cloud account and all synced devices.",

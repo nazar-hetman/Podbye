@@ -41,7 +41,7 @@ from typing import Optional
 from app.models.finding import (Finding, _format_size, is_model_blob,
                                 _AI_ML_PATH_KEYWORDS)
 from app.models.smart_entity import SmartEntity, ENTITY_TYPES, _ENTITY_RISK
-from app.models.reasons import Reason
+from app.models.reasons import Reason, reason_key_of
 from app.models.risk import RISK_PROTECTED
 from app.services.app_presence import presence as _app_presence, PRESENT as _PRESENT
 
@@ -3965,7 +3965,11 @@ def _enrich_program_files_apps(entities: list) -> int:
     """
     changed = 0
     for e in entities:
-        if e.entity_type not in _INSTALL_ROOT_OVERRIDABLE:
+        # A development kit counts as source code by its extensions; gstreamer
+        # did. In an install root that is a program, unless it has a .git.
+        misread = (e.entity_type in ("dev_project", "dev_workspace")
+                   and not reason_key_of(e.risk_reason).startswith("Contains .git"))
+        if e.entity_type not in _INSTALL_ROOT_OVERRIDABLE and not misread:
             continue
         norm = e.path.replace("\\", "/").rstrip("/").lower()
         if not _is_install_root_child(norm):

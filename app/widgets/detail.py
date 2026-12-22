@@ -32,6 +32,7 @@ _BODY = "font-family: 'Inter'; "
 # role -> (font, palette colour)
 _TEXT = {
     "title":   (_BODY + "font-size: 16px; font-weight: 700;", "text"),
+    "bottom":  (_BODY + "font-size: 13px; font-weight: 500;", "text"),
     "kind":    (_MONO + "font-size: 11px;", "text_dim"),
     "path":    (_MONO + "font-size: 11px;", "text_faint"),
     "caption": (_MONO + "font-size: 11px;", "text_dim"),
@@ -304,6 +305,11 @@ class AnswerBox(QWidget):
         self.note = QLabel("")
         self.note.setWordWrap(True)
         column.addWidget(self.note)
+        # How this answer stands to Podbye's own rule, when the two differ.
+        self.stance = QLabel("")
+        self.stance.setWordWrap(True)
+        column.addWidget(self.stance)
+        self._stance = ""
         self.text = QTextEdit()
         self.text.setReadOnly(True)
         self.text.document().setDocumentMargin(0)
@@ -331,6 +337,11 @@ class AnswerBox(QWidget):
                              and not self._state(QUICK).get("text"))
             view = DETAILED if only_detailed else QUICK
         self.view = view if self._deep else QUICK
+        self._render()
+
+    def set_stance(self, text: str):
+        """Say that this item's answer and Podbye's rules differ, or "" ."""
+        self._stance = text
         self._render()
 
     def show_view(self, depth: str):
@@ -412,6 +423,9 @@ class AnswerBox(QWidget):
         self.note.setText(note)
         self.note.setVisible(bool(note))
         self.note.setStyleSheet(text_qss("note", tone))
+        self.stance.setText(self._stance)
+        self.stance.setVisible(bool(self._stance) and answered)
+        self.stance.setStyleSheet(text_qss("note", "review"))
         if answered and self.text.toPlainText() != state["text"]:
             self.text.setPlainText(state["text"])
         self.text.setVisible(answered)

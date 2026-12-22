@@ -12,10 +12,13 @@ Those are replaced by a sentence about the type.
 """
 from __future__ import annotations
 
+import os
+import re
+
 from app.i18n import tr
 from app.models.reasons import translate_reason
 from app.models.risk import normalize_risk
-from app.models.smart_entity import actionability_for_type
+from app.models.smart_entity import ENTITY_TYPES, actionability_for_type
 
 # ── where a thing lives ───────────────────────────────────────────
 
@@ -39,8 +42,9 @@ _PROGRAM_FILES = ("/program files", "/program files (x86)")
 
 
 def is_windows_component(entity: dict) -> bool:
+    """By place and name alone: WindowsPowerShell was filed as a dev project."""
     parent, _, leaf = _norm(entity.get("path", "")).rpartition("/")
-    return (entity.get("entity_type") == "application"
+    return (not entity.get("is_group")
             and leaf in _WINDOWS_COMPONENTS and parent[2:] in _PROGRAM_FILES)
 
 
@@ -49,6 +53,23 @@ def in_install_root(path: str) -> bool:
     norm = _norm(path)
     return (any(norm[2:].startswith(root + "/") for root in _PROGRAM_FILES)
             or "/appdata/local/" in norm + "/")
+
+
+def is_misread_install(entity: dict) -> bool:
+    """An installed program that was filed as somebody's project.
+
+    A development kit is full of headers and scripts, so gstreamer in Program
+    Files counted as source code, with "keep the source" for advice. What an
+    installer put there is not a project. A .git folder is still believed:
+    installers do not leave one.
+    """
+    if entity.get("entity_type") not in ("dev_project", "dev_workspace"):
+        return False
+    path = entity.get("path", "")
+    parent = _norm(path).rpartition("/")[0]
+    if parent[2:] not in _PROGRAM_FILES and not parent.endswith("/appdata/local/programs"):
+        return False
+    return not os.path.exists(os.path.join(path, ".git"))
 
 
 def is_store_data(entity: dict) -> bool:
@@ -64,6 +85,28 @@ UNIDENTIFIED_TYPES = frozenset({"unknown_folder", "mixed_folder", "loose_files"}
 def is_program(entity: dict) -> bool:
     """A single program, which is the only thing an uninstaller can remove."""
     return not entity.get("is_group") and entity.get("entity_type") in PROGRAM_TYPES
+
+
+_UNINSTALLER = re.compile(
+    r"(unins\d{3}|uninst|uninstall.*|.*[ _-]?uninstall(er)?)\.exe", re.IGNORECASE)
+
+
+def own_uninstaller(path: str) -> str:
+    """The uninstaller lying in a program's own folder, or "".
+
+    Windows does not list every program that has one: a PyCharm whose registry
+    entry points at a drive that is gone still has bin/Uninstall.exe. Podbye
+    does not run what it finds this way, it only shows where it is.
+    """
+    for folder in (path, os.path.join(path, "bin"), os.path.join(path, "uninstall")):
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if _UNINSTALLER.fullmatch(entry.name) and entry.is_file():
+                        return entry.path
+        except (OSError, ValueError):
+            continue
+    return ""
 
 
 def leaves_through_windows(entity: dict) -> bool:
@@ -95,10 +138,28 @@ def apply_rules(entity: dict) -> dict:
     and the panel read them, so all three agree. It only ever makes an item
     harder to remove.
     """
+    if is_misread_install(entity):
+        where = "Program Files" if "/program files" in _norm(entity["path"]) else "Programs"
+        entity = dict(entity, stored_type=entity["entity_type"], entity_type="application",
+                      entity_type_label=ENTITY_TYPES["application"], risk="Review",
+                      actionability=actionability_for_type("application", "Review"),
+                      reclaimable_bytes=0, reason_args={"where": where},
+                      reason_key="Installed application in {where} — remove it through "
+                                 "its own uninstaller, not by deleting the folder")
     if is_windows_component(entity) and entity.get("risk") != "Protected":
         return dict(entity, risk="Protected", actionability="protected",
                     reclaimable_bytes=0, reason_args={},
                     reason_key="Part of Windows, or shared by many programs")
+    if (entity.get("entity_type") == "portable_app"
+            and in_install_root(entity.get("path", ""))):
+        # Discord lives in AppData/Local. An installer put it there.
+        return dict(entity, entity_type_label=ENTITY_TYPES["application"])
+    if (entity.get("entity_type") == "application"
+            and entity.get("confidence_label") == "Uncertain"
+            and in_install_root(entity.get("path", ""))):
+        # The score is about what kind of files are in it. Where it lies says
+        # that it is a program, and that is what the panel claims.
+        return dict(entity, confidence_label="Likely")
     return entity
 
 
@@ -124,6 +185,8 @@ def with_uninstaller(entity: dict, find=None) -> dict:
         changed["uninstall_scope"] = found.scope or entity.get("uninstall_scope", "")
         # Listed by Windows is what "verified" means for a program.
         changed["confidence_label"] = "Verified"
+    elif not match.listed and not match.inside:
+        changed["own_uninstaller"] = own_uninstaller(entity.get("path", ""))
     return changed
 
 
@@ -154,7 +217,8 @@ def stored_reason(entity: dict) -> str:
     return translate_reason(entity)
 
 
-def _single_file(entity: dict) -> bool:
+def single_file(entity: dict) -> bool:
+    """True when the item is one file, not a folder or a list of files."""
     paths = [p for p in (entity.get("removable_file_paths") or []) if p]
     return len(paths) == 1 and _norm(paths[0]) == _norm(entity.get("path", ""))
 
@@ -244,19 +308,18 @@ def _type_text(entity: dict) -> tuple[str, str]:
     if kind == "download_item":
         return (tr("Something you downloaded, kept as one item."),
                 tr("Remove it if you are done with it or can download it again."))
-    if kind == "loose_files" and not _single_file(entity):
+    if kind == "loose_files" and not single_file(entity):
         return (tr("Separate files that lie in one folder."),
                 tr("Tick the ones you no longer need in the list below."))
-    if _single_file(entity):
+    if single_file(entity):
         return (tr("A single file. Podbye knows its type and where it is, not what "
                    "it is for."),
                 tr("Check where it came from before removing it."))
     if key.startswith("A name alone does not make this safe"):
         return (tr("Its name suggests something disposable, but nothing inside "
-                   "confirms it."),
-                tr("Look inside before removing anything."))
-    return (tr("Podbye could not tell what this is for."),
-            tr("Look inside before removing anything."))
+                   "confirms it."), "")
+    # What to do about it is in the line under the name.
+    return tr("Nothing in its name, place or contents matches what Podbye knows."), ""
 
 
 def _program_text(entity: dict) -> tuple[str, str]:
@@ -275,7 +338,14 @@ def _program_text(entity: dict) -> tuple[str, str]:
         return (tr("Windows lists {n} installed programs inside this folder.", n=inside),
                 tr("Uninstall the ones you do not need from Windows' list, one by one."))
     if kind in ("application", "portable_app") and not leaves_through_windows(entity):
-        return (tr("A program kept in its own folder."),
+        if entity.get("own_uninstaller"):
+            return (tr("Windows does not list this program, but its folder has "
+                       "an uninstaller."),
+                    tr("The uninstaller also clears settings and shortcuts that "
+                       "deleting the folder would leave behind."))
+        return (tr("A program Windows does not list as installed.")
+                if in_install_root(entity.get("path", "")) else
+                tr("A program kept in its own folder."),
                 tr("Podbye found no uninstaller for it. Removing the folder removes "
                    "the program and anything saved inside it."))
     if kind == "development_environment":

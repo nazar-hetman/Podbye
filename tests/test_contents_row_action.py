@@ -34,7 +34,8 @@ def rows(qapp):
     for name, drillable in (("askable", False), ("drillable", True)):
         w = fd.ContentRowWidget()
         lay.addWidget(w)
-        w.bind(ContentRow(label="Chrome", size_bytes=10 ** 9, path="C:/x/Chrome"),
+        w.bind(ContentRow(label="Chrome", size_bytes=10 ** 9, path="C:/x/Chrome",
+                          key="c:/x/chrome|cache_folder"),
                selectable=False, drillable=drillable)
         made[name] = w
     host.resize(500, 160)
@@ -141,7 +142,7 @@ def test_a_drillable_row_still_navigates_on_click(rows, qapp):
     seen = []
     rows["drillable"].clicked.connect(lambda p: seen.append(p))
     _click(rows["drillable"])
-    assert seen == ["C:/x/Chrome"]
+    assert seen == ["c:/x/chrome|cache_folder"], "the item, not only its folder"
 
 
 def test_a_drillable_row_keeps_its_chevron_and_never_shows_the_button(rows, qapp):

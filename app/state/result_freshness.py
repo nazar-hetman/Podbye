@@ -46,10 +46,9 @@ def outdated_results_message() -> str:
 def unchecked_results_message() -> str:
     """What to tell someone about saved results that hold no file checks."""
     from app.i18n import tr
-    return tr("You can browse these saved results, but they do not include the "
-              "file checks cleanup needs. Results saved by an earlier version "
-              "of Podbye, or saved in compact form after a large scan, need a "
-              "new scan. Scan this location again before cleaning up.")
+    return tr("These are saved results: you can look through them, but nothing "
+              "can be removed yet. Scan this location again first, so Podbye "
+              "can check that every file is still the one it looked at.")
 
 
 def cleanup_gate(scan_state, now: float | None = None) -> str:
@@ -74,10 +73,11 @@ def cleanup_block_reason(scan_state) -> str:
     if scan_state is None:
         return ""
     if cleanup_gate(scan_state) == OUTDATED:
-        return tr("Rescan required: an earlier version of Podbye made these "
-                  "results, and its safety rules have changed since.")
+        return tr("Nothing can be removed from these results: an earlier "
+                  "version of Podbye made them, and its safety rules have "
+                  "changed since. Scan this location again first.")
     unchecked = getattr(scan_state, "restored_without_file_checks", None)
     if callable(unchecked) and unchecked() is True:
-        return tr("Rescan required: these saved results do not include the "
-                  "file checks cleanup needs.")
+        return tr("Nothing can be removed from saved results. Scan this "
+                  "location again first.")
     return ""

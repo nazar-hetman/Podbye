@@ -68,7 +68,7 @@ _CARE = (
     "Never recommend deletion solely because a file is small, old, or unfamiliar. "
     "Review personal documents unless explicit evidence shows they are disposable; "
     "metadata cannot establish contents or value. "
-    "Never judge from a date whether something is still used."
+    "Never judge use by dates."
 )
 
 # The quick answer is written from a name. On a folder called gstreamer it went

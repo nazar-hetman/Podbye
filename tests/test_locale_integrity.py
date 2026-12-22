@@ -127,16 +127,12 @@ def test_ukrainian_findings_names_the_persistent_cleanup_exclusion():
 def test_ukrainian_startups_uses_windows_startup_terms_not_internal_labels():
     data = json.loads((_locales_dir() / "uk.json").read_text(encoding="utf-8"))
     assert data["STARTUP INSPECTION"] == "ДЕТАЛІ АВТОЗАПУСКУ"
-    assert data["BOOT IMPACT"] == "ВПЛИВ НА ЗАПУСК"
     assert data["need review or are protected"] == (
         "потребують перевірки або захищені")
     assert data["User startup registry"] == (
         "Реєстр автозапуску поточного користувача")
     assert data["Scheduled task (logon)"] == (
         "Заплановане завдання (вхід у систему)")
-    # This is a recommendation reason for a Windows/vendor-owned entry, not
-    # Findings' Protected state: Startups cannot change Windows configuration.
-    assert data["SYSTEM-MANAGED"] == "КЕРУЄТЬСЯ СИСТЕМОЮ"
 
 
 def test_ukrainian_copy_names_the_actual_cleanup_and_startup_actions():

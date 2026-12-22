@@ -320,6 +320,15 @@ def test_the_preserved_rows_are_not_armable(panel):
         assert not widget._check.isVisibleTo(p)
 
 
+def test_the_preserved_rows_open_what_they_name(panel):
+    p = panel(*_split_case())
+    opened = []
+    p._drill_cb = opened.append
+    row = next(w for w in p._remain_row_pool if w.isVisibleTo(p) and w._drillable)
+    row.clicked.emit(row._key)
+    assert opened == [row._key] and row._key
+
+
 def test_the_split_and_the_sentence_agree(panel):
     """Both ask keeps_something_inside(), so they cannot disagree about
     whether anything is preserved."""

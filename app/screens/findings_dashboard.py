@@ -45,7 +45,7 @@ from app.models.risk import (
 from app.models.smart_entity import actionability_for_type
 from app.models.deletion_scope import deletion_scope_bytes, own_bytes
 from app.models.detail_actions import (
-    PRIMARY_OPEN_BIN, PRIMARY_RECYCLE,
+    PRIMARY_NONE, PRIMARY_OPEN_BIN, PRIMARY_SHOW_UNINSTALLER, PRIMARY_RECYCLE,
     PRIMARY_RECYCLE_PARTS, PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
     BinOutlook, bin_outlook, can_look_deeper, generated_parts,
     parts_to_remove, primary_action, rebuild_confirmed, refusal_text,
@@ -57,6 +57,8 @@ from app.models.entity_grouping import (group_entities, group_label,
                                         group_locations, location_label,
                                         owner_key)
 from app.models.reasons import translate_reason
+from app.models.bottom_line import (
+    AGREES, LESS_CAREFUL, MORE_CAREFUL, bottom_line, disagreement, verdict_help)
 from app.services.still_there import LAST_COPY, MISSING, OFFLINE
 from app.services.keep_list import (is_kept, kept_root_for, keep as keep_path,
                                     unkeep as unkeep_path, can_keep,
@@ -465,9 +467,6 @@ def _entity_activity_text(entity: dict) -> str:
     install_date = entity.get("install_date", "")
     if install_date:
         return tr("Installed {when}", when=install_date)
-    accessed = entity.get("last_access", "")
-    if accessed and accessed != "—":
-        return tr("Last active {when}", when=accessed)
     modified = entity.get("first_seen", "")
     if modified and modified != "—":
         return tr("Updated {when}", when=modified)
@@ -606,11 +605,9 @@ def _file_type_breakdown(paths: list, limit: int = 3) -> str:
 def _entity_scale_text(entity: dict) -> str:
     """"160.1 GB · 40,349 files · 4,344 folders · updated Aug 22".
 
-    "Last active" is only shown when it is a fact. NTFS last-access updates
-    are off by default on Windows — measured on the reporting machine,
-    ``fsutil`` reports DisableLastAccess=1 and 82% of entities have an access
-    time within a day of their modification time, median gap 0.0 days. Printing
-    it regardless dresses the modification date up as something it is not.
+    When it last changed, and nothing about use. "Last active" used to appear
+    where the access time was a week newer than the change. Windows does not
+    keep that time by default, and a backup or a virus scan moves it too.
     """
     if entity.get("gone"):
         return ""            # every figure here describes something that is gone
@@ -628,15 +625,7 @@ def _entity_scale_text(entity: dict) -> str:
                              singular="{n} file no longer there", n=missing))
 
     modified = entity.get("first_seen", "")
-    accessed = entity.get("last_access", "")
-    try:
-        gap_days = (float(entity.get("accessed", 0) or 0)
-                    - float(entity.get("modified", 0) or 0)) / 86400.0
-    except (TypeError, ValueError):
-        gap_days = 0.0
-    if accessed and accessed != "—" and gap_days > 7:
-        bits.append(tr("last active {when}", when=accessed))
-    elif modified and modified != "—":
+    if modified and modified != "—":
         bits.append(tr("updated {when}", when=modified))
     return " · ".join(b for b in bits if b)
 
@@ -1046,14 +1035,16 @@ def _verdict_caption(entity: dict) -> str:
     if entity.get("gone"):
         return ""
     if entity.get("is_group"):
-        counts = {}
+        counts, gone = {}, 0
         for part in entity.get("group_parts") or []:
             if part.get("gone"):
+                gone += 1
                 continue
             risk = normalize_risk(part.get("risk", "Review"))
             counts[risk] = counts.get(risk, 0) + 1
-        return " · ".join(f"{counts[risk]} {tr(risk).lower()}"
-                          for risk in RISK_ORDER if risk in counts)
+        said = [f"{counts[risk]} {tr(risk).lower()}"
+                for risk in RISK_ORDER if risk in counts]
+        return " · ".join(said + ([tr("{n} not found", n=gone)] if gone else []))
     # Kept is the user's own mark, not a verdict Podbye could be sure of. And
     # the score is about what kind of thing this is: beside Protected it read
     # "Confidence: uncertain", as if the protection were in doubt.
@@ -1061,9 +1052,7 @@ def _verdict_caption(entity: dict) -> str:
             or is_kept(entity.get("path", ""))):
         return ""
     if finding_case.not_identified(entity):
-        if _entity_is_single_file(entity) or entity.get("entity_type") == "loose_files":
-            return ""
-        return tr("Podbye could not identify this")
+        return ""            # the line under the name says so in words
     grade = _detection_confidence_text(entity)
     return tr("Confidence: {level}", level=grade.lower()) if grade else ""
 
@@ -2361,6 +2350,7 @@ class _PreallocDetailPanel(QWidget):
         self._blocked_cb = blocked_cb
         self._compact = compact
         self._primary = ""
+        self._stance = AGREES
         self._generated: list = []
         self._bin_outlook = BinOutlook()
         self._current_path: str = ""
@@ -2439,6 +2429,11 @@ class _PreallocDetailPanel(QWidget):
         facts = QVBoxLayout()
         facts.setSpacing(LINE_GAP)
         facts.addLayout(hdr)
+        # What this is to the reader and what to do next, in words. The rest of
+        # the panel is why. See app/models/bottom_line.py.
+        self._bottom_lbl = QLabel("")
+        self._bottom_lbl.setWordWrap(True)
+        facts.addWidget(self._bottom_lbl)
         self._kind_lbl = ElidedLabel("")
         facts.addWidget(self._kind_lbl)
         # Elided in the middle so the drive and the leaf both survive; the
@@ -2642,7 +2637,7 @@ class _PreallocDetailPanel(QWidget):
 
         # Podbye's own words are always on top, signed; the AI's half follows
         # under its own heading and never replaces them.
-        self._why_author = ElidedLabel(tr("Podbye rules"))
+        self._why_author = ElidedLabel(tr("Podbye's own rules, no AI"))
         self._why_author.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self._why_author.setMinimumWidth(24)
         self._ai_frame.add_header(self._ai_title, self._why_author)
@@ -2847,13 +2842,26 @@ class _PreallocDetailPanel(QWidget):
             self._windows_apps_cb()
         elif self._primary == PRIMARY_OPEN_BIN and self._open_bin_cb:
             self._open_bin_cb()
+        elif self._primary == PRIMARY_SHOW_UNINSTALLER:
+            self._open_cb(self._current_entity.get("own_uninstaller", ""))
 
     def _blocked_reason(self) -> str:
         return (self._blocked_cb() if self._blocked_cb else "") or ""
 
     def _decide_primary(self, entity: dict) -> str:
         """The headline action for *entity*. Read by the preview and the
-        buttons, so the two cannot describe different things."""
+        buttons, so the two cannot describe different things.
+
+        The rules decide which buttons there are. An AI answer that is more
+        careful than they are can only stop removal from being the suggestion.
+        """
+        lead = self._rules_lead(entity)
+        self._stance = disagreement(entity, lead, _entity_actionability(entity))
+        if self._stance == MORE_CAREFUL and lead in (PRIMARY_RECYCLE, PRIMARY_OPEN_BIN):
+            return PRIMARY_NONE
+        return lead
+
+    def _rules_lead(self, entity: dict) -> str:
         return primary_action(
             entity, destructive=self._destructive_action(entity),
             generated=len(self._generated),
@@ -2901,6 +2909,7 @@ class _PreallocDetailPanel(QWidget):
         label = {
             PRIMARY_WINDOWS_APPS: tr("Open Installed apps"),
             PRIMARY_OPEN_BIN: tr("Open Recycle Bin"),
+            PRIMARY_SHOW_UNINSTALLER: tr("Show its uninstaller"),
             PRIMARY_RECYCLE_PARTS: (
                 tr("Move parts to Recycle Bin") if not parts else
                 tr_count("Move {n} ticked parts to Recycle Bin · {size}", len(parts),
@@ -2931,6 +2940,24 @@ class _PreallocDetailPanel(QWidget):
             offered and not blocked and not refused and not nothing_ticked)
         lead = primary == PRIMARY_RECYCLE
         style_button(self._btn_recycle, "main" if lead else "danger")
+        style_button(self._btn_primary, "danger" if primary == PRIMARY_RECYCLE_PARTS
+                     and self._stance == MORE_CAREFUL else "main")
+        # What cannot be pressed must not be the widest thing on the panel.
+        for button in (self._btn_primary, self._btn_recycle, self._btn_uninstall):
+            self._action_stack.setAlignment(
+                button, Qt.AlignLeft if (blocked or refused) and destructive in (
+                    "recycle", "parts", "uninstall") and not (
+                    button is self._btn_primary and primary != PRIMARY_RECYCLE_PARTS)
+                else Qt.Alignment())
+        self._answers.set_stance(
+            tr("More careful than Podbye's own rules, so removing this is not "
+               "the suggested step any more.") if self._stance == MORE_CAREFUL else
+            tr("Less careful than Podbye's own rules. Podbye goes by its rules.")
+            if self._stance == LESS_CAREFUL else "")
+        self._bottom_lbl.setText(bottom_line(
+            entity, action=_entity_actionability(entity),
+            lead=self._rules_lead(entity), blocked=bool(blocked),
+            refused=refused, stance=self._stance) if entity else "")
         # The line belongs to the button under it. A warning about removal goes
         # above the removal button, not above whatever leads.
         about_removal = bool(blocked or refused)
@@ -2966,6 +2993,9 @@ class _PreallocDetailPanel(QWidget):
         elif primary == PRIMARY_WINDOWS_APPS:
             outcome = tr("Opens Windows' own list of installed apps. Podbye "
                          "removes nothing there.")
+        elif primary == PRIMARY_SHOW_UNINSTALLER:
+            outcome = tr("Opens its folder with the uninstaller selected. Podbye "
+                         "does not run it.")
         elif not offered:
             outcome = ""
         elif refused:
@@ -2985,7 +3015,8 @@ class _PreallocDetailPanel(QWidget):
         tone = "review" if blocked or refused else "text_dim"
         self._outcome_lbl.setStyleSheet(text_qss("note", tone))
         self._btn_recycle.setToolTip("" if primary not in (
-                PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS) or blocked or refused
+                PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
+                PRIMARY_SHOW_UNINSTALLER) or blocked or refused
                                      else tr(
             "Moves to the Recycle Bin. You can usually restore it from "
             "there, but Windows may remove old items when the bin is full."))
@@ -3591,7 +3622,7 @@ class _PreallocDetailPanel(QWidget):
         rows = [ContentRow(label=tr("Source and other project files"),
                            size_bytes=own_bytes(entity), named=True)]
         rows += [ContentRow(label=child.get("name", ""), named=True,
-                            path=child.get("path", ""),
+                            path=child.get("path", ""), key=item_key(child),
                             size_bytes=int(child.get("size_bytes", 0) or 0))
                  for child in child_entities(entity, world)
                  if child.get("path", "") not in shown]
@@ -3896,13 +3927,13 @@ class _PreallocDetailPanel(QWidget):
         self._sync_actions()
 
     def _on_content_clicked(self, key: str):
-        """Drilling into an item. Nothing else - see _on_content_ask."""
-        if not key:
-            return
-        from app.models.entity_contents import MODE_ITEMS
-        if self._contents is not None and self._contents.mode == MODE_ITEMS:
-            if self._drill_cb:
-                self._drill_cb(key)
+        """Drilling into an item. Nothing else - see _on_content_ask.
+
+        Only findings have a key, so a measured folder can never get here, and
+        a finding named under one opens like any other.
+        """
+        if key and self._drill_cb:
+            self._drill_cb(key)
 
     def _on_content_ask(self, path: str):
         """The row's Ask AI button. Never a bare click on the row.
@@ -3958,7 +3989,8 @@ class _PreallocDetailPanel(QWidget):
         for card in (self._ai_frame, self._action_card):
             card.restyle()
         for label, role in (
-                (self._name_lbl, "title"), (self._kind_lbl, "kind"),
+                (self._name_lbl, "title"), (self._bottom_lbl, "bottom"),
+                (self._kind_lbl, "kind"),
                 (self._path_lbl, "path"), (self._scale_lbl, "caption"),
                 (self._rec_text_lbl, "reason"), (self._rec_evidence_lbl, "advice"),
                 (self._scope_lbl, "note"),
@@ -4003,6 +4035,7 @@ class _PreallocDetailPanel(QWidget):
             normalize_risk(entity.get("risk", "Review")),
             entity.get("ai_status", "none"),
             entity.get("ai_explanation", ""),
+            entity.get("ai_advice", ""),
             entity.get("ai_error", ""),
             str(entity.get("ai_detailed") or ""),
             entity.get("uninstall_string", ""),
@@ -4062,6 +4095,10 @@ class _PreallocDetailPanel(QWidget):
             self._risk_badge.set_badge(tr("Kept").upper(), "locked")
         else:
             self._risk_badge.set_badge(tr(risk).upper(), _status_variant(risk))
+
+        self._risk_badge.setToolTip(
+            "" if entity.get("gone") else
+            verdict_help("Kept" if is_kept(path) else risk))
 
         # ── Identity: what is this? ──────────────────────────────
         # The one place the type is named.
@@ -4416,6 +4453,7 @@ class ThingRow(QFrame):
             self._risk_badge.set_badge(_gone_badge(parts[0]), "locked")
         else:
             self._risk_badge.set_badge(tr(risk), _status_variant(risk))
+            self._risk_badge.setToolTip(verdict_help(risk))
         self._meta_lbl.setText(thing.get("meta", ""))
         self._size_lbl.setText(_format_size(thing.get("size_bytes", 0)))
         self.refresh_armed()
@@ -5215,11 +5253,13 @@ class CategoryDetailView(QFrame):
 
     def _show_total(self):
         total_size = sum(e.get("size_bytes", 0) for e in self.entities)
+        n = getattr(self, "_found", 0) or len(self.entities)
+        # The size of what was loaded: the largest ones, so nearly all of it.
         self._stats_lbl.setText(tr_count(
-            "// {n} items · {size}", len(self.entities), singular="// {n} item · {size}",
-            n=len(self.entities), size=_format_size(total_size)))
+            "// {n:,} items · {size}", n, singular="// {n} item · {size}",
+            n=n, size=_format_size(total_size)))
 
-    def set_category(self, category: str, entities: list, cap_notice: str = ""):
+    def set_category(self, category: str, entities: list, total: int = 0):
         """Set the category and entities to display."""
         self._session_context = getattr(self._scan_state, "session_context", None)
         if self._session_context is not None:
@@ -5229,6 +5269,8 @@ class CategoryDetailView(QFrame):
         entities = [finding_case.prepare(entity) for entity in entities]
         self.category = category
         self.entities = entities
+        # How many the scan found, where that is more than were loaded.
+        self._found = max(total, len(entities))
         self._selected_key = ""
         self._update_selection_display()
         self._clear_detail_sidebar()
@@ -5259,11 +5301,10 @@ class CategoryDetailView(QFrame):
 
         self._model.set_entities(entities)
         self._rebuild_entity_rows()
-        if cap_notice:
-            self._cap_lbl.setText(f"[!]  {cap_notice}")
-            self._cap_lbl.setVisible(True)
-        else:
-            self._cap_lbl.setVisible(False)
+        left_out = self._found - len(entities)
+        self._cap_lbl.setText(tr(
+            "The {n:,} smallest items are not listed or searched here.", n=left_out))
+        self._cap_lbl.setVisible(left_out > 0)
         self._update_footer()
 
     def _on_model_data_changed(self, top_left, bottom_right, roles):
@@ -5323,11 +5364,13 @@ class CategoryDetailView(QFrame):
         self._update_footer()
 
     def _eligible_rows(self) -> set:
-        """Every filtered row a bulk action may arm.
+        """Every filtered row the one click may arm: what Podbye calls Safe.
 
-        Protected is Podbye's own refusal; Keep is the user's. Neither is ever
-        swept up by a bulk action, and Keep is checked live because the mark
-        can be made after the scan that produced these rows.
+        "Select all 4998" sat over a list that was mostly Review, where the
+        verdict on every row says to look first. One press cannot have looked.
+        Anything else is ticked on its own row, or thing by thing. Protected
+        and kept items are out as everywhere, and Keep is read live because the
+        mark can be made after the scan that produced these rows.
         """
         rows: set[int] = set()
         for proxy_row in range(self._proxy.rowCount()):
@@ -5336,7 +5379,8 @@ class CategoryDetailView(QFrame):
             entity = self._model.get_entity(src)
             if not entity:
                 continue
-            if not finding_case.can_tick(entity):
+            if (normalize_risk(entity.get("risk", "Review")) != "Safe"
+                    or not finding_case.can_tick(entity)):
                 continue
             rows.add(src)
         return rows
@@ -5357,8 +5401,9 @@ class CategoryDetailView(QFrame):
     def _refresh_select_all_label(self):
         """Say how many the button will arm, before it is pressed."""
         n = len(self._eligible_rows())
-        self._btn_select_all.setText(tr("Select all {n}", n=n) if n
-                                     else tr("Select all"))
+        self._btn_select_all.setText(
+            tr_count("Select {n:,} safe items", n, singular="Select {n} safe item", n=n)
+            if n else tr("No safe items to select"))
         self._btn_select_all.setEnabled(bool(n))
 
     def _on_sort_changed(self, index: int):
@@ -5377,8 +5422,8 @@ class CategoryDetailView(QFrame):
         show_footer = has_search or has_filter or visible != total
         self._footer_lbl.setVisible(show_footer)
         if show_footer:
-            self._footer_lbl.setText(tr("Showing {visible:,} of {total:,} items",
-                                        visible=visible, total=total))
+            self._footer_lbl.setText(tr("{visible:,} match your search and filters",
+                                        visible=visible))
 
     def _refresh_risk_chip_styles(self):
         """Uniform industrial chips — active shows the muted status accent,
@@ -6167,8 +6212,8 @@ class CategoryDetailView(QFrame):
         shown = len(things)
         if total_things > shown:
             self._list_count_lbl.setText(tr(
-                "// showing {shown:,} of {total:,} — search or filter to narrow",
-                shown=shown, total=total_things))
+                "// first {shown:,} shown — search or filter for the rest",
+                shown=shown))
         else:
             self._list_count_lbl.setText(
                 tr("// {n:,} visible", n=shown) if shown == visible
@@ -6699,6 +6744,10 @@ class LoadingStateWidget(QFrame):
         self._stat_coverage.setText(f"{coverage_pct}%")
 
 
+# Clear space under the strips above the results.
+NOTICE_GAP = 14
+
+
 class PartialResultsNotice(QFrame):
     """A persistent line saying the map on screen is incomplete.
 
@@ -7023,7 +7072,16 @@ class FindingsDashboard(QWidget):
         self._partial_notice = PartialResultsNotice(
             on_resume=self._on_resume_analysis)
         self._partial_notice.setVisible(False)
-        self._main_layout.addWidget(self._partial_notice)
+        # The strips own the space under them, so no view has to leave room for
+        # a strip it does not know about. The overview left none, and "Browse
+        # by folder" sat against the banner.
+        self._notices = QWidget()
+        notices = QVBoxLayout(self._notices)
+        notices.setContentsMargins(0, 0, 0, NOTICE_GAP)
+        notices.setSpacing(0)
+        notices.addWidget(self._partial_notice)
+        self._notices.setVisible(False)
+        self._main_layout.addWidget(self._notices)
 
         # Results an older classifier made, which could not be migrated, can
         # be browsed but not cleaned from. Said here, before a cleanup is
@@ -7045,7 +7103,7 @@ class FindingsDashboard(QWidget):
         self._btn_scan_again.clicked.connect(self.navigate_to_analyze.emit)
         _on_row.addWidget(self._btn_scan_again, alignment=Qt.AlignVCenter)
         self._outdated_notice.setVisible(False)
-        self._main_layout.addWidget(self._outdated_notice)
+        notices.addWidget(self._outdated_notice)
 
         # Stacked widget for view switching
         self._stack = QStackedWidget()
@@ -7249,6 +7307,7 @@ class FindingsDashboard(QWidget):
             elif no_checks:
                 self._outdated_text.setText(unchecked_results_message())
             outdated.setVisible(stale_rules or no_checks)
+        self._notices.setVisible(show or outdated is not None and not outdated.isHidden())
 
     def _on_view_partial_results(self):
         """Open the ordinary Findings views over what the stopped run found."""
@@ -7379,9 +7438,7 @@ class FindingsDashboard(QWidget):
 
     def _show_category(self, category: str):
         entities, total = self._get_entities_for_category(category)
-        cap = self._ENTITY_CAP
-        cap_notice = f"Showing {cap:,} of {total:,} — use Analyze for the full list." if total > cap else ""
-        self._category_view.set_category(category, entities, cap_notice=cap_notice)
+        self._category_view.set_category(category, entities, total)
         self._stack.setCurrentWidget(self._category_view)
         # This view is reused across categories. Reset only on navigation;
         # background refreshes of the current category keep normal scrolling.
@@ -7585,7 +7642,9 @@ class FindingsDashboard(QWidget):
         return categories
 
     # Maximum entities to load into the table — prevents OOM on scans with millions of files.
-    _ENTITY_CAP = 5_000
+    # A whole-drive smart scan holds about 10,000 items, so it is reached only
+    # by the raw file list. The rows drawn are limited separately.
+    _ENTITY_CAP = 10_000
 
     def _get_entities_for_category(self, category: str) -> tuple[list, int]:
         """Return (capped_entities, total_count) for the given category."""

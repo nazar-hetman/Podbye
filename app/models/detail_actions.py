@@ -15,6 +15,7 @@ import os
 from dataclasses import dataclass
 
 from app.models.deletion_scope import deletion_scope_bytes, file_paths_of
+from app.models.finding_case import PROGRAM_TYPES
 from app.models.risk import normalize_risk
 
 # ── the headline action ───────────────────────────────────────────
@@ -26,6 +27,7 @@ PRIMARY_REVIEW_PARTS = "review_parts"
 PRIMARY_UNINSTALL = "uninstall"
 PRIMARY_WINDOWS_APPS = "windows_apps"
 PRIMARY_OPEN_BIN = "open_bin"
+PRIMARY_SHOW_UNINSTALLER = "show_uninstaller"
 
 
 def primary_action(entity: dict, *, destructive: str, generated: int = 0,
@@ -52,6 +54,11 @@ def primary_action(entity: dict, *, destructive: str, generated: int = 0,
         return PRIMARY_WINDOWS_APPS
     if destructive != "recycle":
         return PRIMARY_NONE
+    if entity.get("entity_type") in PROGRAM_TYPES:
+        # Never the Recycle Bin for a whole program, not even one marked
+        # Optional: its folder may hold settings or work, and what the rest of
+        # Windows knows about it stays behind. The button is still there.
+        return PRIMARY_SHOW_UNINSTALLER if entity.get("own_uninstaller") else PRIMARY_NONE
     if files_chosen and not bin_fit:
         # Ticking files in the list is the review, and it is an explicit choice.
         return PRIMARY_RECYCLE
