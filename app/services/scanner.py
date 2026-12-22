@@ -306,7 +306,11 @@ class ScanWorker(QThread):
                                     batch.append(vcs_finding)
                                     self._scanned += 1
                                 continue
+                            # Only a folder with a reparse tag can lead to
+                            # another volume, and the listing already says
+                            # whether it has one.
                             if (self._root_devs is not None
+                                    and self._may_cross(entry)
                                     and self._crosses_volume(entry.path)):
                                 # Different drive/volume (mounted disk, junction
                                 # to another volume) — don't descend unless the
@@ -544,6 +548,13 @@ class ScanWorker(QThread):
                 except OSError:
                     continue
         return total, files
+
+    @staticmethod
+    def _may_cross(entry) -> bool:
+        try:
+            return bool(getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 1))
+        except OSError:
+            return True
 
     def _crosses_volume(self, path: str) -> bool:
         """True if *path* sits on a volume that was not one of the scan roots.

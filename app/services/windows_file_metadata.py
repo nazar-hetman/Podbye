@@ -15,6 +15,9 @@ _query.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint
 _query.restype = ctypes.c_int
 # FILE_ID_EXTD_DIR_INFO, up to the variable-length UTF-16 file name.
 _HEADER = struct.Struct("<II6q4I16s")
+# FILE_ID_BOTH_DIR_INFO: the older form, which exFAT answers and the one above
+# it does not. Its 24 skipped bytes are the 8.3 name.
+_OLD_HEADER = struct.Struct("<II6q3IBx24x2xq")
 _FLAGS = win32file.FILE_FLAG_OPEN_REPARSE_POINT | win32file.FILE_FLAG_BACKUP_SEMANTICS
 _EPOCH = 116444736000000000
 
@@ -28,7 +31,29 @@ def directory_metadata(directory, cancelled):
     Return name -> (file ID, creation ns, write ns, size, attributes, change ticks).
     An unsupported query or cache miss uses the individual file path instead.
     """
+    result = _read_directory(directory, cancelled, 19)      # FileIdExtdDirectoryInfo
+    if result is not None:
+        return result
+    result = _read_directory(directory, cancelled, 10)      # FileIdBothDirectoryInfo
+    if not result:
+        return {}
+    # exFAT keeps no change time. Its listing repeats the write time there and
+    # an open file reports 0, which is what cleanup compares with later. One
+    # file tells whether that holds here; anything else is read file by file.
+    try:
+        if file_change_time(os.path.join(directory, next(iter(result)))) != 0:
+            return {}
+    except OSError:
+        return {}
+    return {name: (*record[:5], 0) for name, record in result.items()}
+
+
+def _read_directory(directory, cancelled, query):
+    """One directory listing, {} when it cannot be used, or None when this
+    volume does not answer *query* at all."""
     result = {}
+    header = _HEADER if query == 19 else _OLD_HEADER
+    answered = False
     try:
         handle = win32file.CreateFile(directory, 1, 7, None, win32con.OPEN_EXISTING, _FLAGS, None)
         try:
@@ -40,19 +65,24 @@ def directory_metadata(directory, cancelled):
                 data = _buffers.data = ctypes.create_string_buffer(65536)
             block = memoryview(data).cast("B")
             while len(result) < 32768 and not cancelled():
-                if not _query(int(handle), 19, data, len(data)):  # FileIdExtdDirectoryInfo
+                if not _query(int(handle), query, data, len(data)):
+                    if not answered:
+                        return None
                     break
+                answered = True
                 offset = 0
                 while True:
-                    (step, _, birth, _, write, change, size, _, attrs, length,
-                     _, _, file_id) = _HEADER.unpack_from(block, offset)
-                    start = offset + _HEADER.size
+                    fields = header.unpack_from(block, offset)
+                    step, _, birth, _, write, change, size, _, attrs, length = fields[:10]
+                    file_id = fields[-1]
+                    start = offset + header.size
                     end = start + length
                     if not length or length % 2 or end > len(block):
                         return {}
                     if not attrs & win32con.FILE_ATTRIBUTE_DIRECTORY:
                         name = bytes(block[start:end]).decode("utf-16-le", "surrogatepass")
-                        result[name] = (int.from_bytes(file_id, "little"),
+                        result[name] = (int.from_bytes(file_id, "little") if query == 19
+                                        else file_id & 0xFFFFFFFFFFFFFFFF,
                                         (birth - _EPOCH) * 100, (write - _EPOCH) * 100,
                                         size, attrs, change)
                     if not step:
