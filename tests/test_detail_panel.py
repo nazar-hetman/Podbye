@@ -205,22 +205,40 @@ BIG_FILE = _entity(path="C:/none/big.iso", name="big.iso", is_dir=False,
                    size_bytes=5 * GB)
 
 
-def test_an_oversized_file_says_it_will_be_deleted_for_good(panel, small_bin, qapp):
+def test_an_oversized_file_stays_and_the_bin_is_offered(panel, small_bin, qapp):
+    """Nothing in this flow deletes for good, however large the item is."""
     panel.populate(BIG_FILE)
     qapp.processEvents()
-    assert panel._btn_recycle.text().startswith("Delete permanently…")
-    assert "deleted permanently" in panel._outcome_lbl.text()
-    assert "restore it from" not in panel._outcome_lbl.text()
-    assert _above(panel, panel._btn_primary, panel._outcome_lbl)
+    assert panel._btn_recycle.text().startswith("Move to Recycle Bin")
+    assert not panel._btn_recycle.isEnabled()
+    assert "will not move it" in panel._outcome_lbl.text()
     assert _above(panel, panel._outcome_lbl, panel._btn_recycle), (
-        "the warning sits on the button it is about")
-    assert panel._primary != da.PRIMARY_RECYCLE
+        "the reason sits on the button it is about")
+    assert panel._primary == da.PRIMARY_OPEN_BIN
+    assert panel._btn_primary.text() == "Open Recycle Bin"
 
 
 def test_an_oversized_folder_is_refused_not_destroyed(panel, small_bin):
     panel.populate(_entity(size_bytes=5 * GB))
     assert not panel._btn_recycle.isEnabled()
-    assert "will not remove it in one go" in panel._outcome_lbl.text()
+    assert "will not move it in one go" in panel._outcome_lbl.text()
+
+
+@pytest.mark.parametrize("refusal", ["bin_disabled", "policy_unknown"])
+def test_a_bin_that_is_off_or_unreadable_moves_nothing(panel, monkeypatch, refusal):
+    monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
+        max_bytes=None, refuses=lambda _size: refusal))
+    panel.populate(_entity(size_bytes=5))
+    assert not panel._btn_recycle.isEnabled()
+    assert "Properties" in panel._outcome_lbl.text()
+    assert "restore it from" not in panel._outcome_lbl.text()
+
+
+def test_protection_is_said_and_size_is_not(panel, small_bin):
+    """Protection outranks size: no bin talk, no button, no way around it."""
+    panel.populate(dict(BIG_FILE, risk="Protected", actionability="protected"))
+    assert panel._btn_recycle.isHidden() and panel._btn_primary.isHidden()
+    assert "Recycle Bin" not in panel._outcome_lbl.text()
 
 
 @pytest.fixture
@@ -238,23 +256,59 @@ def view(qapp, monkeypatch):
     qapp.processEvents()
 
 
-@pytest.mark.parametrize("answer,runs", [(QMessageBox.No, 0), (QMessageBox.Yes, 1)])
-def test_an_oversized_file_needs_a_confirm(view, small_bin, monkeypatch, answer, runs):
-    asked = []
+@pytest.fixture
+def real_run(qapp, monkeypatch):
+    """The view with its own cleanup entry point, stopped before the dialog."""
+    v = fd.CategoryDetailView()
+    v._app_index_cache = {}
+    context = ("s1", 1)
+    v._scan_state = SimpleNamespace(
+        session_context=context, classifier_is_current=lambda: True,
+        results_age_seconds=lambda _now=None: 60)
+    v._session_context = context
+    v.opened, v.told = [], []
+
+    class Dialog:
+        def __init__(self, items, **_kw):
+            v.opened.append(items)
+
+        def exec(self):
+            return 0
+
+        def cleanup_result(self):
+            return None
+    monkeypatch.setattr(fd, "CleanupConfirmDialog", Dialog)
     monkeypatch.setattr(QMessageBox, "question",
-                        lambda *args: asked.append(args) or answer)
-    view._show_selected_cleanup(BIG_FILE)
-    assert len(view.cleaned) == runs
-    assert len(asked) == 1
-    assert "cannot be restored" in asked[0][2]
-    assert asked[0][-1] == QMessageBox.No, "the safe answer is the default"
+                        lambda *a: pytest.fail("a question can be answered yes"))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: v.told.append(a[2]))
+    v.item = lambda **over: _entity(_session_context=context, **over)
+    yield v
+    v.stop_background_work()
+    v.close()
+    v.deleteLater()
+    qapp.processEvents()
 
 
-def test_an_item_that_fits_is_not_asked_about_twice(view, small_bin, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "question",
-                        lambda *a: pytest.fail("asked for nothing"))
-    view._show_selected_cleanup(_entity(size_bytes=10))
-    assert len(view.cleaned) == 1
+def test_an_item_the_bin_refuses_is_reported_not_deleted(real_run, small_bin):
+    real_run._show_selected_cleanup(real_run.item(size_bytes=5 * GB))
+    assert real_run.opened == []
+    assert len(real_run.told) == 1 and real_run.told[0].startswith("Nothing was moved.")
+
+
+def test_items_too_large_together_are_refused_whichever_button_was_pressed(
+        real_run, small_bin):
+    """Each fits. Moved in turn, the last would push the first out for good."""
+    items = [real_run.item(path=f"C:/none/{n}", size_bytes=GB) for n in "ab"]
+    assert not real_run._run_cleanup(items)
+    assert real_run.opened == [] and "Choose fewer" in real_run.told[0]
+    assert not real_run._run_cleanup(items[:1])
+    assert real_run.opened == [items[:1]] and len(real_run.told) == 1
+
+
+def test_the_cleanup_dialog_offers_no_permanent_deletion():
+    from app.screens.cleanup_dialog import CleanupConfirmDialog
+    assert not hasattr(CleanupConfirmDialog, "_review_permanent")
+    assert not hasattr(fd.CategoryDetailView, "_confirm_permanent")
 
 
 # ── opening the generated parts ───────────────────────────────────

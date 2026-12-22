@@ -1381,8 +1381,6 @@
   "Remote-access service — disable only if you never connect to this PC remotely": "Usługa zdalnego dostępu — wyłącz tylko, jeśli nigdy nie łączysz się z tym komputerem zdalnie",
   "Can be rebuilt": "Można odtworzyć",
   "Confidence: {level}": "Pewność: {level}",
-  "Delete permanently?": "Usunąć trwale?",
-  "Delete permanently…": "Usuń trwale…",
   "Detailed look": "Dokładniejsza analiza",
   "Generated parts": "Wygenerowane części",
   "It opens only when you start it. Turning it on restores the entry exactly as it was.": "Otwiera się tylko wtedy, gdy sam go uruchomisz. Włączenie przywraca wpis dokładnie w poprzedniej postaci.",
@@ -1450,7 +1448,6 @@
   "Look inside before removing anything.": "Zajrzyj do środka, zanim coś usuniesz.",
   "Make sure the originals still exist before removing them.": "Przed usunięciem upewnij się, że oryginały nadal istnieją.",
   "Make sure you no longer need what is packed in them.": "Upewnij się, że ich zawartość nie jest już potrzebna.",
-  "More than the Recycle Bin can hold": "Więcej, niż mieści Kosz",
   "Move parts to Recycle Bin": "Przenieś części do Kosza",
   "Move selected to Recycle Bin": "Przenieś wybrane do Kosza",
   "Move {n} safe parts to Recycle Bin · {size}": "Bezpieczne części do Kosza: {n} · {size}",
@@ -1523,5 +1520,15 @@
   "{n:,} files.__one": "plików: {n:,}",
   "{n:,} folders.__one": "folderów: {n:,}",
   "{n} more, deeper inside": "jeszcze {n}, głębiej w środku",
-  "{n} items.__one": "elementy: {n}"
+  "{n} items.__one": "elementy: {n}",
+  "Open Recycle Bin": "Otwórz Kosz",
+  "Windows did not open the Recycle Bin.": "System Windows nie otworzył Kosza.",
+  "Nothing was moved": "Nic nie przeniesiono",
+  "Nothing was moved.": "Nic nie przeniesiono.",
+  "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it. You can raise the limit in the bin's Properties.": "Większe, niż mieści Kosz tego dysku ({limit}), więc Podbye tego nie przeniesie. Limit można zwiększyć we właściwościach Kosza.",
+  "This folder is larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it in one go. Remove smaller parts inside it instead.": "Ten folder jest większy, niż mieści Kosz tego dysku ({limit}), więc Podbye nie przeniesie go za jednym razem. Usuń mniejsze części w środku.",
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Razem są większe, niż mieści Kosz tego dysku ({limit}). Wybierz mniej i usuwaj partiami.",
+  "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "Kosz jest wyłączony dla tego dysku, więc Podbye niczego z niego nie usunie. Można go włączyć we właściwościach Kosza.",
+  "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye nie mógł odczytać ustawień Kosza tego dysku, więc tego nie przeniesie. Ustaw własny rozmiar we właściwościach Kosza i spróbuj ponownie.",
+  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye może używać Kosza tylko na dyskach NTFS, więc tego nie przeniesie."
 }

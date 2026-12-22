@@ -1371,8 +1371,6 @@
   "Remote-access service — disable only if you never connect to this PC remotely": "Servicio de acceso remoto: desactívelo solo si nunca se conecta a este equipo de forma remota",
   "Can be rebuilt": "Se puede regenerar",
   "Confidence: {level}": "Confianza: {level}",
-  "Delete permanently?": "¿Eliminar definitivamente?",
-  "Delete permanently…": "Eliminar definitivamente…",
   "Detailed look": "Análisis detallado",
   "Generated parts": "Partes generadas",
   "It opens only when you start it. Turning it on restores the entry exactly as it was.": "Solo se abre cuando usted lo inicia. Al activarlo, la entrada se restaura exactamente como estaba.",
@@ -1440,7 +1438,6 @@
   "Look inside before removing anything.": "Mira dentro antes de quitar nada.",
   "Make sure the originals still exist before removing them.": "Asegúrate de que los originales aún existen antes de quitarlas.",
   "Make sure you no longer need what is packed in them.": "Asegúrate de que ya no necesitas lo que contienen.",
-  "More than the Recycle Bin can hold": "Más de lo que cabe en la Papelera",
   "Move parts to Recycle Bin": "Mover partes a la Papelera",
   "Move selected to Recycle Bin": "Mover selección a la Papelera",
   "Move {n} safe parts to Recycle Bin · {size}": "Mover {n} partes seguras a la Papelera · {size}",
@@ -1513,5 +1510,15 @@
   "{n:,} files.__one": "{n:,} archivo",
   "{n:,} folders.__one": "{n:,} carpeta",
   "{n} more, deeper inside": "{n} más, a mayor profundidad",
-  "{n} items.__one": "{n} elemento"
+  "{n} items.__one": "{n} elemento",
+  "Open Recycle Bin": "Abrir la Papelera",
+  "Windows did not open the Recycle Bin.": "Windows no abrió la Papelera.",
+  "Nothing was moved": "No se movió nada",
+  "Nothing was moved.": "No se movió nada.",
+  "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it. You can raise the limit in the bin's Properties.": "Es mayor de lo que cabe en la Papelera de esta unidad ({limit}), así que Podbye no lo moverá. Puedes subir el límite en las Propiedades de la Papelera.",
+  "This folder is larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it in one go. Remove smaller parts inside it instead.": "Esta carpeta es mayor de lo que cabe en la Papelera de esta unidad ({limit}), así que Podbye no la moverá de una vez. Quita partes más pequeñas de su interior.",
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Juntos superan lo que cabe en la Papelera de esta unidad ({limit}). Elige menos y quítalos por turnos.",
+  "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "La Papelera está desactivada en esta unidad, así que Podbye no quitará nada de ella. Puedes activarla en las Propiedades de la Papelera.",
+  "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye no pudo leer la configuración de la Papelera de esta unidad, así que no moverá esto. Define un tamaño personalizado en las Propiedades de la Papelera e inténtalo de nuevo.",
+  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye solo puede usar la Papelera en unidades NTFS, así que no moverá esto."
 }

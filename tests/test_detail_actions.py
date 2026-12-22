@@ -33,7 +33,8 @@ def _entity(**over):
     ({"risk": "Review", "entity_type": "dev_project"}, {}, da.PRIMARY_NONE),
     # Whatever it is rated, a project is never one click from the bin.
     ({"risk": "Safe", "entity_type": "dev_project"}, {}, da.PRIMARY_NONE),
-    ({"risk": "Safe"}, {"bin_fit": da.PERMANENT_TOO_LARGE}, da.PRIMARY_NONE),
+    ({"risk": "Safe"}, {"bin_fit": da.TOO_LARGE}, da.PRIMARY_OPEN_BIN),
+    ({"risk": "Review"}, {"bin_fit": da.TOO_LARGE}, da.PRIMARY_NONE),
     ({"risk": "Safe"}, {"bin_fit": da.FOLDER_TOO_LARGE}, da.PRIMARY_NONE),
     # Ticking files is the review.
     ({"risk": "Review"}, {"files_chosen": True}, da.PRIMARY_RECYCLE),
@@ -88,24 +89,62 @@ def bin_says(monkeypatch):
 
 @pytest.mark.parametrize("refusal,entity,expected", [
     ("", {}, da.FITS),
-    ("too_large", {"is_dir": False}, da.PERMANENT_TOO_LARGE),
+    ("too_large", {"is_dir": False}, da.TOO_LARGE),
     ("too_large", {"path": "C:/a.iso", "removable_file_paths": ["C:/a.iso"]},
-     da.PERMANENT_TOO_LARGE),
-    ("bin_disabled", {}, da.PERMANENT_BIN_OFF),
-    # Cleanup refuses an oversized folder and never offers to destroy it.
+     da.TOO_LARGE),
+    ("bin_disabled", {}, da.BIN_OFF),
     ("too_large", {}, da.FOLDER_TOO_LARGE),
-    ("bin_disabled", {"contained_paths": ["C:/thing/x"]}, da.REFUSED),
-    ("too_large", {"is_dir": False, "cloud_sync_provider": "OneDrive"}, da.REFUSED),
-    # Judged file by file during cleanup, so no single answer here.
-    ("too_large", {"removable_file_paths": ["C:/thing/a", "C:/thing/b"]}, da.FITS),
-    ("too_large", {"entity_type": "duplicate_group"}, da.FITS),
-    ("policy_unknown", {}, da.FITS),
+    ("too_large", {"removable_file_paths": ["C:/thing/a", "C:/thing/b"]},
+     da.TOGETHER_TOO_LARGE),
+    ("too_large", {"entity_type": "duplicate_group"}, da.TOGETHER_TOO_LARGE),
+    # Not knowing is not a fit. It used to look exactly like one.
+    ("policy_unknown", {}, da.BIN_UNKNOWN),
 ])
 def test_what_the_bin_would_do(bin_says, refusal, entity, expected):
     bin_says(refusal)
     outlook = da.bin_outlook(_entity(**entity))
     assert outlook.fit == expected
-    assert outlook.permanent == (expected in da.PERMANENT_FITS)
+    assert outlook.refused == (expected != da.FITS)
+    text = da.refusal_text(outlook)
+    assert bool(text) == outlook.refused
+    assert "permanent" not in text.lower()
+
+
+def test_a_drive_podbye_cannot_recycle_on_is_not_a_fit(bin_says, monkeypatch):
+    bin_says("")
+    monkeypatch.setattr(da, "_supported_filesystem", lambda _p: False)
+    assert da.bin_outlook(_entity()).fit == da.UNSUPPORTED
+
+
+def test_each_drive_has_a_bin_of_its_own(monkeypatch):
+    """One limit was read from the first item and applied to all of them."""
+    limits = {"c:": 3 * GB, "d:": GB}
+    monkeypatch.setattr(da, "_policy", lambda p: SimpleNamespace(
+        max_bytes=limits[p[:2].lower()],
+        refuses=lambda size: "too_large" if size > limits[p[:2].lower()] else ""))
+    on_c = [_entity(path=f"C:/{n}", size_bytes=GB) for n in "abc"]
+    on_d = _entity(path="D:/x", size_bytes=GB)
+    assert not da.together_outlook([*on_c, on_d]).refused
+    outlook = da.together_outlook([*on_c, on_d, _entity(path="D:/y", size_bytes=1)])
+    assert (outlook.fit, outlook.limit_bytes) == (da.TOGETHER_TOO_LARGE, GB)
+
+
+def test_copies_of_a_duplicate_are_weighed_on_their_own_drives(monkeypatch):
+    monkeypatch.setattr(da, "_policy", lambda p: SimpleNamespace(
+        max_bytes=GB, refuses=lambda size: "too_large" if size > GB else ""))
+    paths = ["C:/a", "D:/a"]
+    copies = _entity(entity_type="duplicate_group", removable_duplicate_paths=paths,
+                     duplicate_locations=[{"path": p, "size_bytes": GB} for p in paths])
+    assert not da.bin_outlook(copies).refused
+
+
+def test_an_item_the_bin_refuses_does_not_count_against_the_others(monkeypatch):
+    """Cleanup keeps it on disk, so it pushes nothing out."""
+    monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
+        max_bytes=GB, refuses=lambda size: "too_large" if size > GB else ""))
+    big, small = _entity(path="C:/big", size_bytes=9 * GB), _entity(path="C:/s", size_bytes=5)
+    assert not da.together_outlook([big, small]).refused
+    assert da.together_outlook([big]).fit == da.FOLDER_TOO_LARGE
 
 
 def test_the_bin_is_asked_about_what_would_really_move(monkeypatch):
@@ -121,7 +160,7 @@ def test_an_unreadable_policy_promises_nothing_and_does_not_raise(monkeypatch):
     def broken(_path):
         raise OSError("no registry")
     monkeypatch.setattr(da, "_policy", broken)
-    assert da.bin_outlook(_entity()).fit == da.FITS
+    assert da.bin_outlook(_entity()).fit == da.BIN_UNKNOWN
 
 
 # ── generated parts ───────────────────────────────────────────────

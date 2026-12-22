@@ -1356,8 +1356,6 @@
   "Remote-access service — disable only if you never connect to this PC remotely": "Fernzugriffsdienst — nur deaktivieren, wenn Sie nie aus der Ferne auf diesen PC zugreifen",
   "Can be rebuilt": "Kann neu erzeugt werden",
   "Confidence: {level}": "Sicherheit: {level}",
-  "Delete permanently?": "Endgültig löschen?",
-  "Delete permanently…": "Endgültig löschen…",
   "Detailed look": "Genauer ansehen",
   "Generated parts": "Generierte Teile",
   "It opens only when you start it. Turning it on restores the entry exactly as it was.": "Es startet nur, wenn Sie es selbst öffnen. Beim Einschalten wird der Eintrag genau wie zuvor wiederhergestellt.",
@@ -1425,7 +1423,6 @@
   "Look inside before removing anything.": "Sehen Sie hinein, bevor Sie etwas entfernen.",
   "Make sure the originals still exist before removing them.": "Prüfen Sie vor dem Entfernen, ob die Originale noch da sind.",
   "Make sure you no longer need what is packed in them.": "Prüfen Sie, ob Sie den Inhalt nicht mehr brauchen.",
-  "More than the Recycle Bin can hold": "Mehr, als der Papierkorb fasst",
   "Move parts to Recycle Bin": "Teile in den Papierkorb",
   "Move selected to Recycle Bin": "Auswahl in den Papierkorb",
   "Move {n} safe parts to Recycle Bin · {size}": "{n} sichere Teile in den Papierkorb · {size}",
@@ -1498,5 +1495,15 @@
   "{n:,} files.__one": "{n:,} Datei",
   "{n:,} folders.__one": "{n:,} Ordner",
   "{n} more, deeper inside": "{n} weitere, tiefer im Ordner",
-  "{n} items.__one": "{n} Element"
+  "{n} items.__one": "{n} Element",
+  "Open Recycle Bin": "Papierkorb öffnen",
+  "Windows did not open the Recycle Bin.": "Windows hat den Papierkorb nicht geöffnet.",
+  "Nothing was moved": "Nichts wurde verschoben",
+  "Nothing was moved.": "Es wurde nichts verschoben.",
+  "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it. You can raise the limit in the bin's Properties.": "Größer, als der Papierkorb dieses Laufwerks fasst ({limit}). Podbye verschiebt es daher nicht. Das Limit lässt sich in den Eigenschaften des Papierkorbs erhöhen.",
+  "This folder is larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it in one go. Remove smaller parts inside it instead.": "Dieser Ordner ist größer, als der Papierkorb dieses Laufwerks fasst ({limit}). Podbye verschiebt ihn daher nicht auf einmal. Entfernen Sie stattdessen kleinere Teile darin.",
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Zusammen sind sie größer, als der Papierkorb dieses Laufwerks fasst ({limit}). Wählen Sie weniger aus und entfernen Sie sie nacheinander.",
+  "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "Für dieses Laufwerk ist der Papierkorb ausgeschaltet. Podbye entfernt daher nichts davon. Einschalten können Sie ihn in den Eigenschaften des Papierkorbs.",
+  "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye konnte die Papierkorb-Einstellungen dieses Laufwerks nicht lesen und verschiebt es daher nicht. Legen Sie in den Eigenschaften des Papierkorbs eine benutzerdefinierte Größe fest und versuchen Sie es erneut.",
+  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye kann den Papierkorb nur auf NTFS-Laufwerken nutzen und verschiebt dies daher nicht."
 }

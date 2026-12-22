@@ -1628,8 +1628,6 @@
   "Remote-access service — disable only if you never connect to this PC remotely": "Служба віддаленого доступу — вимикайте, лише якщо ніколи не підключаєтеся до цього ПК віддалено",
   "Can be rebuilt": "Можна відновити",
   "Confidence: {level}": "Впевненість: {level}",
-  "Delete permanently?": "Видалити остаточно?",
-  "Delete permanently…": "Видалити остаточно…",
   "Detailed look": "Докладніше",
   "Generated parts": "Згенеровані частини",
   "It opens only when you start it. Turning it on restores the entry exactly as it was.": "Програма відкривається, лише коли ви самі її запускаєте. Увімкнення поверне запис точно таким, як був.",
@@ -1696,7 +1694,6 @@
   "Look inside before removing anything.": "Загляньте всередину, перш ніж щось вилучати.",
   "Make sure the originals still exist before removing them.": "Перш ніж вилучати, переконайтеся, що оригінали ще існують.",
   "Make sure you no longer need what is packed in them.": "Переконайтеся, що запаковане в них вам більше не потрібне.",
-  "More than the Recycle Bin can hold": "Більше, ніж уміщує Кошик",
   "Move parts to Recycle Bin": "Перемістити частини до Кошика",
   "Move selected to Recycle Bin": "Вибране — до Кошика",
   "Move {n} safe parts to Recycle Bin · {size}": "Безпечні частини до Кошика: {n} · {size}",
@@ -1769,5 +1766,15 @@
   "{n:,} files.__one": "файлів: {n:,}",
   "{n:,} folders.__one": "тек: {n:,}",
   "{n} more, deeper inside": "ще {n}, глибше всередині",
-  "{n} items.__one": "{n} елемент"
+  "{n} items.__one": "{n} елемент",
+  "Open Recycle Bin": "Відкрити Кошик",
+  "Windows did not open the Recycle Bin.": "Windows не відкрила Кошик.",
+  "Nothing was moved": "Нічого не переміщено",
+  "Nothing was moved.": "Нічого не переміщено.",
+  "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it. You can raise the limit in the bin's Properties.": "Більше, ніж уміщує Кошик цього диска ({limit}), тож Podbye не переміщуватиме. Ліміт можна збільшити у властивостях Кошика.",
+  "This folder is larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it in one go. Remove smaller parts inside it instead.": "Ця тека більша, ніж уміщує Кошик цього диска ({limit}), тож Podbye не переміщуватиме її одразу. Вилучайте менші частини всередині.",
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Разом вони більші, ніж уміщує Кошик цього диска ({limit}). Виберіть менше й вилучайте почергово.",
+  "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "Для цього диска Кошик вимкнено, тож Podbye нічого з нього не вилучатиме. Увімкнути його можна у властивостях Кошика.",
+  "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye не зміг прочитати налаштування Кошика для цього диска, тож не переміщуватиме це. Задайте власний розмір у властивостях Кошика й спробуйте знову.",
+  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye працює з Кошиком лише на дисках NTFS, тож не переміщуватиме це."
 }

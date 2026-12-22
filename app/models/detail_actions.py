@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from app.models.deletion_scope import excluded_paths, file_paths_of, own_bytes
+from app.models.deletion_scope import deletion_scope_bytes, file_paths_of
 from app.models.risk import normalize_risk
 
 # ── the headline action ───────────────────────────────────────────
@@ -25,6 +25,7 @@ PRIMARY_RECYCLE_PARTS = "recycle_parts"
 PRIMARY_REVIEW_PARTS = "review_parts"
 PRIMARY_UNINSTALL = "uninstall"
 PRIMARY_WINDOWS_APPS = "windows_apps"
+PRIMARY_OPEN_BIN = "open_bin"
 
 
 def primary_action(entity: dict, *, destructive: str, generated: int = 0,
@@ -51,18 +52,19 @@ def primary_action(entity: dict, *, destructive: str, generated: int = 0,
         return PRIMARY_WINDOWS_APPS
     if destructive != "recycle":
         return PRIMARY_NONE
-    if files_chosen:
+    if files_chosen and not bin_fit:
         # Ticking files in the list is the review, and it is an explicit choice.
         return PRIMARY_RECYCLE
     if entity.get("entity_type") == "dev_project":
         return PRIMARY_REVIEW_PARTS if generated else PRIMARY_NONE
-    if bin_fit:
-        return PRIMARY_NONE
     if (entity.get("confidence_label") or "").strip().lower() == "uncertain":
         return PRIMARY_NONE
-    if normalize_risk(entity.get("risk", "Review")) in ("Safe", "Optional"):
-        return PRIMARY_RECYCLE
-    return PRIMARY_NONE
+    if normalize_risk(entity.get("risk", "Review")) not in ("Safe", "Optional"):
+        return PRIMARY_NONE
+    if bin_fit in (TOO_LARGE, BIN_OFF, BIN_UNKNOWN):
+        # Settled in the bin's own Properties, one click away from there.
+        return PRIMARY_OPEN_BIN
+    return PRIMARY_NONE if bin_fit else PRIMARY_RECYCLE
 
 
 def parts_to_remove(parts: list, ticked: list, may_remove) -> tuple[list, bool]:
@@ -84,12 +86,12 @@ def parts_to_remove(parts: list, ticked: list, may_remove) -> tuple[list, bool]:
 # ── will it fit in the Recycle Bin? ───────────────────────────────
 
 FITS = ""
-PERMANENT_TOO_LARGE = "permanent_too_large"   # one file, bigger than the bin
-PERMANENT_BIN_OFF = "permanent_bin_off"       # the bin is switched off here
-FOLDER_TOO_LARGE = "folder_too_large"         # cleanup refuses it as a group
-REFUSED = "refused"                           # no bin, and never deleted for good
-
-PERMANENT_FITS = frozenset({PERMANENT_TOO_LARGE, PERMANENT_BIN_OFF})
+TOO_LARGE = "too_large"                 # one file, bigger than the bin
+FOLDER_TOO_LARGE = "folder_too_large"   # a folder, which cleanup refuses whole
+TOGETHER_TOO_LARGE = "together_too_large"   # each fits, all of them do not
+BIN_OFF = "bin_off"                     # the bin is switched off on this drive
+BIN_UNKNOWN = "bin_unknown"             # its settings could not be read
+UNSUPPORTED = "unsupported"             # not a drive Podbye can recycle on
 
 
 @dataclass(frozen=True)
@@ -98,12 +100,13 @@ class BinOutlook:
     limit_bytes: int = 0
 
     @property
-    def permanent(self) -> bool:
-        return self.fit in PERMANENT_FITS
-
-    @property
     def refused(self) -> bool:
-        return self.fit in (FOLDER_TOO_LARGE, REFUSED)
+        """True for everything except a confirmed fit.
+
+        Nothing in this flow deletes permanently, so an item that cannot go to
+        the Recycle Bin stays where it is.
+        """
+        return bool(self.fit)
 
 
 def _policy(path: str):
@@ -116,63 +119,123 @@ def _supported_filesystem(path: str) -> bool:
     return not filesystem_refusal(path)
 
 
+_REFUSALS = {"bin_disabled": BIN_OFF, "policy_unknown": BIN_UNKNOWN}
+
+
+def _by_drive(entity: dict) -> dict:
+    """``{drive: [a path on it, bytes that would go to its bin]}``.
+
+    Only the copies of a duplicate can lie on several drives; everything else
+    is in one folder.
+    """
+    if entity.get("entity_type") == "duplicate_group":
+        wanted = {p for p in (entity.get("removable_duplicate_paths") or []) if p}
+        drives: dict[str, list] = {}
+        for copy in entity.get("duplicate_locations") or []:
+            path = copy.get("path", "") if isinstance(copy, dict) else ""
+            if path in wanted:
+                drive = os.path.splitdrive(path)[0].lower()
+                drives.setdefault(drive, [path, 0])[1] += int(copy.get("size_bytes", 0) or 0)
+        if drives:
+            return drives
+    paths = file_paths_of(entity)
+    path = paths[0] if paths else entity.get("path", "")
+    return {os.path.splitdrive(path)[0].lower(): [path, deletion_scope_bytes(entity)]}
+
+
 def bin_outlook(entity: dict) -> BinOutlook:
     """What the Recycle Bin would do with *entity*, as cleanup will decide it.
 
-    Mirrors the engine rather than Windows. A single file the bin cannot hold
-    can only be deleted permanently, which cleanup offers after a separate
-    approval. A *folder* over the limit is refused outright: its files would
-    fit one by one and push each other out of the bin, so cleanup neither
-    recycles it nor offers to delete it for good.
+    Only a readable policy that has room is a fit. An unreadable one used to
+    look the same as a fit, which promised a move cleanup would refuse.
 
-    Lists of files and duplicate groups are judged file by file during
-    cleanup, so no single answer is given for them here. An unknown policy is
-    not a verdict either; cleanup explains that case itself.
+    A list of files and a set of duplicate copies go one file at a time, so
+    they are measured together: each may fit while the last pushes the first
+    out. A group has no path of its own; its parts are asked about instead.
     """
     path = entity.get("path", "")
-    if (not path or entity.get("is_group")
-            or entity.get("entity_type") == "duplicate_group"):
+    if not path or entity.get("is_group"):
         return BinOutlook()
     paths = file_paths_of(entity)
-    single_file = (len(paths) == 1
-                   and os.path.normcase(os.path.normpath(paths[0]))
-                   == os.path.normcase(os.path.normpath(path)))
-    if paths and not single_file:
-        return BinOutlook()
-    is_file = single_file or entity.get("is_dir") is False
-    try:
-        policy = _policy(path)
-        refusal = policy.refuses(own_bytes(entity))
-        if (refusal not in ("too_large", "bin_disabled")
-                or not _supported_filesystem(path)):
-            return BinOutlook()
-    except Exception:
-        return BinOutlook()
-    limit = int(policy.max_bytes or 0)
-    if refusal == "too_large" and not is_file:
-        return BinOutlook(FOLDER_TOO_LARGE, limit)
-    # Cleanup never deletes a cloud-synced item for good, nor a folder that
-    # must leave nested findings behind.
-    if (entity.get("cloud_sync_provider") or "").strip() or (
-            not is_file and excluded_paths(entity)):
-        return BinOutlook(REFUSED, limit)
-    return BinOutlook(PERMANENT_BIN_OFF if refusal == "bin_disabled"
-                      else PERMANENT_TOO_LARGE, limit)
+    single_file = entity.get("is_dir") is False or (
+        len(paths) == 1 and os.path.normcase(os.path.normpath(paths[0]))
+        == os.path.normcase(os.path.normpath(path)))
+    listed = not single_file and (
+        bool(paths) or "cleanup_selected_paths" in entity
+        or entity.get("entity_type") == "duplicate_group")
+    for where, size in _by_drive(entity).values():
+        try:
+            if not _supported_filesystem(where):
+                return BinOutlook(UNSUPPORTED)
+            policy = _policy(where)
+            refusal = policy.refuses(size)
+        except Exception:
+            return BinOutlook(BIN_UNKNOWN)
+        if refusal in _REFUSALS:
+            return BinOutlook(_REFUSALS[refusal])
+        if refusal:
+            return BinOutlook(TOO_LARGE if single_file else
+                              TOGETHER_TOO_LARGE if listed else FOLDER_TOO_LARGE,
+                              int(policy.max_bytes or 0))
+    return BinOutlook()
 
 
-def together_over_limit(parts: list) -> int:
-    """The bin's limit when *parts* are bigger than it together, else 0.
+def together_outlook(items: list) -> BinOutlook:
+    """Whether *items* fit their Recycle Bins when they go one after another.
 
-    Each one fits, so Windows takes them all and then drops the first ones to
-    make room for the last.
+    Each drive has a bin and a limit of its own. An item that is refused by
+    itself is left out of the sum: cleanup keeps it on disk whatever goes with
+    it. When every item is refused, the first refusal is the answer.
     """
-    if not parts:
-        return 0
-    try:
-        limit = int(_policy(parts[0].get("path", "")).max_bytes or 0)
-    except Exception:
-        return 0
-    return limit if limit and sum(own_bytes(p) for p in parts) > limit else 0
+    totals: dict[str, int] = {}
+    first = BinOutlook()
+    for item in items:
+        alone = bin_outlook(item)
+        if alone.refused:
+            first = first if first.refused else alone
+            continue
+        for drive, (_path, size) in _by_drive(item).items():
+            totals[drive] = totals.get(drive, 0) + size
+    if not totals:
+        return first
+    for drive, total in totals.items():
+        try:
+            limit = int(_policy(drive + os.sep).max_bytes or 0)
+        except Exception:
+            return BinOutlook(BIN_UNKNOWN)
+        if total > limit:
+            return BinOutlook(TOGETHER_TOO_LARGE, limit)
+    return BinOutlook()
+
+
+def refusal_text(outlook: BinOutlook) -> str:
+    """Why this cannot go to the Recycle Bin, and what to try instead."""
+    from app.i18n import tr
+    from app.models.finding import _format_size
+    limit = _format_size(outlook.limit_bytes)
+    return {
+        TOO_LARGE: tr(
+            "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye "
+            "will not move it. You can raise the limit in the bin's Properties.",
+            limit=limit),
+        FOLDER_TOO_LARGE: tr(
+            "This folder is larger than this drive's Recycle Bin can hold "
+            "({limit}), so Podbye will not move it in one go. Remove smaller "
+            "parts inside it instead.", limit=limit),
+        TOGETHER_TOO_LARGE: tr(
+            "Together these are larger than this drive's Recycle Bin can hold "
+            "({limit}). Choose fewer and remove them in turns.", limit=limit),
+        BIN_OFF: tr(
+            "The Recycle Bin is turned off for this drive, so Podbye will not "
+            "remove anything from it. You can turn it on in the bin's Properties."),
+        BIN_UNKNOWN: tr(
+            "Podbye could not read this drive's Recycle Bin settings, so it will "
+            "not move this. Set a custom size in the bin's Properties, then try "
+            "again."),
+        UNSUPPORTED: tr(
+            "Podbye can use the Recycle Bin only on NTFS drives, so it will not "
+            "move this."),
+    }.get(outlook.fit, "")
 
 
 # ── the generated parts of a project ──────────────────────────────

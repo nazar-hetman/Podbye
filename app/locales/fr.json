@@ -1632,8 +1632,6 @@
   "Remote-access service — disable only if you never connect to this PC remotely": "Service d’accès à distance — à désactiver seulement si vous ne vous connectez jamais à ce PC à distance",
   "Can be rebuilt": "Peut être régénéré",
   "Confidence: {level}": "Confiance : {level}",
-  "Delete permanently?": "Supprimer définitivement ?",
-  "Delete permanently…": "Supprimer définitivement…",
   "Detailed look": "Analyse détaillée",
   "Generated parts": "Parties générées",
   "It opens only when you start it. Turning it on restores the entry exactly as it was.": "Il ne s’ouvre que lorsque vous le lancez. L’activer rétablit l’entrée exactement telle qu’elle était.",
@@ -1700,7 +1698,6 @@
   "Look inside before removing anything.": "Regardez à l'intérieur avant de supprimer quoi que ce soit.",
   "Make sure the originals still exist before removing them.": "Vérifiez que les originaux existent encore avant de les supprimer.",
   "Make sure you no longer need what is packed in them.": "Assurez-vous de ne plus avoir besoin de leur contenu.",
-  "More than the Recycle Bin can hold": "Plus que la Corbeille ne peut contenir",
   "Move parts to Recycle Bin": "Mettre les parties à la Corbeille",
   "Move selected to Recycle Bin": "Sélection vers la Corbeille",
   "Move {n} safe parts to Recycle Bin · {size}": "Mettre {n} parties sûres à la Corbeille · {size}",
@@ -1773,5 +1770,15 @@
   "{n:,} files.__one": "{n:,} fichier",
   "{n:,} folders.__one": "{n:,} dossier",
   "{n} more, deeper inside": "{n} de plus, plus en profondeur",
-  "{n} items.__one": "{n} élément"
+  "{n} items.__one": "{n} élément",
+  "Open Recycle Bin": "Ouvrir la Corbeille",
+  "Windows did not open the Recycle Bin.": "Windows n'a pas ouvert la Corbeille.",
+  "Nothing was moved": "Rien n'a été déplacé",
+  "Nothing was moved.": "Rien n'a été déplacé.",
+  "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it. You can raise the limit in the bin's Properties.": "Plus gros que ce que la Corbeille de ce lecteur peut contenir ({limit}) : Podbye ne le déplacera pas. Vous pouvez augmenter la limite dans les Propriétés de la Corbeille.",
+  "This folder is larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it in one go. Remove smaller parts inside it instead.": "Ce dossier est plus gros que ce que la Corbeille de ce lecteur peut contenir ({limit}) : Podbye ne le déplacera pas d'un coup. Supprimez plutôt des parties plus petites à l'intérieur.",
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Ensemble, ils dépassent ce que la Corbeille de ce lecteur peut contenir ({limit}). Choisissez-en moins et supprimez-les en plusieurs fois.",
+  "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "La Corbeille est désactivée pour ce lecteur : Podbye n'y supprimera rien. Vous pouvez l'activer dans les Propriétés de la Corbeille.",
+  "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye n'a pas pu lire les réglages de la Corbeille de ce lecteur et ne déplacera donc pas ceci. Définissez une taille personnalisée dans les Propriétés de la Corbeille, puis réessayez.",
+  "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye ne peut utiliser la Corbeille que sur les lecteurs NTFS et ne déplacera donc pas ceci."
 }

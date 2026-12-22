@@ -45,10 +45,11 @@ from app.models.risk import (
 from app.models.smart_entity import actionability_for_type
 from app.models.deletion_scope import deletion_scope_bytes, own_bytes
 from app.models.detail_actions import (
-    FOLDER_TOO_LARGE, PERMANENT_BIN_OFF, PRIMARY_RECYCLE,
+    PRIMARY_OPEN_BIN, PRIMARY_RECYCLE,
     PRIMARY_RECYCLE_PARTS, PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
     BinOutlook, bin_outlook, can_look_deeper, generated_parts,
-    parts_to_remove, primary_action, rebuild_confirmed, together_over_limit)
+    parts_to_remove, primary_action, rebuild_confirmed, refusal_text,
+    together_outlook)
 from app.models import finding_case
 from app.models.ai_answers import DETAILED, answers_of
 from app.models.entity_grouping import (group_entities, group_label,
@@ -2288,6 +2289,7 @@ class _PreallocDetailPanel(QWidget):
         review_parts_cb: Callable | None = None,
         recycle_parts_cb: Callable | None = None,
         windows_apps_cb: Callable | None = None,
+        open_bin_cb: Callable | None = None,
         blocked_cb: Callable | None = None,
         parent=None,
         compact: bool = False,
@@ -2313,6 +2315,7 @@ class _PreallocDetailPanel(QWidget):
         self._recycle_parts_cb = recycle_parts_cb
         # Opens Windows' own list of installed apps.
         self._windows_apps_cb = windows_apps_cb
+        self._open_bin_cb = open_bin_cb
         # "" when these results may be cleaned from, else one line saying why not.
         self._blocked_cb = blocked_cb
         self._compact = compact
@@ -2801,6 +2804,8 @@ class _PreallocDetailPanel(QWidget):
             self._recycle_parts_cb(self._parts_scope()[0])
         elif self._primary == PRIMARY_WINDOWS_APPS and self._windows_apps_cb:
             self._windows_apps_cb()
+        elif self._primary == PRIMARY_OPEN_BIN and self._open_bin_cb:
+            self._open_bin_cb()
 
     def _blocked_reason(self) -> str:
         return (self._blocked_cb() if self._blocked_cb else "") or ""
@@ -2818,6 +2823,12 @@ class _PreallocDetailPanel(QWidget):
                 and finding_case.leaves_through_windows(entity)),
             files_chosen=bool(self._file_selection_active and self._checked_files))
 
+    def _as_ticked(self, entity: dict) -> dict:
+        """*entity*, narrowed to the files ticked in its list, if any are."""
+        if not (self._file_selection_active and self._checked_files):
+            return entity
+        return {**entity, "cleanup_selected_paths": sorted(self._checked_files)}
+
     def _parts_scope(self) -> tuple[list, bool]:
         """(the parts the group's button would remove, chosen by hand?)"""
         ticked = [self._as_cleaned(row, part) for row, part in self._parts
@@ -2831,13 +2842,18 @@ class _PreallocDetailPanel(QWidget):
         destructive = self._destructive_action(entity)
         offered = destructive == "recycle"
         blocked = self._blocked_reason() if destructive else ""
+        parts, chosen = (self._parts_scope() if destructive == "parts" else ([], False))
+        if destructive == "parts":
+            self._bin_outlook = together_outlook(parts)
+        elif offered:
+            self._bin_outlook = bin_outlook(self._as_ticked(entity))
         outlook = self._bin_outlook
         self._primary = primary = self._decide_primary(entity)
 
-        parts, chosen = (self._parts_scope() if destructive == "parts" else ([], False))
         parts_size = _format_size(sum(deletion_scope_bytes(p) for p in parts))
         label = {
             PRIMARY_WINDOWS_APPS: tr("Open Installed apps"),
+            PRIMARY_OPEN_BIN: tr("Open Recycle Bin"),
             PRIMARY_RECYCLE_PARTS: (
                 tr("Move parts to Recycle Bin") if not parts else
                 tr_count("Move {n} ticked parts to Recycle Bin · {size}", len(parts),
@@ -2852,17 +2868,14 @@ class _PreallocDetailPanel(QWidget):
         }.get(primary, "")
         self._btn_primary.setText(label)
         self._btn_primary.setVisible(bool(label))
-        self._btn_primary.setEnabled(primary != PRIMARY_RECYCLE_PARTS
-                                     or bool(parts) and not blocked)
-
         refused = outlook.refused
-        size = deletion_scope_bytes(
-            {**entity, "cleanup_selected_paths": sorted(self._checked_files)}
-            if self._file_selection_active and self._checked_files else entity)
+        self._btn_primary.setEnabled(primary != PRIMARY_RECYCLE_PARTS
+                                     or bool(parts) and not blocked and not refused)
+
+        size = deletion_scope_bytes(self._as_ticked(entity))
         if self._there_now[0] and self._there_now[0] == entity.get("path", ""):
             size = min(size, self._there_now[1])
-        text = (tr("Delete permanently…") if outlook.permanent
-                else tr("Move to Recycle Bin"))
+        text = tr("Move to Recycle Bin")
         self._btn_recycle.setText(
             f"{text} · {_format_size(size)}" if size > 0 else text)
         self._btn_recycle.setVisible(offered)
@@ -2873,7 +2886,7 @@ class _PreallocDetailPanel(QWidget):
         style_button(self._btn_recycle, "main" if lead else "danger")
         # The line belongs to the button under it. A warning about removal goes
         # above the removal button, not above whatever leads.
-        about_removal = bool(blocked or refused or (outlook.permanent and offered))
+        about_removal = bool(blocked or refused)
         order = ([self._btn_primary, self._outcome_lbl] if about_removal
                  else [self._outcome_lbl, self._btn_primary])
         if primary == PRIMARY_RECYCLE_PARTS:
@@ -2893,12 +2906,9 @@ class _PreallocDetailPanel(QWidget):
             outcome = tr("Starts the program's own uninstaller, which decides "
                          "what is removed.")
         elif destructive == "parts":
-            over = together_over_limit(parts)
             outcome = (
                 tr("Tick the parts you want to remove.") if not parts else
-                tr("Together these are larger than the Recycle Bin can hold "
-                   "({limit}), so Windows would drop the first ones for good.",
-                   limit=_format_size(over)) if over else
+                refusal_text(outlook) if refused else
                 tr("Moves to the Recycle Bin. You can usually restore it from "
                    "there, but Windows may remove old items when the bin is full."))
         elif primary == PRIMARY_WINDOWS_APPS:
@@ -2906,23 +2916,8 @@ class _PreallocDetailPanel(QWidget):
                          "removes nothing there.")
         elif not offered:
             outcome = ""
-        elif refused and outlook.fit != FOLDER_TOO_LARGE:
-            outcome = tr("The Recycle Bin on this drive cannot take this, so "
-                         "Podbye will not remove it.")
         elif refused:
-            outcome = tr(
-                "This folder is larger than this drive's Recycle Bin can hold "
-                "({limit}), so Podbye will not remove it in one go. Remove "
-                "smaller parts inside it instead.", limit=limit)
-        elif outlook.fit == PERMANENT_BIN_OFF:
-            outcome = tr(
-                "The Recycle Bin is turned off for this drive, so this will be "
-                "deleted permanently and cannot be restored.")
-        elif outlook.permanent:
-            outcome = tr(
-                "This is larger than the Recycle Bin can hold ({limit}), so it "
-                "will be deleted permanently and cannot be restored.",
-                limit=limit)
+            outcome = refusal_text(outlook)
         elif primary == PRIMARY_REVIEW_PARTS:
             outcome = tr(
                 "Opens the generated parts, each with its own checkbox. "
@@ -2935,12 +2930,11 @@ class _PreallocDetailPanel(QWidget):
                 "there, but Windows may remove old items when the bin is full.")
         self._outcome_lbl.setText(outcome)
         self._outcome_lbl.setVisible(bool(outcome))
-        tone = ("review" if blocked or refused else
-                "risk" if outlook.permanent and offered else "text_dim")
+        tone = "review" if blocked or refused else "text_dim"
         self._outcome_lbl.setStyleSheet(text_qss("note", tone))
         self._btn_recycle.setToolTip("" if primary not in (
                 PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS) or blocked or refused
-                                     or outlook.permanent else tr(
+                                     else tr(
             "Moves to the Recycle Bin. You can usually restore it from "
             "there, but Windows may remove old items when the bin is full."))
 
@@ -2953,8 +2947,7 @@ class _PreallocDetailPanel(QWidget):
             self._scope_lbl.setText(tr(
                 "Only these parts are removed. Everything else in the folder stays."))
             self._scope_lbl.setVisible(True)
-        will_happen = (not blocked and (lead or destructive == "uninstall")
-                       or outlook.permanent)
+        will_happen = not blocked and (lead or destructive == "uninstall")
         self._preview_title.setText(
             tr("WHAT'S INSIDE") if previewing and not will_happen
             else tr("WHAT WILL HAPPEN"))
@@ -4117,6 +4110,7 @@ class RightSidebar(QFrame):
         review_parts_cb: Callable | None = None,
         recycle_parts_cb: Callable | None = None,
         windows_apps_cb: Callable | None = None,
+        open_bin_cb: Callable | None = None,
         blocked_cb: Callable | None = None,
         scrolls: bool = True,
         parent=None,
@@ -4191,6 +4185,7 @@ class RightSidebar(QFrame):
             review_parts_cb=review_parts_cb,
             recycle_parts_cb=recycle_parts_cb,
             windows_apps_cb=windows_apps_cb,
+            open_bin_cb=open_bin_cb,
             blocked_cb=blocked_cb,
             compact=True,
         )
@@ -5093,6 +5088,7 @@ class CategoryDetailView(QFrame):
             review_parts_cb=self._review_generated_parts,
             recycle_parts_cb=self._clean_parts,
             windows_apps_cb=self._open_windows_apps,
+            open_bin_cb=self._open_recycle_bin,
             blocked_cb=self._cleanup_blocked_reason,
         )
         self._detail_widget = self._right_sidebar.detail_widget
@@ -5681,35 +5677,23 @@ class CategoryDetailView(QFrame):
         if self._run_cleanup(checked):
             self._clear_selection_state()
 
-    def _confirm_permanent(self, entity: dict) -> bool:
-        """Ask before something the Recycle Bin cannot hold.
+    def _fits_the_bin(self, items: list[dict]) -> bool:
+        """Say why nothing was moved when the Recycle Bin cannot take *items*.
 
-        Read again at the click rather than taken from the panel: the bin's
-        limit is a Windows setting and may have changed since. This is asked
-        on top of the cleanup dialog's own approval, never instead of it.
+        Read again at the click: the bin's size is a Windows setting and may
+        have changed since the panel was drawn. Cleanup would keep a refused
+        item on disk anyway; what it cannot see is that several items, each of
+        which fits, push the first ones out of the bin for good.
         """
-        outlook = bin_outlook(entity)
-        if not outlook.permanent:
+        outlook = together_outlook(items)
+        if not outlook.refused:
             return True
-        if outlook.fit == PERMANENT_BIN_OFF:
-            text = tr("The Recycle Bin is turned off for this drive, so {name} "
-                      "({size}) will be deleted permanently. It cannot be "
-                      "restored.\n\nContinue?")
-        else:
-            text = tr("{name} ({size}) is larger than the Recycle Bin can hold, "
-                      "so it will be deleted permanently. It cannot be "
-                      "restored.\n\nContinue?")
-        answer = QMessageBox.question(
-            self, tr("Delete permanently?"),
-            text.format(name=entity.get("name") or entity.get("path", ""),
-                        size=_format_size(own_bytes(entity))),
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        return answer == QMessageBox.Yes
+        QMessageBox.information(
+            self, tr("Nothing was moved"),
+            tr("Nothing was moved.") + "\n\n" + refusal_text(outlook))
+        return False
 
     def _show_selected_cleanup(self, entity: dict):
-        # Blocked results go straight on: _run_cleanup refuses them and says why.
-        if not self._cleanup_blocked_reason() and not self._confirm_permanent(entity):
-            return
         if self._run_cleanup([entity]):
             path = entity.get("path", "")
             if path and path == self._selected_path:
@@ -5719,23 +5703,15 @@ class CategoryDetailView(QFrame):
 
     def _clean_parts(self, parts: list):
         """Recycle several parts of one group, as its button says."""
-        if not parts:
-            return
-        if not self._cleanup_blocked_reason():
-            if not all(self._confirm_permanent(part) for part in parts):
-                return
-            over = together_over_limit(parts)
-            if over and QMessageBox.question(
-                    self, tr("More than the Recycle Bin can hold"),
-                    tr("Together these parts are larger than the Recycle Bin can "
-                       "hold ({limit}). Windows will delete the first ones for "
-                       "good to make room for the rest.\n\nContinue?",
-                       limit=_format_size(over)),
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.No) != QMessageBox.Yes:
-                return
-        if self._run_cleanup(parts):
+        if parts and self._run_cleanup(parts):
             self._clear_selection_state()
+
+    def _open_recycle_bin(self):
+        """The Recycle Bin's own window, where its Properties are."""
+        try:
+            os.startfile("shell:RecycleBinFolder")
+        except (AttributeError, OSError):
+            self._show_toast(tr("Windows did not open the Recycle Bin."))
 
     def _open_windows_apps(self):
         """Windows' list of installed apps. Opens it; changes nothing."""
@@ -5792,7 +5768,8 @@ class CategoryDetailView(QFrame):
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer != QMessageBox.Yes:
                 return False
-        if self._scan_state.session_context != context:
+        if (not self._fits_the_bin(items)
+                or self._scan_state.session_context != context):
             return False
         def _log(msg: str):
             if hasattr(self._scan_state, "log_line"):

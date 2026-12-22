@@ -210,17 +210,16 @@ def test_a_rescan_disables_a_groups_button(view, monkeypatch):
     assert panel._outcome_lbl.text() == "Rescan required: because."
 
 
-@pytest.mark.parametrize("answer,runs", [(QMessageBox.No, 0), (QMessageBox.Yes, 1)])
-def test_parts_too_big_together_are_asked_about(view, monkeypatch, answer, runs):
+def test_parts_too_big_together_cannot_be_moved(view, monkeypatch):
     """Each fits the bin alone; together the first ones would be pushed out."""
     monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
         max_bytes=GB + 1, refuses=lambda size: "too_large" if size > GB + 1 else ""))
-    asked = []
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a) or answer)
     panel = _open(view, *_group("Safe", "Safe"), category="Cache & Temp")
     assert "Together these are larger" in panel._outcome_lbl.text()
-    panel._btn_primary.click()
-    assert len(asked) == 1 and len(view.cleaned) == runs
+    assert not panel._btn_primary.isEnabled()
+    view._model.set_checked_rows([0])
+    panel.refresh_parts_state()
+    assert panel._btn_primary.isEnabled(), "one of them fits"
 
 
 def test_a_program_with_an_uninstaller_cannot_be_ticked(view, monkeypatch):
