@@ -1532,5 +1532,6 @@
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye nie mógł odczytać ustawień Kosza tego dysku, więc tego nie przeniesie. Ustaw własny rozmiar we właściwościach Kosza i spróbuj ponownie.",
   "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye może używać Kosza tylko na dyskach NTFS, więc tego nie przeniesie.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye usunął zaznaczenia, bo te elementy się zmieniły. Zaznacz to, co nadal chcesz usunąć.",
-  "Nothing is ticked, so nothing would be removed.": "Nic nie zaznaczono, więc nic nie zostanie usunięte."
+  "Nothing is ticked, so nothing would be removed.": "Nic nie zaznaczono, więc nic nie zostanie usunięte.",
+  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Może być częścią zdalnego dostępu lub VPN — wyłącz tylko, jeśli nigdy nie łączysz się z tym komputerem zdalnie"
 }

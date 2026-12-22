@@ -2079,11 +2079,15 @@ class StartupsScreen(QWidget):
                   "ai_detailed")
 
     def _carry_answers(self, found: list):
-        """Give freshly read entries the answers already held for them."""
+        """Give freshly read entries the answers already held for them.
+
+        Not when the entry starts something else now: an answer about the old
+        program under the same name would vouch for the new one.
+        """
         previous = {e.key: e for e in self._entries}
         for entry in found:
             old = previous.get(entry.key)
-            if old is None:
+            if old is None or (old.command, old.path) != (entry.command, entry.path):
                 continue
             for name in self._AI_FIELDS:
                 setattr(entry, name, getattr(old, name))

@@ -1782,5 +1782,6 @@
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye n'a pas pu lire les réglages de la Corbeille de ce lecteur et ne déplacera donc pas ceci. Définissez une taille personnalisée dans les Propriétés de la Corbeille, puis réessayez.",
   "Podbye can use the Recycle Bin only on NTFS drives, so it will not move this.": "Podbye ne peut utiliser la Corbeille que sur les lecteurs NTFS et ne déplacera donc pas ceci.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye a retiré vos coches car ces éléments ont changé. Cochez ce que vous voulez toujours supprimer.",
-  "Nothing is ticked, so nothing would be removed.": "Rien n'est coché, donc rien ne serait supprimé."
+  "Nothing is ticked, so nothing would be removed.": "Rien n'est coché, donc rien ne serait supprimé.",
+  "May be part of remote access or a VPN — disable only if you never connect to this PC remotely": "Fait peut-être partie d'un accès à distance ou d'un VPN : à désactiver seulement si vous ne vous connectez jamais à ce PC à distance"
 }

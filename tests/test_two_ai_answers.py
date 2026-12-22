@@ -263,3 +263,19 @@ def test_an_answer_reaches_the_entry_that_replaced_the_one_asked_about(qapp):
     finally:
         screen.deleteLater()
         qapp.processEvents()
+
+
+def test_an_answer_about_the_old_program_is_not_kept_for_the_new_one():
+    """Same name in the registry, another program behind it."""
+    import app.screens.startups as st
+    from app.models.startup_entry import StartupEntry
+
+    def entry(path, **over):
+        return StartupEntry(name="Updater", command=f'"{path}"', path=path, publisher="",
+                            source="run_hkcu", source_label="", enabled=True, risk="Review",
+                            risk_reason="", impact="Startup item", **over)
+    old = entry("C:/a/u.exe", ai_status="ready", ai_explanation="Harmless.")
+    screen = type("Screen", (), {"_entries": [old], "_AI_FIELDS": st.StartupsScreen._AI_FIELDS})()
+    same, other = entry("C:/a/u.exe"), entry("C:/temp/u.exe")
+    st.StartupsScreen._carry_answers(screen, [same, other])
+    assert same.ai_explanation == "Harmless." and other.ai_explanation == ""

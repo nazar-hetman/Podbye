@@ -252,6 +252,39 @@ def test_remote_access_goes_to_review(name, path):
         "Review", REMOTE_ACCESS_REASON)
 
 
+@pytest.mark.parametrize("name,path,publisher,command", [
+    # Each also matches a helper, update, sync or game word.
+    ("Acme VPN Helper", "C:/Program Files/Acme/helper.exe", "Acme Inc.", ""),
+    ("AcmeVPNUpdate", "C:/Program Files/Acme/update.exe", "Acme Inc.", ""),
+    ("Steam Remote Desktop", "C:/Program Files/X/x.exe", "Acme Inc.", ""),
+    ("Contoso Sync", "C:/Program Files/Contoso/Remote Support/agent.exe", "Contoso", ""),
+    ("tightvncserver", "C:/Program Files/T/t.exe", "GlavSoft", ""),
+    # Nothing in the name; the evidence is what it is started with.
+    ("Updater", "C:/Program Files/U/u.exe", "Acme Inc.",
+     '"C:/Program Files/U/u.exe" --start-service rdp'),
+    ("Office helper", "C:/Program Files/O/o.exe", "Acme Tunnel Ltd", ""),
+])
+def test_any_sign_of_remote_access_keeps_an_entry_at_review(name, path, publisher, command):
+    risk, reason = _classify_risk(name, path, publisher, "", command)
+    assert risk == "Review"
+    assert "disable only if you never connect to this PC remotely" in reason
+
+
+@pytest.mark.parametrize("name,path,command,risk", [
+    ("Google Chrome", "C:/Program Files/Google/chrome.exe",
+     "chrome.exe --remote-debugging-port=9222", "Review"),
+    ("Dropbox", "C:/Program Files/Dropbox/Dropbox.exe", "", "Optional"),
+])
+def test_ordinary_programs_are_not_called_remote_access(name, path, command, risk):
+    found, reason = _classify_risk(name, path, "Vendor", "", command)
+    assert found == risk and "remotely" not in reason
+
+
+def test_a_word_that_says_nothing_about_the_purpose_is_not_a_convenience():
+    for name in ("Contoso Agent", "Contoso Helper", "contoso daemon"):
+        assert _classify_risk(name, "C:/Program Files/C/c.exe", "Contoso", "")[0] == "Review"
+
+
 def test_a_vpn_client_goes_to_review():
     assert _classify_risk("OpenVPN-GUI", "C:/Program Files/OpenVPN/bin/openvpn-gui.exe",
                           "OpenVPN Inc.", "")[0] == "Review"

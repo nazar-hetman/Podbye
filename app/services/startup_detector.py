@@ -62,8 +62,8 @@ _OPTIONAL_NAME_KEYS = {
     "zoom", "skype", "teams", "office", "acrobat",
     # Browser helpers
     "chrome update", "firefox update",
-    # General agents / daemons that may have delayed impact
-    "agent", "daemon", "helper",
+    # "agent", "daemon" and "helper" used to be here. They say how a program
+    # runs, not what it is for, and "a convenience" is a claim about the latter.
 }
 
 _SAFE_NAME_KEYS = {
@@ -82,10 +82,31 @@ _REMOTE_ACCESS_KEYS = {
     "globalprotect", "forticlient",
 }
 
+# The same thing under a name Podbye has never heard of. A list of products is
+# always behind: "Acme VPN Helper" matched the word "helper" and was called a
+# convenience. "vpn" and "vnc" count anywhere in a word (acmevpn, tightvnc);
+# nothing unrelated contains them. "remote" alone does not: Chrome is started
+# with --remote-debugging-port.
+_REMOTE_LETTERS = re.compile(r"vpn|vnc")
+_REMOTE_PHRASES = tuple(
+    f"remote {word}" for word in (
+        "desktop", "access", "support", "assistance", "assist", "control",
+        "admin", "administration", "management", "connect", "connection",
+        "login", "host", "client", "server", "service", "agent", "helper",
+        "viewer", "session", "utilities", "pc", "shell")
+) + ("rdp", "mstsc", "sshd", "ssh server", "tunnel", "mesh agent", "meshagent",
+     "rmm", "screenconnect", "connectwise", "bomgar", "beyondtrust", "dameware",
+     "radmin", "ammyy", "supremo", "aeroadmin", "ultraviewer", "getscreen",
+     "dwagent", "dwservice", "nomachine", "todesk", "sunlogin", "hamachi",
+     "softether", "netbird", "twingate", "pritunl", "zscaler", "pulse secure",
+     "ngrok", "cloudflared")
+
 # Podbye cannot see whether anyone reaches this PC from elsewhere, and being
 # wrong locks them out, so these are never filed as a mere convenience.
 REMOTE_ACCESS_REASON = ("Remote-access service — disable only if you never "
                         "connect to this PC remotely")
+REMOTE_EVIDENCE_REASON = ("May be part of remote access or a VPN — disable only "
+                          "if you never connect to this PC remotely")
 
 _KNOWN_PUBLISHERS = {
     "asus": "ASUS",
@@ -198,14 +219,27 @@ _LIGHT_KEYS = ("ditto", "greenshot", "sharex", "rainmeter", "notion",
                "obsidian", "spotify", "vlc", "7-zip")
 
 
-def _infer_role(name: str, path: str, publisher: str, product_name: str) -> str:
+def _remote_evidence(*parts: str) -> str:
+    """"named" for a product Podbye knows, "likely" for a telling word, or ""."""
+    space = _search_space(*parts)
+    if _contains_any(space, _REMOTE_ACCESS_KEYS):
+        return "named"
+    if _REMOTE_LETTERS.search(space) or _contains_any(space, _REMOTE_PHRASES):
+        return "likely"
+    return ""
+
+
+def _infer_role(name: str, path: str, publisher: str, product_name: str,
+                command: str = "") -> str:
     space = _search_space(name, path or "", publisher or "", product_name or "")
 
     if _contains_any(space, _PROTECTED_NAME_KEYS | _SECURITY_NAME_KEYS):
         return "Security component"
     if _contains_any(space, _HARDWARE_NAME_KEYS):
         return "Hardware utility"
-    if _contains_any(space, _REMOTE_ACCESS_KEYS):
+    # Before every other role: the words further down are weaker evidence, and
+    # a remote-access program has an updater and a helper like any other.
+    if _remote_evidence(name, path, publisher, product_name, command):
         return "Remote access service"
     # Chat before games: "Xbox" used to be caught by the sync branch's bare
     # "box", and the one entry that really is a game launcher never reached
@@ -225,11 +259,12 @@ def _infer_role(name: str, path: str, publisher: str, product_name: str) -> str:
     return "Startup item"
 
 
-def _classify_risk(name: str, path: str, publisher: str, product_name: str) -> tuple[str, str]:
+def _classify_risk(name: str, path: str, publisher: str, product_name: str,
+                   command: str = "") -> tuple[str, str]:
     """Return (recommendation_level, reason) for a startup entry."""
     lo_path = (path or "").lower()
     name_space = _search_space(name)
-    role = _infer_role(name, path, publisher, product_name)
+    role = _infer_role(name, path, publisher, product_name, command)
 
     # Protected: Microsoft system component running from system dirs
     is_msft = _contains_any(_search_space(publisher or "", name), ("microsoft",))
@@ -258,7 +293,8 @@ def _classify_risk(name: str, path: str, publisher: str, product_name: str) -> t
     if any(seg in lo_path for seg in suspicious_dirs):
         return "Review", "Starts from an unusual location — verify before changing it"
     if role == "Remote access service":
-        return "Review", REMOTE_ACCESS_REASON
+        named = _remote_evidence(name, path, publisher, product_name, command) == "named"
+        return "Review", REMOTE_ACCESS_REASON if named else REMOTE_EVIDENCE_REASON
     if not publisher:
         # Read from the file's version details, which any program can fill
         # in; nothing here checks a signature, so nothing here says "verify".
@@ -298,8 +334,9 @@ def is_system_managed(reason: str) -> bool:
     return reason in _SYSTEM_MANAGED_REASONS
 
 
-def _classify_impact(name: str, path: str, publisher: str, product_name: str) -> str:
-    return _infer_role(name, path, publisher, product_name)
+def _classify_impact(name: str, path: str, publisher: str, product_name: str,
+                     command: str = "") -> str:
+    return _infer_role(name, path, publisher, product_name, command)
 
 
 def _build_recommendation(risk: str, role: str) -> str:
@@ -645,8 +682,10 @@ def _read_run_key(hive, key_path: str, source: str, source_label: str,
                     exe = _extract_exe(str(command))
                     publisher = _get_publisher(exe)
                     product_name = _get_product_name(exe, name)
-                    impact = _classify_impact(name, exe, publisher, product_name)
-                    risk, reason = _classify_risk(name, exe, publisher, product_name)
+                    impact = _classify_impact(name, exe, publisher, product_name,
+                                              str(command))
+                    risk, reason = _classify_risk(name, exe, publisher, product_name,
+                                                  str(command))
 
                     entries.append(StartupEntry(
                         name=name,
@@ -698,8 +737,8 @@ def _read_startup_folder(folder: str, source: str, source_label: str,
                     exe = target
                 publisher = _get_publisher(exe) if exe else ""
                 product_name = _get_product_name(exe, name) if exe else name
-                impact = _classify_impact(name, exe, publisher, product_name)
-                risk, reason = _classify_risk(name, exe, publisher, product_name)
+                impact = _classify_impact(name, exe, publisher, product_name, target)
+                risk, reason = _classify_risk(name, exe, publisher, product_name, target)
                 if not target:
                     reason = f"{reason} (shortcut target unresolved)"
                 entries.append(StartupEntry(
@@ -867,8 +906,8 @@ def _read_scheduled_tasks() -> list[StartupEntry]:
         if info["arguments"]:
             full_command = f'{full_command} {info["arguments"]}'
 
-        impact = _classify_impact(name, exe, publisher, product_name)
-        risk, reason = _classify_risk(name, exe, publisher, product_name)
+        impact = _classify_impact(name, exe, publisher, product_name, full_command)
+        risk, reason = _classify_risk(name, exe, publisher, product_name, full_command)
         label = ("Scheduled task (logon)" if info["trigger"] == "logon"
                  else "Scheduled task (startup)")
 
