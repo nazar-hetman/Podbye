@@ -292,16 +292,18 @@ def test_the_three_kinds_of_no_tick_stay_apart():
     assert model.choice_state(rows) == NEVER_CHOSEN
 
 
-def test_parts_too_big_together_cannot_be_moved(view, monkeypatch):
-    """Each fits the bin alone; together the first ones would be pushed out."""
+def test_parts_too_big_together_say_they_go_one_by_one(view, monkeypatch):
+    """Each fits the bin alone; what would push the first ones out stays on disk."""
     monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
         max_bytes=GB + 1, refuses=lambda size: "too_large" if size > GB + 1 else ""))
     panel = _open(view, *_group("Safe", "Safe"), category="Cache & Temp")
     assert "Together these are larger" in panel._primary_step.note.text()
-    assert not panel._btn_primary.isEnabled()
+    assert panel._btn_primary.isEnabled()
+    assert "ermanent" not in panel._btn_primary.text()
     view._model.set_checked_rows([0])
     panel.refresh_parts_state()
-    assert panel._btn_primary.isEnabled(), "one of them fits"
+    assert panel._btn_primary.isEnabled()
+    assert "Together these are larger" not in panel._primary_step.note.text()
 
 
 # ── a scheduled task's program ────────────────────────────────────
