@@ -13,13 +13,14 @@ import os
 from copy import deepcopy
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
 from app.i18n import tr, tr_count
 from app.models.finding import _format_size
 from app.services import bin_emptier
 from app.services.cleanup_engine import CleanupWorker, ScopeCapture, capture_cleanup_scope
 from app.themes.theme_manager import get_palette
+from app.widgets.controls import TacticalCheckBox
 from app.widgets.detail import style_button
 
 
@@ -197,7 +198,7 @@ class PermanentCleanupDialog(QDialog):
         self._advice.setStyleSheet(
             f"color: {get_palette().get('review', '#d8b46a')}; font-weight: 600;")
         self._advice.show()
-        self._understood = QCheckBox(tr("I understand this can't be recovered"))
+        self._understood = TacticalCheckBox(tr("I understand this can't be recovered"))
         self._understood.toggled.connect(self._allow_delete)
         self.layout().insertWidget(self.layout().indexOf(self._actions), self._understood)
         # The advice is read in full or the tick means nothing.
