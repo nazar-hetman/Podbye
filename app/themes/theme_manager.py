@@ -888,7 +888,7 @@ QCheckBox:focus {{
 }}
 
 /* ─── Text Edit / Console Feed ─── */
-QTextEdit {{
+QTextEdit, QPlainTextEdit {{
     background-color: {bg_deep};
     color: {text_dim};
     border: 1px solid {border};
@@ -898,7 +898,7 @@ QTextEdit {{
     selection-background-color: {accent_soft};
     line-height: 155%;
 }}
-QTextEdit:focus {{
+QTextEdit:focus, QPlainTextEdit:focus {{
     border-color: {accent};
 }}
 

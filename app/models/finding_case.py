@@ -457,6 +457,12 @@ def _type_text(entity: dict) -> tuple[str, str]:
     return tr("Nothing in its name, place or contents matches what Podbye knows."), ""
 
 
+def type_reason(entity_type: str) -> str:
+    """Why an item of this type matters, in the app's language. A reason the
+    scan stored may exist in English only, and a warning must be readable."""
+    return " ".join(filter(None, _type_text({"entity_type": entity_type})))
+
+
 def _program_text(entity: dict) -> tuple[str, str]:
     name = entity.get("uninstall_name") or ""
     inside = int(entity.get("programs_inside") or 0)

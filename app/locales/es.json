@@ -1718,5 +1718,9 @@
   "Move the folder {path} ({size}) to the Recycle Bin?": "¿Mover la carpeta {path} ({size}) a la Papelera de reciclaje?",
   "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Mira primero en Configuración de Windows > Aplicaciones: puede aparecer con otro nombre. Si no está, guarda lo tuyo de su carpeta y luego elimina la carpeta.",
   "The Recycle Bin has no room left after what was just moved. Empty it, then remove this.": "No queda sitio en la Papelera después de lo que se acaba de mover. Vacíala y luego elimina esto.",
-  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Juntos ocupan más de lo que cabe en la Papelera de esta unidad ({limit}). Podbye los mueve uno a uno mientras quepan. El resto se queda en el disco."
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Juntos ocupan más de lo que cabe en la Papelera de esta unidad ({limit}). Podbye los mueve uno a uno mientras quepan. El resto se queda en el disco.",
+  "Podbye advises keeping this.": "Podbye aconseja conservar esto.",
+  "Podbye advises keeping all of these.": "Podbye aconseja conservar todo esto.",
+  "Podbye advises keeping {n} of these {total} items.": "Podbye aconseja conservar {n} de estos {total} elementos.",
+  "I understand this can't be recovered": "Entiendo que esto no se podrá recuperar"
 }

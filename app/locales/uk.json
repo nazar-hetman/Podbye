@@ -1975,5 +1975,9 @@
   "Move the folder {path} ({size}) to the Recycle Bin?": "Перемістити папку {path} ({size}) до Кошика?",
   "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Спершу перевірте «Параметри Windows > Програми»: там вона може бути під іншою назвою. Якщо її немає, збережіть свої файли з її папки, а тоді видаліть папку.",
   "The Recycle Bin has no room left after what was just moved. Empty it, then remove this.": "У Кошику не залишилося місця після щойно переміщеного. Очистьте його, а тоді видаліть це.",
-  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Разом вони більші, ніж уміщує Кошик цього диска ({limit}). Podbye переміщує їх по одному, доки вони вміщуються. Решта залишиться на диску."
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Разом вони більші, ніж уміщує Кошик цього диска ({limit}). Podbye переміщує їх по одному, доки вони вміщуються. Решта залишиться на диску.",
+  "Podbye advises keeping this.": "Podbye радить це залишити.",
+  "Podbye advises keeping all of these.": "Podbye радить залишити все це.",
+  "Podbye advises keeping {n} of these {total} items.": "Podbye радить залишити {n} з {total} цих елементів.",
+  "I understand this can't be recovered": "Я розумію, що це неможливо буде відновити"
 }

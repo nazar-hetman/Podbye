@@ -34,7 +34,9 @@ def _until(qapp, done, seconds=20):
     while not done():
         assert time.monotonic() < deadline, "the cleanup did not finish"
         qapp.processEvents()
-        QTest.qWait(10)
+        # Not QTest.qWait: it keeps Python's lock, and a worker that needs
+        # 0.02 seconds took eleven.
+        time.sleep(0.01)
 
 
 @pytest.fixture
@@ -111,6 +113,162 @@ def test_cancel_is_the_default_and_nothing_can_switch_the_question_off(big, refu
     qapp.processEvents()
     assert not dialog.isVisible() and dialog.result is None
     assert big.exists() and not load_cleanup_records()
+
+
+# ── what Podbye advises keeping ──────────────────────────────────
+
+@pytest.mark.qt
+@pytest.mark.parametrize("name,change,why", [
+    ("big.iso", {"risk": "Review", "entity_type": "download_item"},
+     "Podbye cannot tell whether you still need it."),
+    ("photos.zip", {"risk": "Review", "entity_type": "photo_collection"},
+     "No program can make these files again."),
+    # Whatever they were rated.
+    ("a.bin", {"entity_type": "document_folder"}, "No program can make these files again."),
+    ("a.bin", {"entity_type": "database"}, "Removing it deletes that data."),
+    ("film.MP4", {"entity_type": "download_item"}, "No program can make these files again."),
+    ("notes.pdf", {"entity_type": "download_item"}, "No program can make these files again."),
+    ("app.sqlite", {"entity_type": "download_item"}, "Removing it deletes that data."),
+])
+def test_deleting_what_podbye_advises_keeping_needs_a_tick(
+        tmp_path, refuses, ask, qapp, name, change, why):
+    path = tmp_path / name
+    path.write_bytes(b"mine")
+    dialog = ask(_item(path, **change))
+    assert dialog._advice.isVisibleTo(dialog)
+    assert dialog._advice.text().startswith("Podbye advises keeping this.\n")
+    assert why in dialog._advice.text()
+    [tick] = dialog.findChildren(QCheckBox)
+    assert tick.text() == "I understand this can't be recovered" and not tick.isChecked()
+    assert dialog._cancel.isDefault() and not dialog._delete.isEnabled()
+    QTest.mouseClick(dialog._delete, Qt.LeftButton)
+    dialog._start()
+    assert dialog._worker is None and path.exists(), "started without the tick"
+
+    tick.click()
+    assert dialog._delete.isEnabled() and dialog._cancel.isDefault()
+    tick.click()
+    assert not dialog._delete.isEnabled(), "the tick was taken back"
+    tick.click()
+    QTest.mouseClick(dialog._delete, Qt.LeftButton)
+    _until(qapp, lambda: dialog.result is not None)
+    assert not path.exists() and not tick.isVisibleTo(dialog)
+    assert not dialog._advice.isVisibleTo(dialog)
+
+
+@pytest.mark.qt
+@pytest.mark.parametrize("change", [
+    {"entity_type": "archive_group"}, {"entity_type": "installer"},
+    {"risk": "Safe", "entity_type": "temp_folder"}])
+def test_an_ordinary_item_keeps_the_ordinary_question(big, refuses, ask, change):
+    dialog = ask(_item(big, **change))
+    assert not dialog._advice.isVisibleTo(dialog) and not dialog.findChildren(QCheckBox)
+    assert dialog._delete.isEnabled() and dialog._cancel.isDefault()
+
+
+@pytest.mark.qt
+def test_a_mixed_selection_says_which_ones(tmp_path, big, refuses, ask):
+    mine = tmp_path / "photos.bin"
+    mine.write_bytes(b"mine")
+    dialog = ask(_item(big), _item(mine, risk="Review", entity_type="photo_collection"))
+    text = dialog._advice.text()
+    assert text.startswith("Podbye advises keeping 1 of these 2 items.")
+    assert "photos.bin: No program" in text and "big.iso" not in text
+    assert not dialog._delete.isEnabled()
+
+
+@pytest.mark.qt
+def test_the_reason_is_never_a_stored_english_sentence(big, refuses, ask):
+    from app.i18n import get_language, set_language
+    before = get_language()
+    set_language("Ukrainian")
+    try:
+        dialog = ask(_item(big, risk="Review", entity_type="ai_models",
+                           risk_reason="ollama appears to be installed — keep this data"))
+        head, why = dialog._advice.text().split("\n")
+        assert head == "Podbye радить це залишити."
+        assert why.startswith("Програм") and "keep this data" not in why
+    finally:
+        set_language(before)
+
+
+@pytest.mark.qt
+def test_the_list_of_what_would_go_can_be_read(qapp, big, refuses, ask):
+    """It was pale text on white wherever Windows itself is set to light."""
+    from app.themes.theme_manager import build_qss
+    before = qapp.styleSheet()
+    qapp.setStyleSheet(build_qss("forest"))
+    try:
+        dialog = ask(_item(big))
+        qapp.processEvents()
+        image = dialog._paths.grab().toImage()
+        corner = image.pixelColor(image.width() - 12, image.height() - 12)
+        assert corner.lightness() < 80
+    finally:
+        qapp.setStyleSheet(before)
+
+
+@pytest.mark.qt
+@pytest.mark.parametrize("language", ["English", "Ukrainian", "German",
+                                      "Spanish", "French", "Polish"])
+def test_long_advice_is_never_cut_off(qapp, tmp_path, refuses, ask, language):
+    from app.i18n import get_language, set_language
+    from app.themes.theme_manager import build_qss
+    before, style = get_language(), qapp.styleSheet()
+    set_language(language)
+    qapp.setStyleSheet(build_qss("forest"))
+    try:
+        items = []
+        for n in range(6):
+            path = tmp_path / f"a rather long name for one folder of models {n}"
+            path.write_bytes(b"mine")
+            items.append(_item(path, risk="Review", entity_type="ai_models"))
+        dialog = ask(*items)
+        qapp.processEvents()
+        for label in (dialog._advice, dialog._why, dialog._warning):
+            assert label.height() >= label.heightForWidth(label.width())
+        assert "2" in dialog._advice.text().split("\n")[-1], "+2 more"
+        assert dialog._paths.height() >= 60
+    finally:
+        set_language(before)
+        qapp.setStyleSheet(style)
+
+
+@pytest.mark.qt
+def test_the_extra_copy_of_a_photo_is_no_reason_to_warn(tmp_path, refuses, ask):
+    """One copy stays, and it is compared again before the other goes."""
+    first, extra = tmp_path / "a.jpg", tmp_path / "b.jpg"
+    for path in (first, extra):
+        path.write_bytes(b"same")
+    dialog = ask(_copies(first, extra))
+    assert dialog._delete.isEnabled() and not dialog.findChildren(QCheckBox)
+
+
+@pytest.mark.qt
+def test_the_question_after_a_cleanup_gives_the_same_advice(qapp, big, refuses, monkeypatch):
+    """The other way to it: a recycle that left the file behind."""
+    dialog = CleanupConfirmDialog([_item(big, risk="Review", entity_type="photo_collection")])
+    seen = []
+
+    def look(question):
+        seen.append((question._advice.text(), question._delete.isEnabled()))
+    monkeypatch.setattr(PermanentCleanupDialog, "exec", look)
+    try:
+        _until(qapp, lambda: dialog._approved_scope is not None)
+        capture = dialog._approved_scope
+        paths = [str(big)]
+        worker = engine.CleanupWorker(paths, approved_scope=capture,
+                                      selection_scopes=dialog._items)
+        worker.finished.connect(lambda result: setattr(dialog, "_result", result))
+        worker.run()
+        assert list(dialog._result.permanent_candidates) == paths
+        dialog._review_permanent()
+    finally:
+        assert stop_worker(dialog._scope_worker, 20000)
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+    assert seen[0][0].startswith("Podbye advises keeping this.") and not seen[0][1]
 
 
 @pytest.mark.qt

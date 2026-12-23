@@ -1978,5 +1978,9 @@
   "Move the folder {path} ({size}) to the Recycle Bin?": "Déplacer le dossier {path} ({size}) vers la Corbeille ?",
   "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Regardez d'abord dans Paramètres Windows > Applications : il y figure peut-être sous un autre nom. Sinon, récupérez vos fichiers dans son dossier, puis supprimez le dossier.",
   "The Recycle Bin has no room left after what was just moved. Empty it, then remove this.": "La Corbeille n'a plus de place après ce qui vient d'être déplacé. Videz-la, puis supprimez ceci.",
-  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Ensemble, ils dépassent ce que la Corbeille de ce lecteur peut contenir ({limit}). Podbye les déplace un par un tant qu'ils y tiennent. Le reste demeure sur le disque."
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Ensemble, ils dépassent ce que la Corbeille de ce lecteur peut contenir ({limit}). Podbye les déplace un par un tant qu'ils y tiennent. Le reste demeure sur le disque.",
+  "Podbye advises keeping this.": "Podbye conseille de garder ceci.",
+  "Podbye advises keeping all of these.": "Podbye conseille de garder tout ceci.",
+  "Podbye advises keeping {n} of these {total} items.": "Podbye conseille de garder {n} de ces {total} éléments.",
+  "I understand this can't be recovered": "Je comprends que ceci ne pourra pas être récupéré"
 }

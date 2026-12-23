@@ -95,7 +95,9 @@ The reason is the line directly under that button.
 When no Recycle Bin can ever take an item (the drive has none, its bin is off, or
 one file or folder is larger than the bin holds), the button reads "Delete permanently…"
 and opens a question of its own: how many, how much, why, "This can't be undone",
-with Cancel as the default. That is never offered for protected or kept items,
+with Cancel as the default. For what Podbye advises keeping (rated Review, your
+own files, databases) it says so with the reason, and the button works only after
+"I understand this can't be recovered" is ticked. That is never offered for protected or kept items,
 programs, workspaces, duplicates shown for inspection only, or when the bin's
 settings cannot be read. Several items that are too large only together are never
 deleted for good: Podbye moves them one by one and leaves on disk what would push

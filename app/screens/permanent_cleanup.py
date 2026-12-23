@@ -4,7 +4,8 @@ Reached from a refused recycle (Quick Cleanup, the cleanup dialog) or directly
 from Findings, where the plan is made first. Either way it lists concrete
 targets the engine has checked, says why they cannot be recycled, and starts
 nothing unless the button is pressed. Cancel is the default, and there is
-deliberately no way to stop it from asking.
+deliberately no way to stop it from asking. What Podbye advises keeping is said
+to be so, with the reason, and needs a tick before the button works.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import os
 from copy import deepcopy
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
 from app.i18n import tr, tr_count
 from app.models.finding import _format_size
@@ -30,6 +31,32 @@ def permanent_result_summary(result):
               + len(result.skipped_protected) + len(result.skipped_cloud)),
         pending=len(result.unattempted),
     )
+
+
+_NAMED = 4      # items whose reason to keep is spelled out before "+n more"
+
+
+def _advice(targets: dict, items: list) -> str:
+    """Which of *targets* Podbye advises keeping and why, or ""."""
+    from app.models.bottom_line import keep_advice
+    from app.models.deletion_scope import covers
+    chosen, keep = 0, {}
+    for index, item in enumerate(items):
+        paths = [path for path in targets if covers(item, path)]
+        chosen += bool(paths)
+        why = next(filter(None, (keep_advice(item, path) for path in paths)), "")
+        if why:
+            keep[index] = (item.get("name") or paths[0], why)
+    if not keep:
+        return ""
+    if chosen == 1:
+        return tr("Podbye advises keeping this.") + "\n" + keep.popitem()[1][1]
+    head = (tr("Podbye advises keeping all of these.") if len(keep) == chosen else
+            tr("Podbye advises keeping {n} of these {total} items.", n=len(keep), total=chosen))
+    lines = [f"• {name}: {why}" for name, why in list(keep.values())[:_NAMED]]
+    if len(keep) > _NAMED:
+        lines.append(tr("+{n} more", n=len(keep) - _NAMED))
+    return "\n".join([head, *lines])
 
 
 def _reasons(targets: dict) -> list[str]:
@@ -73,8 +100,12 @@ class PlanWorker(CleanupWorker):
 
 class PermanentCleanupDialog(QDialog):
     def __init__(self, candidates, *, session_id, session_is_current=None, parent=None,
-                 follow_up_of: str = "", plan: PlanWorker | None = None):
+                 follow_up_of: str = "", plan: PlanWorker | None = None, items=()):
+        """*items* are the findings the candidates came from. Quick Cleanup has
+        none: it offers only what Podbye rates Safe."""
         super().__init__(parent)
+        self._items = list(items)
+        self._understood = None
         self._targets = dict(candidates)
         self._session_id = session_id
         self._follow_up_of = follow_up_of
@@ -93,6 +124,11 @@ class PermanentCleanupDialog(QDialog):
         self._estimate.setWordWrap(True)
         self._estimate.setStyleSheet("font-size: 15px; font-weight: 600;")
         layout.addWidget(self._estimate)
+        self._advice = QLabel("")
+        self._advice.setTextFormat(Qt.PlainText)
+        self._advice.setWordWrap(True)
+        self._advice.hide()
+        layout.addWidget(self._advice)
         self._why = QLabel("")
         self._why.setWordWrap(True)
         layout.addWidget(self._why)
@@ -107,6 +143,7 @@ class PermanentCleanupDialog(QDialog):
 
         actions = QHBoxLayout()
         actions.setSpacing(10)
+        self._actions = actions
         actions.addStretch()
         self._cancel = QPushButton(tr("Cancel"))
         self._cancel.setDefault(True)
@@ -132,7 +169,7 @@ class PermanentCleanupDialog(QDialog):
     def for_findings(cls, items: list, *, session_id, observations=None,
                      session_is_current=None, parent=None):
         return cls({}, session_id=session_id, session_is_current=session_is_current,
-                   parent=parent, plan=PlanWorker(
+                   parent=parent, items=items, plan=PlanWorker(
                        items, observations=observations,
                        session_is_current=session_is_current))
 
@@ -151,7 +188,28 @@ class PermanentCleanupDialog(QDialog):
                       "or may not be deleted.", n=left_out) if left_out else ""))
         self._warning.setStyleSheet(f"color: {get_palette().get('risk', '#d68a78')};")
         self._paths.setPlainText("\n".join(self._targets))
-        self._delete.setEnabled(bool(self._targets))
+        if advice := _advice(self._targets, self._items):
+            self._advise_against(advice)
+        self._allow_delete()
+
+    def _advise_against(self, advice: str):
+        self._advice.setText(advice)
+        self._advice.setStyleSheet(
+            f"color: {get_palette().get('review', '#d8b46a')}; font-weight: 600;")
+        self._advice.show()
+        self._understood = QCheckBox(tr("I understand this can't be recovered"))
+        self._understood.toggled.connect(self._allow_delete)
+        self.layout().insertWidget(self.layout().indexOf(self._actions), self._understood)
+        # The advice is read in full or the tick means nothing.
+        for label in (self._estimate, self._advice, self._why, self._warning):
+            label.ensurePolished()
+        self.layout().activate()
+        self.resize(self.width(), max(
+            self.height(), self.layout().totalHeightForWidth(self.width())))
+
+    def _allow_delete(self):
+        self._delete.setEnabled(bool(self._targets) and (
+            self._understood is None or self._understood.isChecked()))
 
     def _planned(self, result):
         self._plan.wait()
@@ -177,11 +235,16 @@ class PermanentCleanupDialog(QDialog):
     def _start(self):
         if not self._targets or self._worker is not None or bin_emptier.is_emptying():
             return
+        if self._understood is not None:
+            if not self._understood.isChecked():
+                return
+            self._understood.hide()
         if self._session_is_current is not None and not self._session_is_current():
             self.reject()
             return
         self._delete.setEnabled(False)
         self._why.hide()
+        self._advice.hide()
         self._warning.setText(tr("Permanently deleting verified items…") + "\n"
                               + tr("Cancel stops after the file being deleted now. "
                                    "Anything already deleted cannot be restored."))

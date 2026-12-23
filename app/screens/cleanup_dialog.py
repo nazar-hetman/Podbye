@@ -1414,7 +1414,7 @@ class CleanupConfirmDialog(QDialog):
         dialog = PermanentCleanupDialog(
             self._result.permanent_candidates, session_id=self._session_id,
             session_is_current=self._is_session_current, parent=self,
-            follow_up_of=getattr(self, "_record_id", ""),
+            follow_up_of=getattr(self, "_record_id", ""), items=self._items,
         )
         dialog.exec()
         retry = dialog.result

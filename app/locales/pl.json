@@ -1727,5 +1727,9 @@
   "Move the folder {path} ({size}) to the Recycle Bin?": "Przenieść folder {path} ({size}) do Kosza?",
   "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Najpierw sprawdź Ustawienia Windows > Aplikacje: program może tam być pod inną nazwą. Jeśli go nie ma, zachowaj swoje pliki z jego folderu, a potem usuń folder.",
   "The Recycle Bin has no room left after what was just moved. Empty it, then remove this.": "W Koszu nie ma już miejsca po tym, co właśnie przeniesiono. Opróżnij go, a potem usuń to.",
-  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Razem są większe, niż mieści Kosz tego dysku ({limit}). Podbye przenosi je po kolei, dopóki się mieszczą. Reszta zostaje na dysku."
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Razem są większe, niż mieści Kosz tego dysku ({limit}). Podbye przenosi je po kolei, dopóki się mieszczą. Reszta zostaje na dysku.",
+  "Podbye advises keeping this.": "Podbye radzi to zachować.",
+  "Podbye advises keeping all of these.": "Podbye radzi zachować wszystko z tej listy.",
+  "Podbye advises keeping {n} of these {total} items.": "Podbye radzi zachować {n} z tych {total} elementów.",
+  "I understand this can't be recovered": "Rozumiem, że tego nie da się odzyskać"
 }

@@ -10,6 +10,8 @@ only make it more careful: then the line says that the two disagree.
 """
 from __future__ import annotations
 
+import os
+
 from app.i18n import tr
 from app.models import finding_case
 from app.models.ai_answers import advice_of
@@ -34,6 +36,29 @@ _PERSONAL = frozenset({
     "game_saves"})
 _PROGRAM_DATA = frozenset({"application_data", "browser_profile", "database",
                            "vm_storage"})
+
+
+def keep_advice(entity: dict, path: str = "") -> str:
+    """Why Podbye advises keeping *entity*, or "" when it does not.
+
+    Asked before something is deleted for good. Everything rated Review, and
+    the user's own files and databases however they were rated. *path* is the
+    file that would go: a video in Downloads is a download to the scanner. The
+    extra copies of a duplicate are none of that, since one copy stays.
+    """
+    from app.models.finding import _DB_EXTS, _DOC_EXTS, _MEDIA_EXTS
+    kind = entity.get("entity_type", "")
+    risk = normalize_risk(entity.get("risk", "Review"))
+    if kind == "duplicate_group" and risk != "Review":
+        return ""
+    if risk == "Review" or kind in _PERSONAL | _PROGRAM_DATA:
+        return finding_case.type_reason(kind)
+    ext = os.path.splitext(path)[1].lower()
+    if risk == "Safe" or entity.get("is_dir") or not ext:
+        return ""
+    like = ("photo_collection" if ext in _MEDIA_EXTS | _DOC_EXTS else
+            "database" if ext in _DB_EXTS else "")
+    return finding_case.type_reason(like) if like else ""
 
 
 def disagreement(entity: dict, lead: str, action: str = "") -> str:
