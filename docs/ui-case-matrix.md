@@ -89,17 +89,17 @@ The reason is the line directly under that button.
 | Reason | Applies to |
 |---|---|
 | Saved results, not checked again | Everything that removes. Opening Installed apps and reviewing parts still work. |
-| Larger than the Recycle Bin, bin off, or bin settings unreadable | Any file, folder or set of parts it applies to (a dev project, 62.3 GB against 49.7 GB) |
+| Bin settings unreadable, or a program folder larger than the bin | Whatever it applies to |
 | Nothing ticked | Groups with no Safe part; file lists |
 
 When no Recycle Bin can ever take an item (the drive has none, its bin is off, or
-one file is larger than the bin holds), the button reads "Delete permanently…"
+one file or folder is larger than the bin holds), the button reads "Delete permanently…"
 and opens a question of its own: how many, how much, why, "This can't be undone",
 with Cancel as the default. That is never offered for protected or kept items,
 programs, workspaces, duplicates shown for inspection only, or when the bin's
-settings cannot be read. A folder or a set of parts that is only too large in one
-go is still refused, because Windows would push out the first ones: Podbye says
-that it moved nothing and suggests something smaller. A
+settings cannot be read. Several items that are too large only together are never
+deleted for good: Podbye moves them one by one and leaves on disk what would push
+the first ones out of the bin, and says so before and after. A
 button that is off for one of these reasons shrinks to its text, so it is not the
 widest thing on the panel.
 
@@ -372,7 +372,7 @@ files and recorded buttons, unless it says otherwise.
 | 1 | Saved Safe cache, no file checks, owns nothing itself | Not tested | Pass | `test_the_eight_cases_worth_checking.py` |
 | 2 | Four findings at one path | **Fail:** an answer about logs could land on media | Pass | `test_items_that_share_a_path.py` |
 | 3 | Keep the chosen part, or clear the last tick | **Fail:** went back to every Safe part | Pass | `test_finding_cases.py`, `test_the_eight_cases_worth_checking.py` |
-| 4 | Too big and Protected; too big database; bin off; settings unknown | **Fail:** offered permanent deletion; unknown counted as a fit | Pass | `test_detail_panel.py`, `test_the_eight_cases_worth_checking.py` |
+| 4 | Too big and Protected; too big database; bin off; settings unknown | **Fail:** offered permanent deletion; unknown counted as a fit | Pass; since beta.9 a too big database can be deleted for good, after its own question | `test_detail_panel.py`, `test_the_eight_cases_worth_checking.py` |
 | 5 | Disabled system entry and enabled task, program gone | **Fail:** did not say the program is gone | Pass | `test_the_eight_cases_worth_checking.py` |
 | 6 | Unrecognised VPN helper; program changed under the old name; answer in another language | **Fail:** the helper came out Optional, and the old answer moved to the new program | Pass, with one difference | `test_detail_actions.py`, `test_two_ai_answers.py` |
 | 7 | Both answers saved; refresh stopped or failed; restart | Pass | Pass for Findings | `test_two_ai_answers.py`, `test_the_eight_cases_worth_checking.py` |

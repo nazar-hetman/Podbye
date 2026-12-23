@@ -95,13 +95,15 @@ def test_second_file_must_still_be_approved_at_submission(group, monkeypatch, ch
         assert result.failed == [str(b)]
 
 
-def test_aggregate_refusal_does_not_offer_individually_recyclable_files(group, monkeypatch):
+def test_a_folder_too_large_for_the_bin_is_offered_whole(group, monkeypatch):
+    """The folder is what was chosen, though each of its files would fit."""
     root, a, b = group
     paths = [str(root)]
     monkeypatch.setattr(engine, "_refuses_to_recycle", lambda p, size: "too_large" if size > 2 else "")
     result = run(engine.CleanupWorker(paths, approved_scope=engine.capture_cleanup_scope(paths)))
-    assert not result.permanent_candidates
-    assert result.skipped_not_recyclable == {str(root): "batch_capacity"}
+    assert list(result.permanent_candidates) == [str(root)]
+    assert result.skipped_not_recyclable == {str(root): "too_large"}
+    assert a.exists() and b.exists() and not result.succeeded
 
 
 def test_cloud_permission_does_not_follow_a_new_sync_root(group, monkeypatch):

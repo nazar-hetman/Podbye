@@ -1074,6 +1074,7 @@ class CleanupWorker(QThread):
         self._temp_paths = set(temp_paths)
         self._temp_scan_scope = dict(temp_scan_scope or {})
         self._temp_targets = set()
+        self._carved_from = {}      # part of a folder -> that folder
         self._cancel = bool(getattr(approved_scope, "cancelled", False))
         # Extra duplicate copy -> the copy that stays, from the confirmed
         # selection (or the permanent plan, which carries it forward).
@@ -1162,6 +1163,7 @@ class CleanupWorker(QThread):
             out.extend(owned)
             if not nested and not kept:
                 continue
+            self._carved_from.update(dict.fromkeys(owned, path))
             parts = [f"{len(owned)} part(s)"]
             if nested:
                 parts.append(f"keeping {len(nested)} nested finding(s)")
@@ -1343,6 +1345,13 @@ class CleanupWorker(QThread):
         submitted = set()
         reserved = _keeper_paths(self._duplicate_keepers.values()) if not self._cancel else set()
         cloud_roots = _cloud_roots()
+        # A folder goes whole or not at all, also when something inside it stays:
+        # what its parts add up to is what has to fit.
+        whole = {}
+        for part, root in self._carved_from.items():
+            files = getattr(self._approved_scope, "files", {}).get(_scope_key(part), ())
+            whole[root] = whole.get(root, 0) + sum(f.size for f in files)
+        moved, counted, drive = {}, 0, ""    # bytes this run sent to each drive's bin
         total = len(self._paths)
         mode_label = "Recycle Bin" if self._mode == self.MODE_RECYCLE else "permanent delete"
         self.log_line.emit(f"[cleanup] moving {total} item(s) → {mode_label}...")
@@ -1355,6 +1364,8 @@ class CleanupWorker(QThread):
                 break
 
             self.progress.emit(i, total, path)
+            moved[drive] = moved.get(drive, 0) + result.total_bytes_freed - counted
+            counted, drive = result.total_bytes_freed, os.path.splitdrive(path)[0].lower()
 
             if permanent and (path not in self._permanent_plan or not _local_delete_path(path)):
                 self._scope_failure(result, path, NO_PERMANENT_APPROVAL)
@@ -1453,6 +1464,15 @@ class CleanupWorker(QThread):
                     result.skipped_cloud.append(path)
                     continue
                 refusal = "" if permanent else _refuses_to_recycle(path, size)
+                if not refusal and not permanent:
+                    if (path in self._carved_from and _refuses_to_recycle(
+                            path, whole[self._carved_from[path]]) == "too_large"):
+                        refusal = "too_large"
+                    elif (self._selection_scopes is not None and moved.get(drive)
+                            and _refuses_to_recycle(path, moved[drive] + size) == "too_large"):
+                        # Each fits, all of them do not. Windows would make room
+                        # by deleting the first ones moved, for good.
+                        refusal = "bin_full"
                 entries = {} if permanent else None
                 changes = {} if permanent else None
                 if self._approved_scope is not None or permanent:
@@ -1502,15 +1522,14 @@ class CleanupWorker(QThread):
                         if result.unverified or self._cancel or result.session_changed:
                             break
                         continue
-                    # A group refusal must not make smaller files eligible for
-                    # permanent deletion. A partial selection never covers a root.
+                    # The folder is one item: too large for the bin, it is offered
+                    # for permanent deletion as one, though each of its files might
+                    # fit. A partial selection never covers a root.
                     # A drive that cannot recycle refuses the folder whatever it
                     # holds, so it keeps its own reason: "select fewer files"
                     # would be wrong advice.
-                    if refusal not in ("filesystem_unsupported", "no_recycle_bin") and (
-                            not members or omitted or (refusal == "too_large" and any(
-                                _refuses_to_recycle(f.path, f.size) != "too_large"
-                                for f in members))):
+                    if refusal not in ("filesystem_unsupported", "no_recycle_bin",
+                                       "bin_full") and (not members or omitted):
                         result.skipped_not_recyclable[path] = "batch_capacity"
                         continue
                 if refusal:

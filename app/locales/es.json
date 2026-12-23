@@ -1432,8 +1432,6 @@
   "Nothing was moved": "No se movió nada",
   "Nothing was moved.": "No se movió nada.",
   "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it. You can raise the limit in the bin's Properties.": "Es mayor de lo que cabe en la Papelera de esta unidad ({limit}), así que Podbye no lo moverá. Puedes subir el límite en las Propiedades de la Papelera.",
-  "This folder is larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it in one go. Remove smaller parts inside it instead.": "Esta carpeta es mayor de lo que cabe en la Papelera de esta unidad ({limit}), así que Podbye no la moverá de una vez. Quita partes más pequeñas de su interior.",
-  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Juntos superan lo que cabe en la Papelera de esta unidad ({limit}). Elige menos y quítalos por turnos.",
   "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "La Papelera está desactivada en esta unidad, así que Podbye no quitará nada de ella. Puedes activarla en las Propiedades de la Papelera.",
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye no pudo leer la configuración de la Papelera de esta unidad, así que no moverá esto. Define un tamaño personalizado en las Propiedades de la Papelera e inténtalo de nuevo.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye quitó tus marcas porque estos elementos cambiaron. Marca lo que aún quieras quitar.",
@@ -1718,5 +1716,7 @@
   "This is not an uninstall. The program stops working, and its settings, shortcuts and any entry in Windows' list stay behind.": "Esto no es una desinstalación. El programa deja de funcionar, y sus ajustes, accesos directos y su posible entrada en la lista de Windows se quedan.",
   "Removes the program and everything saved in its folder. Settings it keeps elsewhere stay.": "Quita el programa y todo lo guardado en su carpeta. Los ajustes que guarda en otros sitios se quedan.",
   "Move the folder {path} ({size}) to the Recycle Bin?": "¿Mover la carpeta {path} ({size}) a la Papelera de reciclaje?",
-  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Mira primero en Configuración de Windows > Aplicaciones: puede aparecer con otro nombre. Si no está, guarda lo tuyo de su carpeta y luego elimina la carpeta."
+  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Mira primero en Configuración de Windows > Aplicaciones: puede aparecer con otro nombre. Si no está, guarda lo tuyo de su carpeta y luego elimina la carpeta.",
+  "The Recycle Bin has no room left after what was just moved. Empty it, then remove this.": "No queda sitio en la Papelera después de lo que se acaba de mover. Vacíala y luego elimina esto.",
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Juntos ocupan más de lo que cabe en la Papelera de esta unidad ({limit}). Podbye los mueve uno a uno mientras quepan. El resto se queda en el disco."
 }

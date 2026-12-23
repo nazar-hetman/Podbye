@@ -35,7 +35,7 @@ def _entity(**over):
     ({"risk": "Safe", "entity_type": "dev_project"}, {}, da.PRIMARY_NONE),
     ({"risk": "Safe"}, {"bin_fit": da.TOO_LARGE}, da.PRIMARY_OPEN_BIN),
     ({"risk": "Review"}, {"bin_fit": da.TOO_LARGE}, da.PRIMARY_NONE),
-    ({"risk": "Safe"}, {"bin_fit": da.FOLDER_TOO_LARGE}, da.PRIMARY_NONE),
+    ({"risk": "Safe"}, {"bin_fit": da.FOLDER_TOO_LARGE}, da.PRIMARY_OPEN_BIN),
     # Ticking files is the review.
     ({"risk": "Review"}, {"files_chosen": True}, da.PRIMARY_RECYCLE),
 ])
@@ -108,7 +108,8 @@ def test_what_the_bin_would_do(bin_says, refusal, entity, expected):
     bin_says(refusal)
     outlook = da.bin_outlook(_entity(**entity))
     assert outlook.fit == expected
-    assert outlook.refused == (expected != da.FITS)
+    # Too large only together is no refusal: they go one by one while there is room.
+    assert outlook.refused == (expected not in (da.FITS, da.TOGETHER_TOO_LARGE))
     text = da.refusal_text(outlook)
     assert bool(text) == outlook.refused
     assert "permanent" not in text.lower()
@@ -131,6 +132,7 @@ def test_each_drive_has_a_bin_of_its_own(monkeypatch):
     assert not da.together_outlook([*on_c, on_d]).refused
     outlook = da.together_outlook([*on_c, on_d, _entity(path="D:/y", size_bytes=1)])
     assert (outlook.fit, outlook.limit_bytes) == (da.TOGETHER_TOO_LARGE, GB)
+    assert not outlook.refused and "one by one" in da.in_turns_text(outlook)
 
 
 def test_copies_of_a_duplicate_are_weighed_on_their_own_drives(monkeypatch):
@@ -149,6 +151,24 @@ def test_an_item_the_bin_refuses_does_not_count_against_the_others(monkeypatch):
     big, small = _entity(path="C:/big", size_bytes=9 * GB), _entity(path="C:/s", size_bytes=5)
     assert not da.together_outlook([big, small]).refused
     assert da.together_outlook([big]).fit == da.FOLDER_TOO_LARGE
+
+
+def test_only_what_is_too_large_by_itself_can_go_for_good(monkeypatch):
+    monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
+        max_bytes=GB, refuses=lambda size: "too_large" if size > GB else ""))
+    big = _entity(path="C:/big", size_bytes=2 * GB)
+    fits = [_entity(path=f"C:/{n}", size_bytes=GB) for n in "ab"]
+    assert da.only_permanently([big])
+    assert not da.only_permanently(fits) and not da.only_permanently([big, *fits])
+
+
+def test_a_folder_with_something_kept_inside_is_left_for_the_check_to_weigh(bin_says):
+    """What the user keeps is part of the recorded size, not of what would go."""
+    from app.services.keep_list import keep
+    bin_says("too_large")
+    assert da.bin_outlook(_entity()).refused
+    assert keep("C:/thing/mine")
+    assert not da.bin_outlook(_entity()).refused
 
 
 def test_the_bin_is_asked_about_what_would_really_move(monkeypatch):

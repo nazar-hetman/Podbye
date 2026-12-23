@@ -1443,8 +1443,6 @@
   "Nothing was moved": "Nic nie przeniesiono",
   "Nothing was moved.": "Nic nie przeniesiono.",
   "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it. You can raise the limit in the bin's Properties.": "Większe, niż mieści Kosz tego dysku ({limit}), więc Podbye tego nie przeniesie. Limit można zwiększyć we właściwościach Kosza.",
-  "This folder is larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it in one go. Remove smaller parts inside it instead.": "Ten folder jest większy, niż mieści Kosz tego dysku ({limit}), więc Podbye nie przeniesie go za jednym razem. Usuń mniejsze części w środku.",
-  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Razem są większe, niż mieści Kosz tego dysku ({limit}). Wybierz mniej i usuwaj partiami.",
   "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "Kosz jest wyłączony dla tego dysku, więc Podbye niczego z niego nie usunie. Można go włączyć we właściwościach Kosza.",
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye nie mógł odczytać ustawień Kosza tego dysku, więc tego nie przeniesie. Ustaw własny rozmiar we właściwościach Kosza i spróbuj ponownie.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye usunął zaznaczenia, bo te elementy się zmieniły. Zaznacz to, co nadal chcesz usunąć.",
@@ -1727,5 +1725,7 @@
   "This is not an uninstall. The program stops working, and its settings, shortcuts and any entry in Windows' list stay behind.": "To nie jest odinstalowanie. Program przestanie działać, a jego ustawienia, skróty i ewentualny wpis na liście systemu Windows pozostaną.",
   "Removes the program and everything saved in its folder. Settings it keeps elsewhere stay.": "Usuwa program i wszystko, co zapisano w jego folderze. Ustawienia przechowywane gdzie indziej pozostaną.",
   "Move the folder {path} ({size}) to the Recycle Bin?": "Przenieść folder {path} ({size}) do Kosza?",
-  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Najpierw sprawdź Ustawienia Windows > Aplikacje: program może tam być pod inną nazwą. Jeśli go nie ma, zachowaj swoje pliki z jego folderu, a potem usuń folder."
+  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Najpierw sprawdź Ustawienia Windows > Aplikacje: program może tam być pod inną nazwą. Jeśli go nie ma, zachowaj swoje pliki z jego folderu, a potem usuń folder.",
+  "The Recycle Bin has no room left after what was just moved. Empty it, then remove this.": "W Koszu nie ma już miejsca po tym, co właśnie przeniesiono. Opróżnij go, a potem usuń to.",
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Razem są większe, niż mieści Kosz tego dysku ({limit}). Podbye przenosi je po kolei, dopóki się mieszczą. Reszta zostaje na dysku."
 }

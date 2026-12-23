@@ -69,14 +69,18 @@ def test_4_protection_is_said_before_size(panel, tiny_bin):  # noqa: F811
     assert "Recycle Bin" not in panel._recycle_step.note.text()
 
 
-def test_4_a_database_that_does_not_fit_is_not_offered_for_good(panel, tiny_bin):  # noqa: F811
-    panel.populate(_entity(path="C:/none/library.db", risk="Review",
+@pytest.mark.parametrize("is_dir", [False, True])
+def test_4_a_database_that_does_not_fit_never_leads_with_deletion(panel, tiny_bin, is_dir):  # noqa: F811
+    """It may go for good like anything else too large, but only as the second
+    button, with the reason and that it is final. The review wanted no such
+    button; beta.9 gives one to every file and folder the user may remove."""
+    panel.populate(_entity(path="C:/none/library.db", risk="Review", is_dir=is_dir,
                            entity_type="database", size_bytes=5 * GB))
-    assert not panel._btn_recycle.isEnabled()
-    assert "Recycle Bin can hold" in panel._recycle_step.note.text()
+    assert panel._btn_recycle.text().startswith("Delete permanently…")
+    assert "ermanent" not in panel._btn_primary.text()
+    note = panel._recycle_step.note.text()
+    assert "Recycle Bin can hold" in note and "can't be undone" in note
     assert panel._btn_open.isEnabled()
-    shown = [b.text().lower() for b in panel.findChildren(fd.QPushButton) if b.isVisible()]
-    assert not any("permanent" in text for text in shown)
 
 
 # ── 5. startup entries Podbye cannot switch ───────────────────────

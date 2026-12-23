@@ -222,10 +222,26 @@ def test_an_oversized_file_is_offered_for_what_it_is(panel, small_bin, qapp):
     assert panel._btn_primary.text() == "Open Recycle Bin"
 
 
-def test_an_oversized_folder_is_refused_not_destroyed(panel, small_bin):
+def test_an_oversized_folder_gets_the_same_way_out_as_a_file(panel, small_bin):
     panel.populate(_entity(size_bytes=5 * GB))
+    assert panel._btn_recycle.isEnabled()
+    assert panel._btn_recycle.text().startswith("Delete permanently…")
+    assert "can't be undone" in panel._recycle_step.note.text()
+    assert panel._btn_primary.text() == "Open Recycle Bin"
+
+
+def test_an_oversized_program_folder_is_still_only_refused(panel, small_bin):
+    panel.populate(_entity(entity_type="portable_app", path="C:/tools/x", risk="Review",
+                           size_bytes=5 * GB))
+    assert "ermanent" not in panel._btn_recycle.text()
     assert not panel._btn_recycle.isEnabled()
-    assert "will not move it in one go" in panel._recycle_step.note.text()
+    assert "will not move it" in panel._recycle_step.note.text()
+
+
+def test_parts_too_large_only_together_say_they_go_in_turns(panel, small_bin):
+    panel.populate(_entity(size_bytes=5 * GB, removable_file_paths=["C:/thing/a", "C:/thing/b"]))
+    assert "ermanent" not in panel._btn_recycle.text()
+    assert "one by one" in panel._recycle_step.note.text()
 
 
 def test_settings_that_cannot_be_read_move_nothing(panel, monkeypatch):
@@ -278,11 +294,12 @@ def real_run(qapp, monkeypatch):
         session_context=context, classifier_is_current=lambda: True,
         results_age_seconds=lambda _now=None: 60)
     v._session_context = context
-    v.opened, v.told = [], []
+    v.opened, v.told, v.notes = [], [], []
 
     class Dialog:
-        def __init__(self, items, **_kw):
+        def __init__(self, items, **kw):
             v.opened.append(items)
+            v.notes.append(kw.get("capacity_note", ""))
 
         def exec(self):
             return 0
@@ -301,29 +318,34 @@ def real_run(qapp, monkeypatch):
     qapp.processEvents()
 
 
-def test_an_item_the_bin_refuses_is_reported_not_deleted(real_run, small_bin):
+def test_an_item_the_bin_refuses_is_reported_not_deleted(real_run, monkeypatch):
+    monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
+        max_bytes=None, refuses=lambda _size: "policy_unknown"))
     real_run._show_selected_cleanup(real_run.item(size_bytes=5 * GB))
     assert real_run.opened == []
     assert len(real_run.told) == 1 and real_run.told[0].startswith("Nothing was moved.")
 
 
-def test_items_too_large_together_are_refused_whichever_button_was_pressed(
-        real_run, small_bin):
-    """Each fits. Moved in turn, the last would push the first out for good."""
-    items = [real_run.item(path=f"C:/none/{n}", size_bytes=GB) for n in "ab"]
-    assert not real_run._run_cleanup(items)
-    assert real_run.opened == [] and "Choose fewer" in real_run.told[0]
-    assert not real_run._run_cleanup(items[:1])
-    assert real_run.opened == [items[:1]] and len(real_run.told) == 1
-
-
-def test_what_no_bin_can_take_goes_to_its_own_question_not_to_cleanup(
+def test_items_too_large_together_go_to_the_ordinary_cleanup_which_says_so(
         real_run, small_bin, monkeypatch):
+    """Each fits, so none is deleted for good: they go one by one until it is full."""
+    monkeypatch.setattr(fd.CategoryDetailView, "_delete_for_good",
+                        lambda *_: pytest.fail("offered for good"))
+    items = [real_run.item(path=f"C:/none/{n}", size_bytes=GB) for n in "ab"]
+    real_run._run_cleanup(items)
+    real_run._run_cleanup(items[:1])
+    assert real_run.opened == [items, items[:1]] and real_run.told == []
+    assert "one by one" in real_run.notes[0] and real_run.notes[1] == ""
+
+
+@pytest.mark.parametrize("is_dir", [False, True])
+def test_what_no_bin_can_take_goes_to_its_own_question_not_to_cleanup(
+        real_run, small_bin, monkeypatch, is_dir):
     """The ordinary cleanup dialog is never the one that deletes for good."""
     asked = []
     monkeypatch.setattr(fd.CategoryDetailView, "_delete_for_good",
                         lambda _self, items, _context: asked.append(items))
-    big = real_run.item(path="C:/none/big.iso", is_dir=False, size_bytes=5 * GB)
+    big = real_run.item(path="C:/none/big.iso", is_dir=is_dir, size_bytes=5 * GB)
     real_run._run_cleanup([big])
     assert asked == [[big]]
     assert real_run.opened == [] and real_run.told == []

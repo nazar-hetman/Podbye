@@ -11,6 +11,7 @@ only by which buttons a screen shows. Real files, all made here; the bin's
 answer is set by the test.
 """
 import time
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
@@ -22,6 +23,7 @@ from app.screens.cleanup_dialog import CleanupConfirmDialog
 from app.screens.permanent_cleanup import PermanentCleanupDialog, PlanWorker
 from app.services import cleanup_engine as engine
 from app.services.keep_list import keep
+from app.services.recycle_api import BatchReceipt
 from app.services.workers import stop_worker
 from app.state.session_store import (
     cleanup_totals, load_cleanup_detail, load_cleanup_records)
@@ -250,16 +252,76 @@ def test_not_knowing_is_no_reason_to_offer_it(big, refuses, why):
     assert plan.skipped_not_recyclable == {str(big): why} and not plan.permanent_candidates
 
 
-def test_a_folder_whose_files_fit_in_turns_is_not_offered(tmp_path, monkeypatch, refuses):
-    folder = tmp_path / "many"
-    folder.mkdir()
-    for name in "ab":
-        (folder / name).write_bytes(b"x" * 10)
+@pytest.fixture
+def holds_15(monkeypatch, refuses):
+    """A bin that holds 15 bytes; what it takes is recorded, not moved."""
+    taken = []
     monkeypatch.setattr(engine, "_refuses_to_recycle",
                         lambda _path, size: "too_large" if size > 15 else "")
+    monkeypatch.setattr(engine, "recycle_batch", lambda paths, *_: (
+        taken.extend(paths) or BatchReceipt(tuple(paths))))
+    return taken
+
+
+def _folder(root, **files):
+    root.mkdir()
+    for name, size in files.items():
+        (root / name).write_bytes(b"x" * size)
+    return root
+
+
+def _recycle(*items):
+    paths = [i["path"] for i in items]
+    results = []
+    worker = engine.CleanupWorker(
+        paths, approved_scope=engine.capture_cleanup_scope(paths), selection_scopes=list(items))
+    worker.finished.connect(results.append)
+    worker.run()
+    return results[0]
+
+
+@pytest.mark.qt
+def test_a_folder_too_large_by_itself_gets_the_question_a_file_gets(
+        tmp_path, holds_15, ask, qapp):
+    folder = _folder(tmp_path / "many", a=10, b=10)
+    dialog = ask(_item(folder, entity_type="cache_folder", size_bytes=20))
+    assert "Too large for the Recycle Bin on" in dialog._why.text()
+    assert dialog._warning.text() == "This can't be undone."
+    assert dialog._cancel.isDefault() and folder.exists()
+    QTest.mouseClick(dialog._delete, Qt.LeftButton)
+    _until(qapp, lambda: dialog.result is not None)
+    assert not folder.exists() and dialog.result.not_recycled == [str(folder)]
+    [record] = load_cleanup_records()
+    assert record["mode"] == "permanent" and record["total_bytes_freed"] == 20
+
+
+def test_a_folder_is_weighed_whole_when_something_inside_it_is_kept(tmp_path, holds_15):
+    """Its parts would each fit, but half a folder is not what was chosen."""
+    folder = _folder(tmp_path / "many", a=10, b=10, mine=10)
+    assert keep(str(folder / "mine"))
     plan = _plan(_item(folder, entity_type="cache_folder"))
-    assert plan.skipped_not_recyclable == {str(folder): "batch_capacity"}
-    assert not plan.permanent_candidates
+    assert {Path(p).name for p in plan.permanent_candidates} == {"a", "b"}
+    assert set(plan.skipped_not_recyclable.values()) == {"too_large"}
+    assert (folder / "mine").exists()
+
+
+def test_items_too_large_only_together_go_until_the_bin_is_full(tmp_path, holds_15):
+    items = [_item(_folder(tmp_path / n, f=10), entity_type="cache_folder") for n in "abc"]
+    assert not _plan(*items).permanent_candidates
+    result = _recycle(*items)
+    assert holds_15 == [str(tmp_path / "a" / "f")]
+    assert result.skipped_not_recyclable == {
+        str(tmp_path / "b"): "bin_full", str(tmp_path / "c"): "bin_full"}
+    assert not result.permanent_candidates
+    assert (tmp_path / "b" / "f").exists() and (tmp_path / "c" / "f").exists()
+
+
+def test_a_smaller_item_still_goes_after_one_that_no_longer_fits(tmp_path, holds_15):
+    items = [_item(_folder(tmp_path / n, f=size), entity_type="cache_folder")
+             for n, size in (("a", 10), ("b", 10), ("c", 5))]
+    result = _recycle(*items)
+    assert list(result.skipped_not_recyclable) == [str(tmp_path / "b")]
+    assert holds_15 == [str(tmp_path / "a" / "f"), str(tmp_path / "c" / "f")]
 
 
 def test_making_the_plan_removes_nothing_even_when_the_bin_has_room(big, refuses):

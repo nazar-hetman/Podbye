@@ -49,7 +49,8 @@ from app.models.duplicate_copies import (
 from app.models.detail_actions import (
     PRIMARY_NONE, PRIMARY_OPEN_BIN, PRIMARY_SHOW_UNINSTALLER, PRIMARY_RECYCLE,
     PRIMARY_RECYCLE_PARTS, PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
-    BinOutlook, bin_outlook, can_look_deeper, generated_parts,
+    TOGETHER_TOO_LARGE, BinOutlook, bin_outlook, can_look_deeper, generated_parts,
+    in_turns_text,
     only_permanently, parts_to_remove, permanent_text, primary_action,
     rebuild_confirmed, refusal_text, together_outlook)
 from app.models import finding_case
@@ -2884,7 +2885,7 @@ class _PreallocDetailPanel(QWidget):
         return primary_action(
             entity, destructive=self._destructive_action(entity),
             generated=len(self._generated),
-            bin_fit=self._bin_outlook.fit,
+            bin_fit=self._bin_outlook.fit if self._bin_outlook.refused else "",
             through_windows=(
                 self._windows_apps_cb is not None and removable
                 and finding_case.leaves_through_windows(entity)),
@@ -3001,7 +3002,8 @@ class _PreallocDetailPanel(QWidget):
         primary, outlook = self._primary, self._bin_outlook
         off = blocked or (refusal_text(outlook)
                           if outlook.refused and not self._for_good else "")
-        in_bin = permanent_text(outlook) if self._for_good else tr(
+        in_bin = permanent_text(outlook) if self._for_good else in_turns_text(
+            outlook) if outlook.fit == TOGETHER_TOO_LARGE else tr(
             "Moves to the Recycle Bin. You can usually restore it from "
             "there, but Windows may remove old items when the bin is full.")
         warn = "review" if self._for_good else "text_dim"
@@ -5894,12 +5896,11 @@ class CategoryDetailView(QFrame):
             self._clear_selection_state()
 
     def _fits_the_bin(self, items: list[dict]) -> bool:
-        """Say why nothing was moved when the Recycle Bin cannot take *items*.
+        """Say why nothing was moved when the Recycle Bin takes none of *items*.
 
         Read again at the click: the bin's size is a Windows setting and may
-        have changed since the panel was drawn. Cleanup would keep a refused
-        item on disk anyway; what it cannot see is that several items, each of
-        which fits, push the first ones out of the bin for good.
+        have changed since the panel was drawn. Items that fit one by one but
+        not all together pass: cleanup leaves what no longer fits.
         """
         outlook = together_outlook(items)
         if not outlook.refused or only_permanently(items):
@@ -6016,6 +6017,7 @@ class CategoryDetailView(QFrame):
         # asked about. The dialog decides that, not this call.
         store = getattr(self._scan_state, "_settings_store", None)
         confirm = store.get("confirm_risky_cleanup", True) if store else True
+        outlook = together_outlook(items)
         dlg = CleanupConfirmDialog(
             items=items,
             scan_state=self._scan_state,
@@ -6023,6 +6025,8 @@ class CategoryDetailView(QFrame):
             session_context=context,
             log_fn=_log,
             auto_confirm=not confirm,
+            capacity_note=(in_turns_text(outlook)
+                           if outlook.fit == TOGETHER_TOO_LARGE else ""),
             parent=self,
         )
         dlg.exec()

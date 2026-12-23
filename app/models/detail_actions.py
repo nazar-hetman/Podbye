@@ -69,7 +69,7 @@ def primary_action(entity: dict, *, destructive: str, generated: int = 0,
         return PRIMARY_NONE
     if normalize_risk(entity.get("risk", "Review")) not in ("Safe", "Optional"):
         return PRIMARY_NONE
-    if bin_fit in (TOO_LARGE, BIN_OFF, BIN_UNKNOWN):
+    if bin_fit in (TOO_LARGE, FOLDER_TOO_LARGE, BIN_OFF, BIN_UNKNOWN):
         # Settled in the bin's own Properties, one click away from there.
         return PRIMARY_OPEN_BIN
     return PRIMARY_NONE if bin_fit else PRIMARY_RECYCLE
@@ -96,16 +96,16 @@ def parts_to_remove(parts: list, ticked: list, may_remove,
 
 FITS = ""
 TOO_LARGE = "too_large"                 # one file, bigger than the bin
-FOLDER_TOO_LARGE = "folder_too_large"   # a folder, which cleanup refuses whole
-TOGETHER_TOO_LARGE = "together_too_large"   # each fits, all of them do not
+FOLDER_TOO_LARGE = "folder_too_large"   # a folder, which goes whole or not at all
+TOGETHER_TOO_LARGE = "together_too_large"   # each fits, all of them do not: in turns
 BIN_OFF = "bin_off"                     # the bin is switched off on this drive
 BIN_UNKNOWN = "bin_unknown"             # its settings could not be read
 NO_BIN = "no_bin"                       # Windows keeps none on this drive
 UNSUPPORTED = "unsupported"             # a move there could not be confirmed
 
-# Where permanent deletion is the only way to remove an item. A folder or a
-# selection that is too large is not here: its files fit in turns.
-ONLY_PERMANENT = frozenset({TOO_LARGE, BIN_OFF, NO_BIN})
+# Where permanent deletion is the only way to remove an item. A selection that is
+# too large only together is not here: its items go one by one while there is room.
+ONLY_PERMANENT = frozenset({TOO_LARGE, FOLDER_TOO_LARGE, BIN_OFF, NO_BIN})
 
 
 @dataclass(frozen=True)
@@ -115,8 +115,8 @@ class BinOutlook:
 
     @property
     def refused(self) -> bool:
-        """True for everything except a confirmed fit."""
-        return bool(self.fit)
+        """True unless the bin takes it, at once or item by item."""
+        return bool(self.fit) and self.fit != TOGETHER_TOO_LARGE
 
 
 def _policy(path: str):
@@ -164,6 +164,7 @@ def bin_outlook(entity: dict) -> BinOutlook:
     they are measured together: each may fit while the last pushes the first
     out. A group has no path of its own; its parts are asked about instead.
     """
+    from app.services.keep_list import kept_inside
     path = entity.get("path", "")
     if not path or entity.get("is_group"):
         return BinOutlook()
@@ -183,6 +184,10 @@ def bin_outlook(entity: dict) -> BinOutlook:
             return BinOutlook(BIN_UNKNOWN)
         if refusal in _REFUSALS:
             return BinOutlook(_REFUSALS[refusal])
+        if refusal and not single_file and not listed and kept_inside(path):
+            # Its size includes what the user keeps, and how much that is only
+            # the check before the cleanup finds out.
+            return BinOutlook()
         if refusal:
             return BinOutlook(TOO_LARGE if single_file else
                               TOGETHER_TOO_LARGE if listed else FOLDER_TOO_LARGE,
@@ -234,31 +239,33 @@ def permanent_text(outlook: BinOutlook) -> str:
     from app.i18n import tr
     from app.models.finding import _format_size
     why = {
-        TOO_LARGE: tr("Larger than this drive's Recycle Bin can hold ({limit}).",
-                      limit=_format_size(outlook.limit_bytes)),
         BIN_OFF: tr("The Recycle Bin is turned off for this drive."),
         NO_BIN: tr("This drive has no Recycle Bin."),
-    }.get(outlook.fit, "")
+    }.get(outlook.fit) or tr("Larger than this drive's Recycle Bin can hold ({limit}).",
+                             limit=_format_size(outlook.limit_bytes))
     return why + " " + tr("Podbye asks first. A permanent deletion can't be undone.")
+
+
+def in_turns_text(outlook: BinOutlook) -> str:
+    """What happens to items that fit one by one but not all together."""
+    from app.i18n import tr
+    from app.models.finding import _format_size
+    return tr("Together these are larger than this drive's Recycle Bin can hold "
+              "({limit}). Podbye moves them one by one as long as they fit. The "
+              "rest stays on disk.", limit=_format_size(outlook.limit_bytes))
 
 
 def refusal_text(outlook: BinOutlook) -> str:
     """Why this cannot go to the Recycle Bin, and what to try instead."""
     from app.i18n import tr
     from app.models.finding import _format_size
-    limit = _format_size(outlook.limit_bytes)
+    too_large = tr(
+        "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye "
+        "will not move it. You can raise the limit in the bin's Properties.",
+        limit=_format_size(outlook.limit_bytes))
     return {
-        TOO_LARGE: tr(
-            "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye "
-            "will not move it. You can raise the limit in the bin's Properties.",
-            limit=limit),
-        FOLDER_TOO_LARGE: tr(
-            "This folder is larger than this drive's Recycle Bin can hold "
-            "({limit}), so Podbye will not move it in one go. Remove smaller "
-            "parts inside it instead.", limit=limit),
-        TOGETHER_TOO_LARGE: tr(
-            "Together these are larger than this drive's Recycle Bin can hold "
-            "({limit}). Choose fewer and remove them in turns.", limit=limit),
+        TOO_LARGE: too_large,
+        FOLDER_TOO_LARGE: too_large,
         BIN_OFF: tr(
             "The Recycle Bin is turned off for this drive, so Podbye will not "
             "remove anything from it. You can turn it on in the bin's Properties."),

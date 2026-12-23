@@ -26,6 +26,7 @@ STATE_FAILED = "failed"
 # is translated here, once, at call time.
 _NOT_RECYCLABLE_HEADLINE = {
     "batch_capacity": "This selection cannot be recycled as a group. Select fewer files.",
+    "bin_full": "The Recycle Bin has no room left after what was just moved. Empty it, then remove this.",
     "policy_unknown": "Recycle Bin settings could not be verified. Nothing was deleted.",
     "too_large": "Too large for the Recycle Bin. Nothing was deleted.",
     "bin_disabled": ("The Recycle Bin is turned off for this drive. "
@@ -36,6 +37,7 @@ _NOT_RECYCLABLE_HEADLINE = {
 }
 _NOT_RECYCLABLE_DETAIL = {
     "batch_capacity": "Kept on disk",
+    "bin_full": "Kept on disk",
     "policy_unknown": "Open this drive's Recycle Bin Properties, enable recycling and set a custom size, then retry. Podbye leaves files on disk when it cannot verify the policy.",
     "too_large": ("Windows answers a request the bin cannot hold by deleting "
                   "the item permanently and reporting success, so it was left "
@@ -55,6 +57,7 @@ _NOT_RECYCLABLE_DETAIL = {
 }
 _NOT_RECYCLABLE_BREAKDOWN = {
     "batch_capacity": "Kept on disk",
+    "bin_full": "Kept on disk",
     "policy_unknown": "Recycle Bin settings unknown",
     "too_large": "too large for the bin",
     "bin_disabled": "Recycle Bin off",

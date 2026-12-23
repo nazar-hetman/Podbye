@@ -1689,8 +1689,6 @@
   "Nothing was moved": "Нічого не переміщено",
   "Nothing was moved.": "Нічого не переміщено.",
   "Larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it. You can raise the limit in the bin's Properties.": "Більше, ніж уміщує Кошик цього диска ({limit}), тож Podbye не переміщуватиме. Ліміт можна збільшити у властивостях Кошика.",
-  "This folder is larger than this drive's Recycle Bin can hold ({limit}), so Podbye will not move it in one go. Remove smaller parts inside it instead.": "Ця тека більша, ніж уміщує Кошик цього диска ({limit}), тож Podbye не переміщуватиме її одразу. Вилучайте менші частини всередині.",
-  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Choose fewer and remove them in turns.": "Разом вони більші, ніж уміщує Кошик цього диска ({limit}). Виберіть менше й вилучайте почергово.",
   "The Recycle Bin is turned off for this drive, so Podbye will not remove anything from it. You can turn it on in the bin's Properties.": "Для цього диска Кошик вимкнено, тож Podbye нічого з нього не вилучатиме. Увімкнути його можна у властивостях Кошика.",
   "Podbye could not read this drive's Recycle Bin settings, so it will not move this. Set a custom size in the bin's Properties, then try again.": "Podbye не зміг прочитати налаштування Кошика для цього диска, тож не переміщуватиме це. Задайте власний розмір у властивостях Кошика й спробуйте знову.",
   "Podbye took your ticks away because these items changed. Tick what you still want to remove.": "Podbye зняв ваші позначки, бо ці елементи змінилися. Позначте те, що досі хочете вилучити.",
@@ -1975,5 +1973,7 @@
   "This is not an uninstall. The program stops working, and its settings, shortcuts and any entry in Windows' list stay behind.": "Це не деінсталяція. Програма перестане працювати, а її налаштування, ярлики та запис у списку Windows, якщо він є, залишаться.",
   "Removes the program and everything saved in its folder. Settings it keeps elsewhere stay.": "Видаляє програму та все, що збережено в її папці. Налаштування, які вона зберігає в інших місцях, залишаться.",
   "Move the folder {path} ({size}) to the Recycle Bin?": "Перемістити папку {path} ({size}) до Кошика?",
-  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Спершу перевірте «Параметри Windows > Програми»: там вона може бути під іншою назвою. Якщо її немає, збережіть свої файли з її папки, а тоді видаліть папку."
+  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Спершу перевірте «Параметри Windows > Програми»: там вона може бути під іншою назвою. Якщо її немає, збережіть свої файли з її папки, а тоді видаліть папку.",
+  "The Recycle Bin has no room left after what was just moved. Empty it, then remove this.": "У Кошику не залишилося місця після щойно переміщеного. Очистьте його, а тоді видаліть це.",
+  "Together these are larger than this drive's Recycle Bin can hold ({limit}). Podbye moves them one by one as long as they fit. The rest stays on disk.": "Разом вони більші, ніж уміщує Кошик цього диска ({limit}). Podbye переміщує їх по одному, доки вони вміщуються. Решта залишиться на диску."
 }

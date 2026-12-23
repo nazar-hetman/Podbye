@@ -220,9 +220,10 @@ class CleanupConfirmDialog(QDialog):
 
     def __init__(self, items: list, scan_state=None, session_id: str = "",
                  log_fn=None, auto_confirm: bool = False, parent=None,
-                 session_context=None):
+                 session_context=None, capacity_note: str = ""):
         super().__init__(parent)
         self._auto_confirm = auto_confirm
+        self._capacity_note = capacity_note
         self.setWindowTitle(tr("Confirm Cleanup"))
         self.setModal(True)
         self.setMinimumWidth(560)
@@ -364,6 +365,14 @@ class CleanupConfirmDialog(QDialog):
         self._scope_lbl.setVisible(False)
         root.addWidget(self._scope_lbl)
         self._confirm_only.append(self._scope_lbl)
+
+        self._capacity_lbl = QLabel(self._capacity_note)
+        self._capacity_lbl.setObjectName("Dim")
+        self._capacity_lbl.setStyleSheet("font-size: 12px; margin-bottom: 10px;")
+        self._capacity_lbl.setWordWrap(True)
+        self._capacity_lbl.setVisible(bool(self._capacity_note))
+        root.addWidget(self._capacity_lbl)
+        self._confirm_only.append(self._capacity_lbl)
 
         # ── Risk breakdown ────────────────────────────────────────
         risk_frame = QFrame()
@@ -780,6 +789,9 @@ class CleanupConfirmDialog(QDialog):
                 reason, path,
                 tr("This selection cannot be recycled as a group. Select fewer files.")
                 if why == "batch_capacity" else
+                tr("The Recycle Bin has no room left after what was just moved. "
+                   "Empty it, then remove this.")
+                if why == "bin_full" else
                 tr("The Recycle Bin is turned off for this drive, so removing "
                    "it would have been permanent")
                 if why == "bin_disabled" else
