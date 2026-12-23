@@ -115,6 +115,32 @@ def test_a_folder_with_anything_recent_inside_is_not_offered(temp_dir):
     assert cat is None or all("setup_job" not in p for p in cat.paths)
 
 
+def test_temp_holding_only_empty_items_is_not_a_category(temp_dir):
+    """Twenty empty folders were offered as "0 items, 0 B"."""
+    for n in range(3):
+        (temp_dir / f"empty_{n}").mkdir()
+        _aged(temp_dir / f"empty_{n}", 30)
+    (temp_dir / "zero.tmp").write_bytes(b"")
+    _aged(temp_dir / "zero.tmp", 30)
+    assert qcd._scan_user_temp() is None
+
+    (temp_dir / "leftover.tmp").write_bytes(b"x" * 100)
+    _aged(temp_dir / "leftover.tmp", 30)
+    assert qcd._scan_user_temp().size_bytes == 100
+
+
+@pytest.mark.parametrize("content", [None, b""])
+def test_a_browser_cache_with_nothing_in_it_is_not_a_category(temp_dir, monkeypatch, content):
+    monkeypatch.setenv("APPDATA", str(temp_dir))
+    cache = temp_dir.parent / "Google" / "Chrome" / "User Data" / "Default" / "Cache"
+    cache.mkdir(parents=True)
+    if content is not None:
+        (cache / "f_000001").write_bytes(content)
+    assert qcd._scan_browser_cache() is None
+    (cache / "f_000002").write_bytes(b"x" * 10)
+    assert qcd._scan_browser_cache().size_bytes == 10
+
+
 def test_the_same_temp_folder_is_counted_once(temp_dir, tmp_path, monkeypatch):
     """A second spelling must not double-count the same Temp directory.
 

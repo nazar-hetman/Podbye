@@ -238,7 +238,9 @@ def _scan_user_temp() -> Optional[QuickCleanupCategory]:
             total += sz
             count += fc
 
-    if not paths:
+    # Empty folders and empty files alone free nothing, and a cleanup leaves
+    # folders in place anyway: the row read "0 items, 0 B" and stayed for good.
+    if not total:
         return None
 
     subtitle = "; ".join(sorted(dirs.values())[:2])
@@ -321,7 +323,7 @@ def _scan_browser_cache() -> Optional[QuickCleanupCategory]:
             total += sz
             count += fc
 
-    if not paths:
+    if not total:
         return None
 
     subtitle = " · ".join(sorted(browsers)) if browsers else "Browsers"
