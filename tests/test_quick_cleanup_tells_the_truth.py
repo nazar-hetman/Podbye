@@ -236,3 +236,131 @@ def test_history_stays_compact_and_keeps_every_receipt():
     for key in ("succeeded", "failed", "retained_folders", "unattempted",
                 "bytes_by_path", "errors_by_path"):
         assert detail["outcomes"][key] == getattr(result, key)
+
+
+# ── too large only together ───────────────────────────────────────
+
+@pytest.fixture
+def small_bin(monkeypatch):
+    """A bin that holds 15 bytes; what it takes is recorded, not moved."""
+    from types import SimpleNamespace
+    from app.models import detail_actions as da
+    from app.services import cleanup_engine as engine
+    from app.services.recycle_api import BatchReceipt
+    moved = []
+
+    def refuses(size):
+        return "too_large" if size > 15 else ""
+    monkeypatch.setattr(da, "_drive_refusal", lambda _p: "")
+    monkeypatch.setattr(da, "_policy", lambda _p: SimpleNamespace(
+        max_bytes=15, refuses=refuses))
+    monkeypatch.setattr(engine, "_refuses_to_recycle", lambda _p, size: refuses(size))
+    monkeypatch.setattr(engine, "_cloud_roots", lambda: {})
+    monkeypatch.setattr(engine, "recycle_batch", lambda paths, *_: (
+        moved.extend(paths) or BatchReceipt(tuple(paths))))
+    monkeypatch.setattr(engine, "_recycle_one", lambda path, *_: moved.append(path))
+    monkeypatch.setattr(engine, "_delete_one", lambda *_: pytest.fail("a permanent deletion"))
+    return moved
+
+
+def _clean(qapp, monkeypatch, *categories):
+    """Run a cleanup of *categories* ({name: size} each); the screen and what it asked."""
+    from PySide6.QtWidgets import QMessageBox
+    from app.screens.quick_cleanup import _DONE, QuickCleanupScreen
+    asked = []
+
+    def agree(box):
+        asked.append(box.informativeText())
+        next(b for b in box.buttons() if b.text() == "Move to Recycle Bin").click()
+    monkeypatch.setattr(QMessageBox, "exec", agree)
+    screen = QuickCleanupScreen()
+    for category in categories:
+        screen._on_category_found(category)
+    screen._on_scan_done()
+    screen._on_clean_clicked()
+    deadline = time.monotonic() + 20
+    while screen._state != _DONE:
+        assert time.monotonic() < deadline, "the cleanup did not finish"
+        qapp.processEvents()
+        time.sleep(0.01)
+    screen._worker.wait()
+    return screen, asked
+
+
+def _folders(root, **sizes):
+    paths = []
+    for name, size in sizes.items():
+        (root / name).mkdir()
+        (root / name / "f").write_bytes(b"x" * size)
+        paths.append(str(root / name))
+    return paths
+
+
+@pytest.mark.qt
+def test_what_fits_goes_one_by_one_and_what_stays_is_named(
+        qapp, tmp_path, monkeypatch, small_bin):
+    a, b, c = _folders(tmp_path, a=10, b=9, c=5)
+    screen, asked = _clean(qapp, monkeypatch, _cat("browser_cache", "Browser Cache", [a, b, c], 24))
+    try:
+        assert "Together these are larger" in asked[0] and "one by one" in asked[0]
+        assert small_bin == [os.path.join(a, "f"), os.path.join(c, "f")], "b no longer fits"
+        assert screen._last_result.skipped_not_recyclable == {b: "bin_full"}
+        assert screen._btn_permanent.isHidden(), "it fits an emptied bin, so never for good"
+        [row] = screen._rows
+        assert "1 kept on disk" in row.assessment.item_label
+        shown = screen._exp_text_lbl.text()
+        assert not screen._exp_panel.isHidden(), "said without a click"
+        assert "no room left" in shown
+        assert f"• {b} · 9 B · no room left in the bin" in shown
+        assert a not in shown.split("Still on disk:")[1]
+    finally:
+        screen.deleteLater()
+
+
+@pytest.mark.qt
+def test_a_category_that_found_the_bin_full_opens_by_itself(
+        qapp, tmp_path, monkeypatch, small_bin):
+    a, b = _folders(tmp_path, a=10, b=10)
+    screen, _ = _clean(qapp, monkeypatch, _cat("user_temp_x", "Temp Files", [a], 10),
+                       _cat("browser_cache", "Browser Cache", [b], 10))
+    try:
+        assert small_bin == [os.path.join(a, "f")]
+        assert screen._expanded_index == 1 and b in screen._exp_text_lbl.text()
+    finally:
+        screen.deleteLater()
+
+
+@pytest.mark.qt
+def test_one_too_large_and_one_out_of_room_are_told_apart(
+        qapp, tmp_path, monkeypatch, small_bin):
+    a, b, big = _folders(tmp_path, a=10, b=10, big=40)
+    screen, _ = _clean(qapp, monkeypatch, _cat("browser_cache", "Browser Cache", [a, b, big], 60))
+    try:
+        assert list(screen._last_result.permanent_candidates) == [big]
+        text = screen._rows[0].assessment.explanation_text
+        assert f"{b} · 10 B · no room left in the bin" in text
+        assert f"{big} · 40 B · too large for the bin" in text
+        assert "Nothing was deleted" not in text, "something was moved"
+    finally:
+        screen.deleteLater()
+
+
+@pytest.mark.qt
+def test_what_fits_together_is_asked_about_as_before(qapp, tmp_path, monkeypatch, small_bin):
+    paths = _folders(tmp_path, a=7, b=8)
+    screen, asked = _clean(qapp, monkeypatch, _cat("browser_cache", "Browser Cache", paths, 15))
+    try:
+        assert "Together these are larger" not in asked[0]
+        assert len(small_bin) == 2 and not screen._last_result.skipped_not_recyclable
+        assert "Still on disk" not in screen._rows[0].assessment.explanation_text
+    finally:
+        screen.deleteLater()
+
+
+def test_a_long_list_of_what_stayed_is_cut_short():
+    from app.services.cleanup_result_classifier import kept_on_disk_text
+    text = kept_on_disk_text({f"C:/{n}": "bin_full" for n in range(11)}, {"C:/0": 5})
+    lines = text.splitlines()
+    assert lines[1] == "• C:/0 · 5 B · no room left in the bin"
+    assert lines[2] == "• C:/1 · no room left in the bin" and lines[-1] == "+3 more"
+    assert kept_on_disk_text({}, {}) == ""

@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from app.i18n import tr, tr_count
+from app.models.finding import _format_size
 
 STATE_SUCCESS = "success"
 STATE_PARTIAL = "partial"
@@ -57,7 +58,7 @@ _NOT_RECYCLABLE_DETAIL = {
 }
 _NOT_RECYCLABLE_BREAKDOWN = {
     "batch_capacity": "Kept on disk",
-    "bin_full": "Kept on disk",
+    "bin_full": "no room left in the bin",
     "policy_unknown": "Recycle Bin settings unknown",
     "too_large": "too large for the bin",
     "bin_disabled": "Recycle Bin off",
@@ -198,6 +199,20 @@ def _failure_explanation(failed_count: int, verification_failed: int, retry_labe
     return ("\n\n".join(parts) + "\n\n" + tr("Each item is listed with its reason.")
             + "\n\n" + tr("You can:") + "\n"
             + "\n".join("• " + a for a in actions))
+
+
+def kept_on_disk_text(refused: dict, sizes: dict, limit: int = 8) -> str:
+    """The items the bin did not take, each with its size and reason, or ""."""
+    if not refused:
+        return ""
+    lines = [tr("Still on disk:")]
+    for path, why in list(refused.items())[:limit]:
+        size = _format_size(sizes[path]) if path in sizes else ""
+        reason = tr(_NOT_RECYCLABLE_BREAKDOWN.get(why, "not recyclable"))
+        lines.append("• " + " · ".join(filter(None, (path, size, reason))))
+    if len(refused) > limit:
+        lines.append(tr("+{n} more", n=len(refused) - limit))
+    return "\n".join(lines)
 
 
 def assess_cleanup_counts(
@@ -486,9 +501,7 @@ def assess_cleanup_counts(
     # because the Recycle Bin would not take it. That is not "cleaned
     # successfully", whatever else went well.
     if not_recyclable_count > 0:
-        headline = _NOT_RECYCLABLE_HEADLINE.get(
-            not_recyclable_reason,
-            "Nothing was deleted — the Recycle Bin would not take it.")
+        headline = _NOT_RECYCLABLE_HEADLINE.get(not_recyclable_reason, "")
         detail = _NOT_RECYCLABLE_DETAIL.get(
             not_recyclable_reason,
             "The item was left on disk rather than removed permanently.")
@@ -508,7 +521,9 @@ def assess_cleanup_counts(
                 tr("{moved:,} item(s) were cleaned. {kept:,} item(s) were kept on disk "
                    "because the Recycle Bin would not take them.",
                    moved=succeeded_count, kept=not_recyclable_count)
-                + "\n\n" + tr(headline) + "\n\n" + tr(detail)
+                # Several reasons at once have no headline: something was moved,
+                # so the general "Nothing was deleted" would be untrue.
+                + ("\n\n" + tr(headline) if headline else "") + "\n\n" + tr(detail)
             ),
         )
 

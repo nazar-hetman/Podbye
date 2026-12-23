@@ -1722,5 +1722,16 @@
   "Podbye advises keeping this.": "Podbye aconseja conservar esto.",
   "Podbye advises keeping all of these.": "Podbye aconseja conservar todo esto.",
   "Podbye advises keeping {n} of these {total} items.": "Podbye aconseja conservar {n} de estos {total} elementos.",
-  "I understand this can't be recovered": "Entiendo que esto no se podrá recuperar"
+  "I understand this can't be recovered": "Entiendo que esto no se podrá recuperar",
+  "Still on disk:": "Siguen en el disco:",
+  "no room left in the bin": "no queda sitio en la Papelera",
+  "Nothing was deleted — the Recycle Bin would not take it.": "No se eliminó nada: la Papelera no lo aceptó.",
+  "Recycle Bin off": "Papelera desactivada",
+  "The Recycle Bin is turned off for this drive. Nothing was deleted.": "La Papelera está desactivada en esta unidad. No se eliminó nada.",
+  "The item was left on disk rather than removed permanently.": "El elemento se dejó en el disco en lugar de eliminarlo para siempre.",
+  "This drive is set to remove files immediately rather than to the Recycle Bin, so there would have been no way back. Turn the Recycle Bin on for this drive, then try again.": "En esta unidad los archivos se eliminan al momento, sin pasar por la Papelera, así que no habría vuelta atrás. Activa la Papelera para esta unidad e inténtalo de nuevo.",
+  "Too large for the Recycle Bin. Nothing was deleted.": "Demasiado grande para la Papelera. No se eliminó nada.",
+  "Windows answers a request the bin cannot hold by deleting the item permanently and reporting success, so it was left on disk instead. Empty the Recycle Bin or raise its size limit for this drive, then try again.": "Lo que no cabe en la Papelera, Windows lo elimina para siempre e informa de que todo fue bien, así que se dejó en el disco. Vacía la Papelera o aumenta su tamaño para esta unidad e inténtalo de nuevo.",
+  "not recyclable": "no apto para la Papelera",
+  "too large for the bin": "demasiado grande para la Papelera"
 }

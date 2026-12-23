@@ -1468,8 +1468,8 @@ class CleanupWorker(QThread):
                     if (path in self._carved_from and _refuses_to_recycle(
                             path, whole[self._carved_from[path]]) == "too_large"):
                         refusal = "too_large"
-                    elif (self._selection_scopes is not None and moved.get(drive)
-                            and _refuses_to_recycle(path, moved[drive] + size) == "too_large"):
+                    elif (moved.get(drive) and _refuses_to_recycle(
+                            path, moved[drive] + size) == "too_large"):
                         # Each fits, all of them do not. Windows would make room
                         # by deleting the first ones moved, for good.
                         refusal = "bin_full"

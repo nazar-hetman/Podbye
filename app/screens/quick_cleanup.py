@@ -21,10 +21,12 @@ from app.services.cleanup_result_classifier import (
     STATE_ALREADY_CLEAN,
     STATE_FAILED,
     STATE_IN_USE,
+    STATE_NOT_RECYCLABLE,
     STATE_PARTIAL,
     STATE_SUCCESS,
     CleanupAssessment,
     assess_cleanup_counts,
+    kept_on_disk_text,
 )
 from app.services.quick_cleanup_detector import QuickCleanupCategory, QuickCleanupDetector
 from app.themes.theme_manager import get_palette, theme_signaller
@@ -333,8 +335,21 @@ def _category_result_paths(categories: list, result) -> dict:
     return assigned
 
 
-def category_outcomes(categories: list, result) -> list:
+def _capacity_note(sizes: dict) -> str:
+    """What to expect when *sizes* ({path: bytes}) fit the bin only in turns."""
+    from app.models.detail_actions import (
+        TOGETHER_TOO_LARGE, in_turns_text, together_outlook)
+    outlook = together_outlook([
+        {"path": path, "size_bytes": size, "is_dir": os.path.isdir(path)}
+        for path, size in sizes.items()])
+    return in_turns_text(outlook) if outlook.fit == TOGETHER_TOO_LARGE else ""
+
+
+def category_outcomes(categories: list, result, sizes: dict | None = None) -> list:
     """[(category, bytes_moved, assessment)] for each cleaned category.
+
+    *sizes* is what was measured for each item, to say how big the ones that
+    stayed are.
 
     Everything is read per path from the worker's result. The bytes used to
     be the run's total split by item count, and the assessment was built
@@ -375,6 +390,8 @@ def category_outcomes(categories: list, result) -> list:
                 [p for p in paths if p in failed_set], getattr(result, "errors_by_path", {})),
             mismatched_count=sum(1 for p in paths if p in mismatched_set),
         )
+        if stayed := kept_on_disk_text(cat_refused, sizes or {}):
+            assessment.explanation_text += "\n\n" + stayed
         out.append((cat, sum(moved_by_path.get(p, 0) for p in cat_ok), assessment))
     return out
 
@@ -693,6 +710,7 @@ class QuickCleanupScreen(QWidget):
         self._progress_lbl.setVisible(False)
         right_lay.addWidget(self._progress_lbl)
         self._permanent_candidates = {}
+        self._item_sizes: dict = {}
         self._btn_permanent = QPushButton(tr("Delete permanently…"))
         self._btn_permanent.setObjectName("Subtle")
         self._btn_permanent.hide()
@@ -1365,6 +1383,9 @@ class QuickCleanupScreen(QWidget):
         temp_scan_scope = {path: token for _, cat in plan if cat.key == "user_temp"
                            for path, token in cat.scan_scope.items() if path in temp_paths}
 
+        self._item_sizes = {
+            path: sum(f.size for f in approved_scope.files.get(os.path.abspath(path), ()))
+            for path in all_paths}
         store = self._settings_store
         verified_scan = any(cat.scan_files is not None for _, cat in plan)
         if verified_scan and not approved_scope.file_count:
@@ -1401,6 +1422,8 @@ class QuickCleanupScreen(QWidget):
                     "{n} item(s) could not be verified and will be left in place. "
                     "Each is listed with its reason after the cleanup.",
                     len(approved_scope.reasons), n=len(approved_scope.reasons))
+            if note := _capacity_note(self._item_sizes):
+                info += "\n\n" + note
             dialog.setInformativeText(info)
             dialog.setDetailedText("\n".join(all_paths))
             move = dialog.addButton(tr("Move to Recycle Bin"), QMessageBox.AcceptRole)
@@ -1558,7 +1581,8 @@ class QuickCleanupScreen(QWidget):
 
         # Per-category breakdown, read per path from the worker's result.
         cat_rows: list[tuple] = []
-        outcomes = category_outcomes([cat for _, cat in self._cleaning_plan], result)
+        outcomes = category_outcomes([cat for _, cat in self._cleaning_plan], result,
+                                     self._item_sizes)
         for (row, cat), (_, cat_freed, assessment) in zip(self._cleaning_plan, outcomes):
             self._row_assessments[cat.key] = assessment
             cat_rows.append((cat.label, cat_freed, assessment))
@@ -1651,7 +1675,7 @@ class QuickCleanupScreen(QWidget):
         # it. A beginner won't know to click a row to find the "close the
         # browser" guidance, so auto-expand the first category needing
         # attention and reveal its result explanation in place.
-        attention_states = (STATE_PARTIAL, STATE_IN_USE, STATE_FAILED)
+        attention_states = (STATE_PARTIAL, STATE_IN_USE, STATE_FAILED, STATE_NOT_RECYCLABLE)
         attention_idx = next(
             (i for i, r in enumerate(self._rows)
              if r.assessment is not None and r.assessment.state in attention_states),

@@ -1731,5 +1731,16 @@
   "Podbye advises keeping this.": "Podbye radzi to zachować.",
   "Podbye advises keeping all of these.": "Podbye radzi zachować wszystko z tej listy.",
   "Podbye advises keeping {n} of these {total} items.": "Podbye radzi zachować {n} z tych {total} elementów.",
-  "I understand this can't be recovered": "Rozumiem, że tego nie da się odzyskać"
+  "I understand this can't be recovered": "Rozumiem, że tego nie da się odzyskać",
+  "Still on disk:": "Nadal na dysku:",
+  "no room left in the bin": "brak miejsca w Koszu",
+  "Nothing was deleted — the Recycle Bin would not take it.": "Nic nie usunięto: Kosz tego nie przyjął.",
+  "Recycle Bin off": "Kosz wyłączony",
+  "The Recycle Bin is turned off for this drive. Nothing was deleted.": "Kosz jest wyłączony dla tego dysku. Nic nie usunięto.",
+  "The item was left on disk rather than removed permanently.": "Element pozostawiono na dysku, zamiast usuwać go trwale.",
+  "This drive is set to remove files immediately rather than to the Recycle Bin, so there would have been no way back. Turn the Recycle Bin on for this drive, then try again.": "Na tym dysku pliki są usuwane od razu, z pominięciem Kosza, więc nie byłoby odwrotu. Włącz Kosz dla tego dysku i spróbuj ponownie.",
+  "Too large for the Recycle Bin. Nothing was deleted.": "Za duże dla Kosza. Nic nie usunięto.",
+  "Windows answers a request the bin cannot hold by deleting the item permanently and reporting success, so it was left on disk instead. Empty the Recycle Bin or raise its size limit for this drive, then try again.": "To, co nie mieści się w Koszu, Windows usuwa trwale i zgłasza powodzenie, dlatego element pozostawiono na dysku. Opróżnij Kosz albo zwiększ jego rozmiar dla tego dysku i spróbuj ponownie.",
+  "not recyclable": "nie do Kosza",
+  "too large for the bin": "za duże dla Kosza"
 }

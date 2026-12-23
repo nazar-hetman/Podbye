@@ -1707,5 +1707,16 @@
   "Podbye advises keeping this.": "Podbye rät, dies zu behalten.",
   "Podbye advises keeping all of these.": "Podbye rät, all dies zu behalten.",
   "Podbye advises keeping {n} of these {total} items.": "Podbye rät, {n} dieser {total} Elemente zu behalten.",
-  "I understand this can't be recovered": "Ich verstehe, dass sich dies nicht wiederherstellen lässt"
+  "I understand this can't be recovered": "Ich verstehe, dass sich dies nicht wiederherstellen lässt",
+  "Still on disk:": "Noch auf dem Datenträger:",
+  "no room left in the bin": "kein Platz mehr im Papierkorb",
+  "Nothing was deleted — the Recycle Bin would not take it.": "Es wurde nichts gelöscht: Der Papierkorb hat es nicht angenommen.",
+  "Recycle Bin off": "Papierkorb aus",
+  "The Recycle Bin is turned off for this drive. Nothing was deleted.": "Der Papierkorb ist für dieses Laufwerk ausgeschaltet. Es wurde nichts gelöscht.",
+  "The item was left on disk rather than removed permanently.": "Das Element blieb auf dem Datenträger, statt endgültig gelöscht zu werden.",
+  "This drive is set to remove files immediately rather than to the Recycle Bin, so there would have been no way back. Turn the Recycle Bin on for this drive, then try again.": "Auf diesem Laufwerk werden Dateien sofort gelöscht statt in den Papierkorb verschoben, es gäbe also kein Zurück. Schalten Sie den Papierkorb für dieses Laufwerk ein und versuchen Sie es erneut.",
+  "Too large for the Recycle Bin. Nothing was deleted.": "Zu groß für den Papierkorb. Es wurde nichts gelöscht.",
+  "Windows answers a request the bin cannot hold by deleting the item permanently and reporting success, so it was left on disk instead. Empty the Recycle Bin or raise its size limit for this drive, then try again.": "Was der Papierkorb nicht fasst, löscht Windows endgültig und meldet Erfolg. Deshalb blieb das Element auf dem Datenträger. Leeren Sie den Papierkorb oder erhöhen Sie seine Größe für dieses Laufwerk und versuchen Sie es erneut.",
+  "not recyclable": "nicht für den Papierkorb",
+  "too large for the bin": "zu groß für den Papierkorb"
 }

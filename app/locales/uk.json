@@ -1979,5 +1979,16 @@
   "Podbye advises keeping this.": "Podbye радить це залишити.",
   "Podbye advises keeping all of these.": "Podbye радить залишити все це.",
   "Podbye advises keeping {n} of these {total} items.": "Podbye радить залишити {n} з {total} цих елементів.",
-  "I understand this can't be recovered": "Я розумію, що це неможливо буде відновити"
+  "I understand this can't be recovered": "Я розумію, що це неможливо буде відновити",
+  "Still on disk:": "Залишилося на диску:",
+  "no room left in the bin": "у Кошику немає місця",
+  "Nothing was deleted — the Recycle Bin would not take it.": "Нічого не видалено: Кошик це не прийняв.",
+  "Recycle Bin off": "Кошик вимкнено",
+  "The Recycle Bin is turned off for this drive. Nothing was deleted.": "Кошик для цього диска вимкнено. Нічого не видалено.",
+  "The item was left on disk rather than removed permanently.": "Елемент залишено на диску, а не видалено назавжди.",
+  "This drive is set to remove files immediately rather than to the Recycle Bin, so there would have been no way back. Turn the Recycle Bin on for this drive, then try again.": "На цьому диску файли видаляються одразу, повз Кошик, тож повернути їх було б неможливо. Увімкніть Кошик для цього диска й спробуйте ще раз.",
+  "Too large for the Recycle Bin. Nothing was deleted.": "Завелике для Кошика. Нічого не видалено.",
+  "Windows answers a request the bin cannot hold by deleting the item permanently and reporting success, so it was left on disk instead. Empty the Recycle Bin or raise its size limit for this drive, then try again.": "Те, що не вміщується в Кошик, Windows видаляє назавжди й повідомляє про успіх, тому елемент залишено на диску. Очистьте Кошик або збільште його розмір для цього диска й спробуйте ще раз.",
+  "not recyclable": "не для Кошика",
+  "too large for the bin": "завелике для Кошика"
 }

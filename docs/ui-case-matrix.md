@@ -101,7 +101,8 @@ own files, databases) it says so with the reason, and the button works only afte
 programs, workspaces, duplicates shown for inspection only, or when the bin's
 settings cannot be read. Several items that are too large only together are never
 deleted for good: Podbye moves them one by one and leaves on disk what would push
-the first ones out of the bin, and says so before and after. A
+the first ones out of the bin, and says so before and after. Quick Cleanup does
+the same and names each item that stayed. A
 button that is off for one of these reasons shrinks to its text, so it is not the
 widest thing on the panel.
 

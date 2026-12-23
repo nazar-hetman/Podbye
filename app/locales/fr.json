@@ -1982,5 +1982,16 @@
   "Podbye advises keeping this.": "Podbye conseille de garder ceci.",
   "Podbye advises keeping all of these.": "Podbye conseille de garder tout ceci.",
   "Podbye advises keeping {n} of these {total} items.": "Podbye conseille de garder {n} de ces {total} éléments.",
-  "I understand this can't be recovered": "Je comprends que ceci ne pourra pas être récupéré"
+  "I understand this can't be recovered": "Je comprends que ceci ne pourra pas être récupéré",
+  "Still on disk:": "Toujours sur le disque :",
+  "no room left in the bin": "plus de place dans la Corbeille",
+  "Nothing was deleted — the Recycle Bin would not take it.": "Rien n'a été supprimé : la Corbeille ne l'a pas accepté.",
+  "Recycle Bin off": "Corbeille désactivée",
+  "The Recycle Bin is turned off for this drive. Nothing was deleted.": "La Corbeille est désactivée pour ce lecteur. Rien n'a été supprimé.",
+  "The item was left on disk rather than removed permanently.": "L'élément a été laissé sur le disque plutôt que supprimé définitivement.",
+  "This drive is set to remove files immediately rather than to the Recycle Bin, so there would have been no way back. Turn the Recycle Bin on for this drive, then try again.": "Sur ce lecteur, les fichiers sont supprimés aussitôt sans passer par la Corbeille : aucun retour n'aurait été possible. Activez la Corbeille pour ce lecteur, puis réessayez.",
+  "Too large for the Recycle Bin. Nothing was deleted.": "Trop volumineux pour la Corbeille. Rien n'a été supprimé.",
+  "Windows answers a request the bin cannot hold by deleting the item permanently and reporting success, so it was left on disk instead. Empty the Recycle Bin or raise its size limit for this drive, then try again.": "Ce que la Corbeille ne peut contenir, Windows le supprime définitivement en annonçant un succès ; l'élément a donc été laissé sur le disque. Videz la Corbeille ou augmentez sa taille pour ce lecteur, puis réessayez.",
+  "not recyclable": "pas pour la Corbeille",
+  "too large for the bin": "trop volumineux pour la Corbeille"
 }
