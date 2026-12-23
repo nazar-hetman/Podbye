@@ -1692,7 +1692,6 @@
   "Several projects in one folder. This scan listed none of them separately, so look at them in Explorer.": "Kilka projektów w jednym folderze. To skanowanie nie pokazało żadnego osobno, więc obejrzyj je w Eksploratorze.",
   "{size} more is in files that belong to none of these. Open the folder in Explorer to see them.": "Kolejne {size} zajmują pliki, które nie należą do żadnego z nich. Otwórz folder w Eksploratorze, aby je zobaczyć.",
   "No registered uninstaller found for this program.": "Nie znaleziono zarejestrowanego deinstalatora tego programu.",
-  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, open its folder in Explorer, save what is yours and delete it there.": "Najpierw sprawdź Ustawienia Windows > Aplikacje: program może tam być pod inną nazwą. Jeśli go nie ma, otwórz jego folder w Eksploratorze, zachowaj swoje pliki i usuń go tam.",
   "Windows lists a program with this name, but Podbye found no uninstaller registered for this folder.": "Windows ma na liście program o tej nazwie, ale Podbye nie znalazł deinstalatora zarejestrowanego dla tego folderu.",
   "Look for the program in Windows Settings > Apps.": "Poszukaj programu w Ustawieniach Windows > Aplikacje.",
   "It is where programs are installed, but Podbye found no uninstaller registered for it.": "Leży tam, gdzie instaluje się programy, ale Podbye nie znalazł zarejestrowanego dla niego deinstalatora.",
@@ -1721,5 +1720,12 @@
   "Disabling startup removes background convenience features until the app is opened manually.": "Po wyłączeniu autostartu udogodnienia działające w tle będą niedostępne, dopóki nie otworzysz aplikacji.",
   "Disabling startup mainly delays automatic update checks until the app runs manually.": "Wyłączenie autostartu głównie opóźnia automatyczne sprawdzanie aktualizacji do ręcznego uruchomienia aplikacji.",
   "Disabling startup usually only removes the convenience of having it ready immediately after sign-in.": "Zwykle tracisz tylko wygodę posiadania go od razu po zalogowaniu.",
-  "Its exact purpose at startup is less clear, so review the path and publisher before changing it.": "Nie jest do końca jasne, po co się uruchamia, więc przed zmianą sprawdź ścieżkę i wydawcę."
+  "Its exact purpose at startup is less clear, so review the path and publisher before changing it.": "Nie jest do końca jasne, po co się uruchamia, więc przed zmianą sprawdź ścieżkę i wydawcę.",
+  "Remove program folder…": "Usuń folder programu…",
+  "Remove program folder": "Usuń folder programu",
+  "Podbye asks first, then moves the folder to the Recycle Bin.": "Podbye najpierw zapyta, a potem przeniesie folder do Kosza.",
+  "This is not an uninstall. The program stops working, and its settings, shortcuts and any entry in Windows' list stay behind.": "To nie jest odinstalowanie. Program przestanie działać, a jego ustawienia, skróty i ewentualny wpis na liście systemu Windows pozostaną.",
+  "Removes the program and everything saved in its folder. Settings it keeps elsewhere stay.": "Usuwa program i wszystko, co zapisano w jego folderze. Ustawienia przechowywane gdzie indziej pozostaną.",
+  "Move the folder {path} ({size}) to the Recycle Bin?": "Przenieść folder {path} ({size}) do Kosza?",
+  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Najpierw sprawdź Ustawienia Windows > Aplikacje: program może tam być pod inną nazwą. Jeśli go nie ma, zachowaj swoje pliki z jego folderu, a potem usuń folder."
 }

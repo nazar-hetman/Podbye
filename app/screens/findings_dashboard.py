@@ -2914,7 +2914,7 @@ class _PreallocDetailPanel(QWidget):
         """Put the buttons, their order and the text above them in step."""
         entity = self._current_entity or {}
         destructive = self._destructive_action(entity)
-        offered = destructive == "recycle"
+        offered = destructive in ("recycle", "folder")
         blocked = self._blocked_reason() if destructive else ""
         parts, chosen = (self._parts_scope() if destructive == "parts" else ([], False))
         if destructive == "parts":
@@ -2954,7 +2954,8 @@ class _PreallocDetailPanel(QWidget):
         size = deletion_scope_bytes(self._as_ticked(entity))
         if self._there_now[0] and self._there_now[0] == entity.get("path", ""):
             size = min(size, self._there_now[1])
-        text = (tr("Delete permanently…") if self._for_good
+        text = (tr("Remove program folder…") if destructive == "folder"
+                else tr("Delete permanently…") if self._for_good
                 else tr("Move to Recycle Bin"))
         self._btn_recycle.setText(
             f"{text} · {_format_size(size)}" if size > 0 else text)
@@ -3042,12 +3043,15 @@ class _PreallocDetailPanel(QWidget):
                           "what is removed."),
             "review" if blocked else "text_dim", shrink=bool(blocked))
 
-        if finding_case.is_store_data(entity):
+        if destructive == "folder":
+            does = finding_case.folder_removal_note(entity) + " " + tr(
+                "Podbye asks first, then moves the folder to the Recycle Bin.")
+        elif finding_case.is_store_data(entity):
             does = tr("Only resets the app, which stays installed.") + " " + in_bin
         else:
             does = tr("Tick the files you want to remove.") if nothing_ticked else in_bin
         self._recycle_step.offer(
-            destructive == "recycle", off or does,
+            destructive in ("recycle", "folder"), off or does,
             "review" if off else warn, shrink=bool(off))
 
     def _on_recycle(self):
@@ -3482,7 +3486,7 @@ class _PreallocDetailPanel(QWidget):
         self._consequence_lbl.setVisible(False)
 
     def _destructive_action(self, entity: dict) -> str:
-        """"recycle", "uninstall", "parts" or "" — what this panel offers.
+        """"recycle", "uninstall", "parts", "folder" or "" — what this panel offers.
 
         The single source for both the button and the wording above the
         contents. They were computed separately for one release and
@@ -3519,9 +3523,12 @@ class _PreallocDetailPanel(QWidget):
         # Copies on different drives, or not all accounted for: shown only.
         if inspection_only(entity):
             return ""
-        # Nor is a program, whether or not an uninstaller was found: without
-        # its folder it is broken, not gone. The panel says where to look.
-        return "" if finding_case.goes_alone(entity) else "recycle"
+        # Nor is an installed program: without its folder it is broken, not
+        # gone. A portable one is its folder, which may go after a question of
+        # its own.
+        if finding_case.goes_alone(entity):
+            return "folder" if finding_case.folder_can_go(entity) else ""
+        return "recycle"
 
     def _action_header(self, action: str) -> str:
         """What the section is about to do, in the words of the button.
@@ -3688,7 +3695,7 @@ class _PreallocDetailPanel(QWidget):
         # Only what the headline button would do. Offered underneath, removal is
         # a possibility and not something the preview may announce.
         action = self._destructive_action(entity)
-        if (action == "recycle"
+        if (action in ("recycle", "folder")
                 and self._decide_primary(entity) != PRIMARY_RECYCLE
                 or action and self._blocked_reason()):
             action = ""
@@ -4120,7 +4127,7 @@ class _PreallocDetailPanel(QWidget):
         # Read before the contents, whose heading depends on both.
         self._generated = generated
         self._bin_outlook = (bin_outlook(entity)
-                             if self._destructive_action(entity) == "recycle"
+                             if self._destructive_action(entity) in ("recycle", "folder")
                              else BinOutlook())
 
         name = entity.get("name", "Unknown")
@@ -4194,7 +4201,7 @@ class _PreallocDetailPanel(QWidget):
         actionability = _entity_actionability(entity)
         is_group = bool(entity.get("is_group"))
         destructive = self._destructive_action(entity)
-        self._state_scope(entity, destructive == "recycle")
+        self._state_scope(entity, destructive in ("recycle", "folder"))
         self._btn_open.setEnabled(has_path and entity.get("gone") not in (MISSING, OFFLINE))
         self._btn_copy.setEnabled(has_path)
 
@@ -5903,11 +5910,23 @@ class CategoryDetailView(QFrame):
         return False
 
     def _show_selected_cleanup(self, entity: dict):
+        if finding_case.goes_alone(entity) and not self._confirm_program_folder(entity):
+            return
         if self._run_cleanup([entity]):
             if item_key(entity) == self._selected_key:
                 self._selected_key = ""
                 self._sync_row_selection()
                 self._clear_detail_sidebar()
+
+    def _confirm_program_folder(self, entity: dict) -> bool:
+        """Name the folder, its size and what removing it does not undo."""
+        return QMessageBox.question(
+            self, tr("Remove program folder"),
+            tr("Move the folder {path} ({size}) to the Recycle Bin?",
+               path=os.path.normpath(entity.get("path", "")),
+               size=_format_size(deletion_scope_bytes(entity)))
+            + "\n\n" + finding_case.folder_removal_note(entity),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def _clean_parts(self, parts: list):
         """Recycle several parts of one group, as its button says."""
@@ -5950,7 +5969,8 @@ class CategoryDetailView(QFrame):
                 tr("The Recycle Bin is being emptied. Wait for that to finish, "
                    "then try again."))
             return False
-        if any(map(finding_case.goes_alone, items)):
+        if any(map(finding_case.goes_alone, items)) and (
+                len(items) > 1 or not finding_case.folder_can_go(items[0])):
             return False        # no button or tick leads here
         context = self._session_context
         if (context is None or context != self._scan_state.session_context

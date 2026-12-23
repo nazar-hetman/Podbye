@@ -37,7 +37,7 @@ def primary_action(entity: dict, *, destructive: str, generated: int = 0,
     """The one button the verdict supports, or PRIMARY_NONE.
 
     *destructive* is what the panel is able to offer at all ("recycle",
-    "uninstall", "parts" or ""). Moving something to the Recycle Bin is the
+    "uninstall", "parts", "folder" or ""). Moving something to the Recycle Bin is the
     headline only when Podbye itself says it is fine to remove.
 
     Where Podbye has nothing to recommend there is no headline. Opening the

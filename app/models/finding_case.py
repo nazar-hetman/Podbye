@@ -162,6 +162,33 @@ def is_leftover(entity: dict) -> bool:
     return bool(entity.get("leftover")) and is_program(entity)
 
 
+def folder_can_go(entity: dict) -> bool:
+    """True for a program whose folder is the only way to remove it.
+
+    A portable one: no uninstaller is registered, none lies in its folder, and
+    it is not where only installers put things. A name Windows also lists is
+    believed only where installers work; C:/ffmpeg may be a copy of what it
+    lists, or not. A game belongs to its launcher.
+    """
+    from app.services.uninstaller import uninstaller_is_runnable
+    path = entity.get("path", "")
+    return bool(
+        is_program(entity) and not is_leftover(entity) and entity.get("entity_type") != "game"
+        and not entity.get("programs_inside") and not entity.get("own_uninstaller")
+        and not uninstaller_is_runnable(entity.get("uninstall_string") or "")
+        and not _in_program_files(path)
+        and not (entity.get("listed_in_windows") and in_install_root(path)))
+
+
+def folder_removal_note(entity: dict) -> str:
+    """What removing a program's folder does and does not do."""
+    if in_install_root(entity.get("path", "")) or entity.get("listed_in_windows"):
+        return tr("This is not an uninstall. The program stops working, and its "
+                  "settings, shortcuts and any entry in Windows' list stay behind.")
+    return tr("Removes the program and everything saved in its folder. Settings "
+              "it keeps elsewhere stay.")
+
+
 def leaves_through_windows(entity: dict) -> bool:
     """True when Windows' list of installed apps is where this is removed.
 
@@ -473,8 +500,8 @@ def _program_text(entity: dict) -> tuple[str, str]:
 def _no_uninstaller() -> tuple[str, str]:
     return (tr("No registered uninstaller found for this program."),
             tr("Check Windows Settings > Apps first: it may be listed under "
-               "another name. If it is not there, open its folder in Explorer, "
-               "save what is yours and delete it there."))
+               "another name. If it is not there, save what is yours from its "
+               "folder, then remove the folder."))
 
 
 def _group_text(entity: dict) -> tuple[str, str]:
@@ -522,8 +549,8 @@ def not_identified(entity: dict) -> bool:
 
 
 def goes_alone(entity: dict) -> bool:
-    """True for a program: Podbye never moves its folder, whether or not it
-    found an uninstaller. Its own or the user's own hands remove it."""
+    """True for a program: its folder never goes as one of several, and only
+    where folder_can_go(), after a question about that one program."""
     return is_program(entity) and not is_leftover(entity)
 
 

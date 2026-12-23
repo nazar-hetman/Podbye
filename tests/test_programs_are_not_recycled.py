@@ -223,15 +223,128 @@ def test_a_program_with_a_way_out_is_never_recycled(panel, path, kind, known):  
     (PF + "SDK", "development_environment", {}),
 ])
 def test_no_uninstaller_is_said_and_the_way_out_is_named(panel, path, kind, known):  # noqa: F811
-    """A row without a checkbox leads somewhere, and never to the Recycle Bin."""
+    """A row without a checkbox leads somewhere."""
     panel._windows_apps_cb = lambda: None
     panel.populate(_program(path, kind, **known))
     said = panel._rec_text_lbl.text() + " " + panel._rec_evidence_lbl.text()
     assert "uninstaller" in said and "registered" in said
     assert "Windows Settings > Apps" in said
-    assert panel._btn_recycle.isHidden() and panel._recycle_step.isHidden()
-    assert panel._btn_primary.text() == "Open Installed apps" or "folder in Explorer" in said
+    assert panel._btn_primary.text() == "Open Installed apps" or "remove the folder" in said
     assert panel._btn_open.isEnabled() and not panel._btn_open.isHidden()
+
+
+# ── the folder of a portable program ──────────────────────────────
+
+PORTABLE = [
+    (LOCAL + "Discord", "portable_app", {}, "This is not an uninstall."),
+    ("C:/ffmpeg", "application", {"listed_in_windows": True}, "This is not an uninstall."),
+    ("D:/tools/Thing", "portable_app", {}, "Removes the program and everything saved"),
+    ("D:/tools/sdk", "development_environment", {}, "Removes the program and everything"),
+]
+
+
+@pytest.mark.parametrize("path,kind,known,says", PORTABLE)
+def test_a_portable_program_can_go_by_its_folder(panel, path, kind, known, says):  # noqa: F811
+    panel.populate(_program(path, kind, **known))
+    assert panel._btn_recycle.text().startswith("Remove program folder… · ")
+    assert panel._btn_recycle.isEnabled() and not panel._btn_recycle.isHidden()
+    assert says in panel._recycle_step.note.text()
+    assert "Recycle Bin" in panel._recycle_step.note.text()
+    assert not fc.can_tick(_program(path, kind, **known), kept=False), "still no checkbox"
+
+
+@pytest.mark.parametrize("path,kind,known", [
+    ("D:/tools/Thing", "application", {"uninstall_string": "x"}),
+    ("D:/tools/Thing", "portable_app", {"own_uninstaller": "D:/tools/Thing/unins000.exe"}),
+    ("D:/tools/Thing", "portable_app", {"programs_inside": 2}),
+    (LOCAL + "Programs/Thing", "application", {"listed_in_windows": True}),
+    (PF + "Fortinet", "application", {}),
+    ("D:/Games/Thing", "game", {}),
+    ("D:/tools/Thing", "portable_app", {"risk": "Protected", "actionability": "protected"}),
+    ("D:/tools/Thing", "portable_app", {"actionability": "kept"}),
+    ("D:/tools/Thing", "portable_app", {"gone": "missing"}),
+])
+def test_no_other_program_can(panel, monkeypatch, path, kind, known):  # noqa: F811
+    monkeypatch.setattr("app.services.uninstaller.uninstaller_is_runnable", bool)
+    panel.populate(_program(path, kind, **known))
+    assert panel._btn_recycle.isHidden() and panel._recycle_step.isHidden()
+
+
+def test_a_kept_portable_program_is_left_alone(panel, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(fd, "is_kept", lambda _path: True)
+    panel.populate(_program("D:/tools/Thing", "portable_app"))
+    assert panel._btn_recycle.isHidden()
+
+
+@pytest.mark.parametrize("answer,moved", [(QMessageBox.No, 0), (QMessageBox.Yes, 1)])
+def test_the_question_names_the_folder_and_its_size(view, monkeypatch, answer, moved):  # noqa: F811
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *args: asked.append(args) or answer)
+    shown = _open(view, _program("C:/ffmpeg", "application", size_bytes=3 * 1024 ** 3))
+    shown._btn_recycle.click()
+    assert len(asked) == 1 and len(view.cleaned) == moved
+    assert "C:\\ffmpeg" in asked[0][2] and "3.0 GB" in asked[0][2]
+    assert "Removes the program and everything" in asked[0][2]
+    assert asked[0][-1] == QMessageBox.No
+
+
+@pytest.fixture
+def planned(qapp, monkeypatch, tmp_path):
+    """A list whose cleanup dialog only records what it was given."""
+    import app.state.result_freshness as fresh
+    seen, context = [], ("s", 1)
+
+    class Recorder:
+        def __init__(self, items, **_kw):
+            seen.append([e["path"] for e in items])
+
+        def exec(self):
+            return 0
+
+        def cleanup_result(self):
+            return None
+
+    monkeypatch.setattr(fd, "CleanupConfirmDialog", Recorder)
+    monkeypatch.setattr(fresh, "cleanup_gate", lambda _s: "")
+    monkeypatch.setattr(fresh, "cleanup_block_reason", lambda _s: "")
+    v = fd.CategoryDetailView()
+    v._scan_state, v._session_context = SimpleNamespace(session_context=context), context
+    v.seen, v.mark = seen, lambda *es: [dict(e, _session_context=context) for e in es]
+    yield v
+    v.deleteLater()
+
+
+def test_a_program_folder_goes_by_itself_or_not_at_all(planned):
+    portable, cache = planned.mark(_program("C:/ffmpeg"), _entity())
+    planned._run_cleanup([portable, cache])
+    assert planned.seen == []
+    planned._run_cleanup([portable])
+    planned._run_cleanup([cache])
+    assert planned.seen == [["C:/ffmpeg"], [cache["path"]]]
+
+
+def test_the_engine_moves_that_folder_and_nothing_beside_it(tmp_path, monkeypatch, qapp):
+    """The whole way down, with the last call to Windows recorded instead."""
+    from types import SimpleNamespace as NS
+    import app.services.cleanup_engine as engine
+    tool, other = tmp_path / "tool", tmp_path / "other"
+    for folder in (tool, other):
+        folder.mkdir()
+        (folder / "run.exe").write_bytes(b"x")
+    moved = []
+    monkeypatch.setattr(engine, "_refuses_to_recycle", lambda *_a: "")
+    monkeypatch.setattr(engine, "recycle_batch", lambda paths, _verify, _expected: (
+        moved.extend(paths) or NS(confirmed=list(paths), uncertain=[], stopped_at="",
+                                  codes={}, mismatched=[], error=None, refused=False)))
+    worker = engine.CleanupWorker(
+        [str(tool)], selection_scopes=[_program(str(tool), "portable_app")],
+        approved_scope=engine.capture_cleanup_scope([str(tool)]))
+    results = []
+    worker.finished.connect(results.append)
+    worker.run()
+    assert [p.lower() for p in moved] == [str(tool / "run.exe").lower()]
+    assert not results[0].failed and not results[0].skipped_protected
 
 
 def test_a_reason_the_scan_stored_does_not_hide_that(panel):  # noqa: F811
@@ -251,6 +364,7 @@ def test_cleanup_refuses_an_installed_program_however_it_got_there(qapp):
     v._scan_state = SimpleNamespace(session_context=None)
     for path in (PF + "Fortinet", "D:/tools/Thing"):
         assert v._run_cleanup([_entity(), _program(path)]) is False
+    assert v._run_cleanup([_program(PF + "Fortinet")]) is False
     v.deleteLater()
 
 

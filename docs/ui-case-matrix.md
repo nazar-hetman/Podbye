@@ -45,10 +45,10 @@ always in the small row and never anywhere else.
 | Program with its own uninstaller | VLC, VS Code, Ollama, MEmu, Miniconda | Installed software. If you don't need it, run its uninstaller. | **Run uninstaller** | – |
 | Folder holding several programs | Steam, NVIDIA Corporation (4 each) | Looks like installed software. If you don't need it, remove it through Installed apps. | **Open Installed apps** | – |
 | Program without a findable uninstaller | gstreamer, Fortinet, Tailscale, Microsoft SDKs | Same | **Open Installed apps** | – |
-| Program outside the install folders that Windows lists only by name | FFmpeg in C:/ffmpeg | Same | **Open Installed apps** | – |
+| Program outside the install folders that Windows lists only by name | FFmpeg in C:/ffmpeg | Same | **Open Installed apps** | Remove program folder…, asks first |
 | Program with an uninstaller Windows does not list | PyCharm | …run the uninstaller in its folder. | **Show its uninstaller** (opens the folder, runs nothing) | – |
-| Program Windows does not list, no uninstaller | Discord | …but no registered uninstaller was found. Look in Windows Settings > Apps, then in its folder. | none | – |
-| Portable program | C:/AMD | No registered uninstaller found. … look in Windows Settings > Apps, then in its folder. | none | – |
+| Program Windows does not list, no uninstaller | Discord | …but no registered uninstaller was found. Look in Windows Settings > Apps, then in its folder. | none | Remove program folder…, asks first |
+| Portable program | C:/AMD | No registered uninstaller found. … look in Windows Settings > Apps, then in its folder. | none | Remove program folder…, asks first |
 | Game Windows does not list | tests only | An installed game. … uninstall it in its launcher. | none | – |
 | Leftovers of a removed program | MiniTool Partition Wizard 12, a small client program | No program is left in this folder. Look inside, then remove it if you don't need what is there. | none | Recycle, outlined; has a checkbox |
 | Store app's data | Teams, Clipchamp | Belongs to an installed app. … uninstall it through Installed apps. | **Open Installed apps** | Recycle, outlined (it only resets the app) |
@@ -196,7 +196,7 @@ PowerShell and Razer are listed under names their folders do not carry.
 | Has an uninstaller | 52 | no | Run uninstaller |
 | In Program Files, or Windows lists it where installers put things | 37 | no | Open Installed apps |
 | Uninstaller only in its own folder (PyCharm, Webots) | 2 | no | Show its uninstaller |
-| No other way out (Discord, C:/ffmpeg, C:/AMD) | 9 | no | Says no uninstaller is registered and where to look (until beta.9: Remove program folder…) |
+| No other way out (Discord, C:/ffmpeg, C:/AMD) | 9 | no | Remove program folder…, asks first |
 | Confirmed leftover | 5 | yes | Move to Recycle Bin, never pre-selected |
 
 The same rules cover applications, portable programs, games and development
@@ -206,10 +206,10 @@ counted above, are folders left by Podbye's own test runs.
 - **Why the button is gone, not just demoted.** Where there is another way out,
   recycling is always the worse one: services keep files locked, so it can stop
   half way, and the Windows entry stays. *Open in Explorer* is still there.
-- **It no longer stays in any case.** Until beta.9 a program with no uninstaller
-  and no Windows entry could still lose its folder after a question. "None found"
-  may only mean that Windows lists it under another name, so now the panel says so
-  and points to Windows Settings > Apps, then to the folder in Explorer.
+- **Why it stays in one case.** A portable program has no uninstaller, so its
+  folder is the only way to remove it. The question names the folder and its size,
+  and No is the default. The panel first points to Windows Settings > Apps, because
+  the program may be listed there under another name.
 - **What counts as a leftover.** All three: it lies directly in Program Files or
   the user's Programs folder; every file was read and none can run; and neither
   Windows' list nor the Start Menu has the name. Anything unreadable, linked or
@@ -348,8 +348,10 @@ refused: Windows keeps a Recycle Bin on every fixed drive.
 
 ## Beta.9: rows without a checkbox
 
-- **Programs.** Podbye never moves a program's folder, whether or not it found an
-  uninstaller. Where none is registered, the Why block says so first.
+- **Programs.** Where no uninstaller is registered, the Why block says so first. A
+  portable program's folder can go to the Recycle Bin, by itself and after a
+  question. A game's cannot: its launcher would still show it as installed. No
+  program is ever deleted permanently.
 - **Folders of several projects.** "What's inside" lists every finding inside, from
   every category and at any depth, 50 more per click, and each one opens. Before,
   only the open category counted and the rest was one line, "2646 more, deeper

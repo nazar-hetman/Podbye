@@ -1940,7 +1940,6 @@
   "Several projects in one folder. This scan listed none of them separately, so look at them in Explorer.": "Кілька проєктів в одній папці. Це сканування не показало жодного окремо, тож перегляньте їх у провіднику.",
   "{size} more is in files that belong to none of these. Open the folder in Explorer to see them.": "Ще {size} займають файли, які не належать до жодного з них. Відкрийте папку в провіднику, щоб їх побачити.",
   "No registered uninstaller found for this program.": "Для цієї програми не знайдено зареєстрованого деінсталятора.",
-  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, open its folder in Explorer, save what is yours and delete it there.": "Спершу перевірте «Параметри Windows > Програми»: там вона може бути під іншою назвою. Якщо її немає, відкрийте її папку в провіднику, збережіть свої файли й видаліть папку там.",
   "Windows lists a program with this name, but Podbye found no uninstaller registered for this folder.": "Windows має у списку програму з такою назвою, але Podbye не знайшов деінсталятора, зареєстрованого для цієї папки.",
   "Look for the program in Windows Settings > Apps.": "Пошукайте програму в «Параметри Windows > Програми».",
   "It is where programs are installed, but Podbye found no uninstaller registered for it.": "Лежить там, куди встановлюють програми, але Podbye не знайшов зареєстрованого для неї деінсталятора.",
@@ -1969,5 +1968,12 @@
   "Disabling startup removes background convenience features until the app is opened manually.": "Якщо вимкнути, фонові зручності не працюватимуть, доки ви не відкриєте програму самі.",
   "Disabling startup mainly delays automatic update checks until the app runs manually.": "Якщо вимкнути, автоматична перевірка оновлень здебільшого лише відкладеться до запуску програми вручну.",
   "Disabling startup usually only removes the convenience of having it ready immediately after sign-in.": "Якщо вимкнути, вона зазвичай лише не буде готова одразу після входу.",
-  "Its exact purpose at startup is less clear, so review the path and publisher before changing it.": "Навіщо вона запускається, не зовсім зрозуміло, тож перевірте шлях і видавця, перш ніж щось змінювати."
+  "Its exact purpose at startup is less clear, so review the path and publisher before changing it.": "Навіщо вона запускається, не зовсім зрозуміло, тож перевірте шлях і видавця, перш ніж щось змінювати.",
+  "Remove program folder…": "Видалити папку програми…",
+  "Remove program folder": "Видалити папку програми",
+  "Podbye asks first, then moves the folder to the Recycle Bin.": "Podbye спершу запитає, а потім перемістить папку до Кошика.",
+  "This is not an uninstall. The program stops working, and its settings, shortcuts and any entry in Windows' list stay behind.": "Це не деінсталяція. Програма перестане працювати, а її налаштування, ярлики та запис у списку Windows, якщо він є, залишаться.",
+  "Removes the program and everything saved in its folder. Settings it keeps elsewhere stay.": "Видаляє програму та все, що збережено в її папці. Налаштування, які вона зберігає в інших місцях, залишаться.",
+  "Move the folder {path} ({size}) to the Recycle Bin?": "Перемістити папку {path} ({size}) до Кошика?",
+  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Спершу перевірте «Параметри Windows > Програми»: там вона може бути під іншою назвою. Якщо її немає, збережіть свої файли з її папки, а тоді видаліть папку."
 }

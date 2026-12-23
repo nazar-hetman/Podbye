@@ -1943,7 +1943,6 @@
   "Several projects in one folder. This scan listed none of them separately, so look at them in Explorer.": "Plusieurs projets dans un dossier. Cette analyse n'en a listé aucun séparément : regardez-les dans l'Explorateur.",
   "{size} more is in files that belong to none of these. Open the folder in Explorer to see them.": "{size} de plus se trouvent dans des fichiers qui n'appartiennent à aucun d'eux. Ouvrez le dossier dans l'Explorateur pour les voir.",
   "No registered uninstaller found for this program.": "Aucun désinstalleur enregistré n'a été trouvé pour ce programme.",
-  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, open its folder in Explorer, save what is yours and delete it there.": "Regardez d'abord dans Paramètres Windows > Applications : il y figure peut-être sous un autre nom. Sinon, ouvrez son dossier dans l'Explorateur, gardez vos fichiers et supprimez-le là.",
   "Windows lists a program with this name, but Podbye found no uninstaller registered for this folder.": "Windows liste un programme de ce nom, mais Podbye n'a trouvé aucun désinstalleur enregistré pour ce dossier.",
   "Look for the program in Windows Settings > Apps.": "Cherchez le programme dans Paramètres Windows > Applications.",
   "It is where programs are installed, but Podbye found no uninstaller registered for it.": "Il se trouve là où les programmes sont installés, mais Podbye n'a trouvé aucun désinstalleur enregistré pour lui.",
@@ -1972,5 +1971,12 @@
   "Disabling startup removes background convenience features until the app is opened manually.": "Sans démarrage automatique, les fonctions de confort en arrière-plan manquent jusqu'à l'ouverture de l'application.",
   "Disabling startup mainly delays automatic update checks until the app runs manually.": "Le désactiver retarde surtout la recherche automatique de mises à jour jusqu'au lancement de l'application.",
   "Disabling startup usually only removes the convenience of having it ready immediately after sign-in.": "En général, vous perdez seulement le confort de l'avoir prêt dès la connexion.",
-  "Its exact purpose at startup is less clear, so review the path and publisher before changing it.": "Son rôle exact au démarrage n'est pas clair : vérifiez le chemin et l'éditeur avant de le modifier."
+  "Its exact purpose at startup is less clear, so review the path and publisher before changing it.": "Son rôle exact au démarrage n'est pas clair : vérifiez le chemin et l'éditeur avant de le modifier.",
+  "Remove program folder…": "Supprimer le dossier du programme…",
+  "Remove program folder": "Supprimer le dossier du programme",
+  "Podbye asks first, then moves the folder to the Recycle Bin.": "Podbye demande d'abord, puis déplace le dossier vers la Corbeille.",
+  "This is not an uninstall. The program stops working, and its settings, shortcuts and any entry in Windows' list stay behind.": "Ce n'est pas une désinstallation. Le programme ne fonctionne plus, et ses réglages, ses raccourcis et son éventuelle entrée dans la liste de Windows restent.",
+  "Removes the program and everything saved in its folder. Settings it keeps elsewhere stay.": "Supprime le programme et tout ce qui est enregistré dans son dossier. Les réglages qu'il garde ailleurs restent.",
+  "Move the folder {path} ({size}) to the Recycle Bin?": "Déplacer le dossier {path} ({size}) vers la Corbeille ?",
+  "Check Windows Settings > Apps first: it may be listed under another name. If it is not there, save what is yours from its folder, then remove the folder.": "Regardez d'abord dans Paramètres Windows > Applications : il y figure peut-être sous un autre nom. Sinon, récupérez vos fichiers dans son dossier, puis supprimez le dossier."
 }
