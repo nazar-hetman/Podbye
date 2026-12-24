@@ -255,6 +255,20 @@ class DuplicateStrip(QFrame):
         self.refresh()
 
 
+def hashed_share(progress: Progress | None) -> float:
+    """Files hashed out of files to hash, 0 to 1, over both steps.
+
+    Until the first step ends, every file may still need the second one, so it
+    counts twice. Those the first step rules out drop out of the total later:
+    the figure can only go up.
+    """
+    if progress is None:
+        return 0.0
+    done, total = ((progress.sampled + progress.files, progress.sampled + progress.total_files)
+                   if progress.phase == READING else (progress.files, 2 * progress.total_files))
+    return min(1.0, done / total) if total else 0.0
+
+
 def share(progress: Progress | None) -> float:
     """How much of the current step is done, 0 to 1."""
     if progress is None:

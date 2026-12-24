@@ -159,6 +159,7 @@ class Progress:
     bytes_read: int = 0
     total_bytes: int = 0
     seconds_left: int | None = None
+    sampled: int = 0           # files the first step went through, while READING
 
 
 @dataclass
@@ -180,6 +181,12 @@ class Result:
     read: frozenset = frozenset()                      # slow drives included
     unreadable: int = 0
     bytes_read: int = 0
+    compared: int = 0          # files that were to be compared
+
+    @property
+    def skipped(self) -> bool:
+        """Only slow drives had anything to compare, so nothing was."""
+        return self.outcome == DONE and bool(self.held) and not self.compared
 
 
 @dataclass(frozen=True)
@@ -460,7 +467,7 @@ class DuplicateDetector(QThread):
 
     def _compare(self, result: Result, settled: list):
         compare, left_out = self._candidates(result)
-        total = sum(map(len, compare.values()))
+        total = result.compared = sum(map(len, compare.values()))
         if not total:
             return
         self.log_line.emit(f"[dedup] {total} files share a size with another")
@@ -503,13 +510,13 @@ class DuplicateDetector(QThread):
             if len(files) > 1:
                 by_size[size].append(files)
         result.sizes = set(compare) - set(by_size)
-        self._read_whole(result, settled, by_size, left_out, names)
+        self._read_whole(result, settled, by_size, left_out, names, total)
 
-    def _read_whole(self, result, settled, by_size, left_out, names):
+    def _read_whole(self, result, settled, by_size, left_out, names, sampled):
         todo = [ff for sets in by_size.values() for files in sets for ff in files
                 if (ff.stamp, 1) not in self._known]
         state = Progress(phase=READING, total_files=len(todo),
-                         total_bytes=sum(ff.size_bytes for ff in todo))
+                         total_bytes=sum(ff.size_bytes for ff in todo), sampled=sampled)
         waiting: dict[str, int] = defaultdict(int)
         for ff in todo:
             waiting[ff.drive] += ff.size_bytes

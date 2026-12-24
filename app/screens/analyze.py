@@ -314,6 +314,7 @@ class AnalyzeScreen(QWidget):
                 metric = tr("Not run")
             self._chips[-1].set_state("done", metric)
             self._show_duplicate_chip()
+            self._show_duplicate_bar()
             self._scan_bar.setValue(100)
             self._scan_prog_lbl.setText("100%")
             self._ai_prog_lbl.setText(metric)
@@ -324,6 +325,7 @@ class AnalyzeScreen(QWidget):
             self._pipeline_state = "halted"
             self._scan_bar.setValue(0)
             self._scan_prog_lbl.setText("—")
+            self._show_duplicate_bar()
             self._ai_prog_lbl.setText("—")
             self._sub.setText(tr("Scan stopped · partial results only"))
             self._set_badge(tr("Stopped"), "partial_halted")
@@ -394,18 +396,24 @@ class AnalyzeScreen(QWidget):
         from app.themes.theme_manager import get_palette
         p = get_palette()
         safe_color = p.get("safe", "#7cc596")
+        dup_color = p.get("optional", "#6e93a8")
         review_color = p.get("review", "#d8b46a")
         faint_color = p.get("text_faint", "#57685e")
         self._scan_label.setStyleSheet(
             f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 2px; color: {safe_color};"
         )
+        self._dup_label.setStyleSheet(
+            f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 2px; color: {dup_color};"
+        )
         self._ai_label.setStyleSheet(
             f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 2px; color: {review_color};"
         )
         self._scan_bar.setStyleSheet(_bar_qss(safe_color))
+        self._dup_bar.setStyleSheet(_bar_qss(dup_color))
         self._ai_bar.setStyleSheet(_bar_qss(review_color))
         mono_faint = f"font-family: 'JetBrains Mono'; font-size: 10px; color: {faint_color};"
         self._scan_prog_lbl.setStyleSheet(mono_faint)
+        self._dup_prog_lbl.setStyleSheet(mono_faint)
         self._ai_prog_lbl.setStyleSheet(mono_faint)
         for chip in self._chips:
             chip._apply(chip._state)
@@ -523,32 +531,56 @@ class AnalyzeScreen(QWidget):
         scan_prog_row.setSpacing(8)
         self._scan_label = QLabel(tr("SCAN"))
         self._scan_label.setStyleSheet(f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 2px; color: {_p.get('safe', '#7cc596')};")
-        # Localized analysis labels are longer than the original SCAN caption.
-        self._scan_label.setFixedWidth(60)
         scan_prog_row.addWidget(self._scan_label)
         self._scan_bar = _make_progress(_p.get("safe", "#7cc596"))
         scan_prog_row.addWidget(self._scan_bar, stretch=1)
         self._scan_prog_lbl = QLabel("")
         self._scan_prog_lbl.setStyleSheet(f"font-family: 'JetBrains Mono'; font-size: 10px; color: {_p.get('text_faint', '#57685e')};")
-        self._scan_prog_lbl.setFixedWidth(90)
         self._scan_prog_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         scan_prog_row.addWidget(self._scan_prog_lbl)
         pipe_lay.addLayout(scan_prog_row)
+
+        # Duplicate comparison progress bar
+        dup_prog_row = QHBoxLayout()
+        dup_prog_row.setSpacing(8)
+        self._dup_label = QLabel(tr("DUPLICATES"))
+        self._dup_label.setStyleSheet(f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 2px; color: {_p.get('optional', '#6e93a8')};")
+        dup_prog_row.addWidget(self._dup_label)
+        self._dup_bar = _make_progress(_p.get("optional", "#6e93a8"))
+        dup_prog_row.addWidget(self._dup_bar, stretch=1)
+        self._dup_prog_lbl = QLabel("")
+        self._dup_prog_lbl.setStyleSheet(f"font-family: 'JetBrains Mono'; font-size: 10px; color: {_p.get('text_faint', '#57685e')};")
+        self._dup_prog_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        dup_prog_row.addWidget(self._dup_prog_lbl)
+        pipe_lay.addLayout(dup_prog_row)
 
         # AI progress bar
         ai_prog_row = QHBoxLayout()
         ai_prog_row.setSpacing(8)
         self._ai_label = QLabel(tr("AI"))
         self._ai_label.setStyleSheet(f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 2px; color: {_p.get('review', '#d8b46a')};")
-        self._ai_label.setFixedWidth(36)
+        # One width for the three, so that the bars start in line. Translated
+        # captions differ in length, and QSS fonts count only once polished.
+        captions = (self._scan_label, self._dup_label, self._ai_label)
+        for caption in captions:
+            caption.ensurePolished()
+        caption_width = max(caption.sizeHint().width() for caption in captions)
+        for caption in captions:
+            caption.setFixedWidth(caption_width)
         ai_prog_row.addWidget(self._ai_label)
         self._ai_bar = _make_progress(_p.get("review", "#d8b46a"))
         ai_prog_row.addWidget(self._ai_bar, stretch=1)
         self._ai_prog_lbl = QLabel("")
         self._ai_prog_lbl.setStyleSheet(f"font-family: 'JetBrains Mono'; font-size: 10px; color: {_p.get('text_faint', '#57685e')};")
-        self._ai_prog_lbl.setFixedWidth(90)
         self._ai_prog_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         ai_prog_row.addWidget(self._ai_prog_lbl)
+        # The same at the other end, for whatever these three can come to say.
+        self._dup_prog_lbl.ensurePolished()
+        metrics = QFontMetrics(self._dup_prog_lbl.font())
+        figure_width = max(90, *(metrics.horizontalAdvance(word) + 2 for word in (
+            tr("Paused"), tr("Skipped"), tr("Stopped"), tr("Not run"), tr("Failed"))))
+        for figure in (self._scan_prog_lbl, self._dup_prog_lbl, self._ai_prog_lbl):
+            figure.setFixedWidth(figure_width)
         pipe_lay.addLayout(ai_prog_row)
 
         # Metrics + pipeline chips row
@@ -647,6 +679,7 @@ class AnalyzeScreen(QWidget):
         self._duplicate_stage = DuplicateStrip(self, stage=True)
         self.duplicate_activity_changed.connect(self._duplicate_stage.refresh)
         self.duplicate_activity_changed.connect(self._show_duplicate_chip)
+        self.duplicate_activity_changed.connect(self._show_duplicate_bar)
         pipe_lay.addWidget(self._duplicate_stage)
         self._pipeline_content = content
         content.installEventFilter(self)
@@ -915,6 +948,7 @@ class AnalyzeScreen(QWidget):
     def _refresh_idle_telemetry(self):
         is_idle = self._pipeline_state == "idle"
         self._scan_prog_lbl.setVisible(not is_idle)
+        self._dup_prog_lbl.setVisible(not is_idle)
         self._ai_prog_lbl.setVisible(not is_idle)
         self._elapsed_hdr.setVisible(not is_idle)
         self._elapsed_lbl.setVisible(not is_idle)
@@ -925,6 +959,7 @@ class AnalyzeScreen(QWidget):
         if is_idle:
             self._current_path_lbl.clear()
             self._scan_prog_lbl.clear()
+            self._show_duplicate_bar()
             self._ai_prog_lbl.clear()
 
     def focus_target_picker(self):
@@ -1150,6 +1185,7 @@ class AnalyzeScreen(QWidget):
         else:
             _set_indeterminate(self._scan_bar, "#7cc596")
             self._scan_prog_lbl.setText("...")
+        self._show_duplicate_bar()
         self._ai_bar.setValue(0)
         self._ai_prog_lbl.setText("0%")
         self._ai_queue_lbl.setText("")
@@ -1274,6 +1310,7 @@ class AnalyzeScreen(QWidget):
             self._reset_scan_button()
         _set_determinate(self._scan_bar, 0, "#8a9b8f")
         self._scan_prog_lbl.setText("stopped")
+        self._show_duplicate_bar()
         self._refresh_idle_telemetry()
         self._refresh_header_meta()
 
@@ -1544,8 +1581,42 @@ class AnalyzeScreen(QWidget):
         result = self.duplicate_result()[0]
         groups = sum(e.entity_type == "duplicate_group" for e in self._scan_state.entities)
         chip.set_state("done", tr("Stopped") if result is not None and result.outcome != DONE
+                       else tr("Skipped") if result is not None and result.skipped and not groups
                        else tr_count("{count:,} duplicate groups", groups, singular="1 duplicate group", count=groups)
                        if result is not None or groups else tr("Not run"))
+
+    def _show_duplicate_bar(self):
+        value, text = self._duplicate_bar_state()
+        self._dup_bar.setValue(value)
+        self._dup_prog_lbl.setText(text)
+
+    def _duplicate_bar_state(self) -> tuple[int, str]:
+        """(percent, label) of the duplicate comparison, whatever the run is doing."""
+        if self._pipeline_state == "idle":
+            return 0, ""
+        if self.duplicate_activity():
+            from app.widgets.duplicate_strip import hashed_share
+            worker, progress = self.duplicate_work()
+            percent = int(100 * hashed_share(progress))
+            paused = worker.is_paused and not worker.cancel_requested
+            return percent, tr("Paused") if paused else f"{percent}%"
+        if "duplicates" not in self._chip_keys:
+            return 0, tr("Skipped")             # All files has no such stage
+        if self._pipeline_state in ("scanning_filesystem", "grouping_entities"):
+            return 0, "0%"
+        from app.services.duplicate_detector import DONE
+        result = self.duplicate_result()[0]
+        if result is not None:
+            if result.outcome != DONE:
+                return self._dup_bar.value(), tr("Stopped")
+            if result.skipped:
+                return 0, tr("Skipped")
+            return 100, "100%"
+        if self._pipeline_state in ("stopped", "halted"):
+            return 0, "—"
+        if any(e.entity_type == "duplicate_group" for e in self._scan_state.entities):
+            return 100, "100%"                  # reopened with what was found
+        return 0, tr("Not run")
 
     def compare_drive(self, drive: str):
         """Read *drive* as well, which the automatic comparison left out."""
@@ -1799,6 +1870,7 @@ class AnalyzeScreen(QWidget):
         self._start_duplicate_detection()
         if self._dup_worker is None:
             self._duplicate_stage_over()        # nothing to compare
+            self._show_duplicate_bar()
         else:
             self._scan_state.save_results_so_far()
 

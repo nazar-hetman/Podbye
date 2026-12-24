@@ -91,7 +91,7 @@ def run(qapp, monkeypatch):
 def _wait_for_test(self):
     while not self.cancel_requested and not getattr(self, "let_go", False):
         time.sleep(.002)
-    self.finished_with.emit(dd.Result(
+    self.finished_with.emit(getattr(self, "says", None) or dd.Result(
         outcome=dd.DONE if not self.cancel_requested else "stopped"))
 
 
@@ -187,5 +187,142 @@ def test_the_stages_fit_their_row(qapp, width):
             right = chip.mapTo(screen, chip.rect().topRight()).x()
             assert chip.width() >= chip.sizeHint().width() and right < width
     finally:
+        screen.deleteLater()
+        qapp.processEvents()
+
+
+# ── the bar between SCAN and AI ──────────────────────────────────
+
+def _bar(run):
+    return run.screen._dup_bar.value(), run.screen._dup_prog_lbl.text()
+
+
+def _report(run, progress):
+    run.screen._dup_progress = None
+    run.screen._dup_worker.progress.emit(progress)
+    run.settle(lambda: run.screen._dup_progress is not None)
+
+
+def test_the_bar_follows_the_files_hashed(run):
+    run.screen._show_duplicate_bar()
+    assert _bar(run) == (0, "0%"), "the stage has not begun"
+    run.group()
+    assert _bar(run) == (0, "0%")
+    _report(run, dd.Progress(dd.MATCHING, "C:\\", "C:\\a", 5, 10))
+    assert _bar(run) == (25, "25%"), "each of the ten may still have to be read whole"
+    _report(run, dd.Progress(dd.READING, "C:\\", "C:\\a", 1, 2, 9, 10, None, sampled=10))
+    assert _bar(run) == (91, "91%"), "files, not the bytes the banner counts"
+    run.screen._dup_worker.let_go = True
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert _bar(run) == (100, "100%")
+
+
+def test_the_bar_says_paused_and_stopped_where_it_was(run):
+    run.group()
+    _report(run, dd.Progress(dd.MATCHING, "C:\\", "C:\\a", 6, 10))
+    stage = run.screen._duplicate_stage
+    stage.btn_pause.click()
+    assert _bar(run) == (30, "Paused")
+    stage.btn_pause.click()
+    assert _bar(run) == (30, "30%")
+    stage.btn_pause.click()
+    stage.btn_stop.click()
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert _bar(run) == (30, "Stopped")
+
+
+@pytest.mark.parametrize("compared, expected", [(0, (0, "Skipped")), (4, (100, "100%"))])
+def test_only_a_stage_with_nothing_but_slow_drives_is_skipped(run, compared, expected):
+    run.group()
+    run.screen._dup_worker.says = dd.Result(
+        held={"F:\\": dd.Held("usb", 2, 9)}, compared=compared)
+    run.screen._dup_worker.let_go = True
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert _bar(run) == expected
+    chip = run.chip("duplicates")._metric.text().strip()
+    assert chip == ("0 duplicate groups" if compared else "Skipped")
+    assert not run.screen._duplicate_stage.isHidden(), "the banner still offers the drive"
+
+
+def test_a_scan_of_all_files_has_no_such_stage(run):
+    run.state.set_scan_mode("all")
+    run.screen._rebuild_chips()
+    assert "duplicates" not in run.screen._chip_keys
+    run.screen._pipeline_state = "scanning_filesystem"
+    run.screen._show_duplicate_bar()
+    assert _bar(run) == (0, "Skipped")
+
+
+def test_a_stopped_scan_and_an_idle_screen_claim_no_progress(run):
+    run.screen._dup_bar.setValue(40)
+    run.screen._pipeline_state = "stopped"
+    run.screen._show_duplicate_bar()
+    assert _bar(run) == (0, "\u2014")
+    run.screen._dup_bar.setValue(40)
+    run.screen._pipeline_state = "idle"
+    run.screen._refresh_idle_telemetry()
+    assert _bar(run) == (0, "")
+
+
+def test_reopened_results_show_the_stage_only_if_it_found_something(run):
+    run.state._current_phase = "complete"
+    run.state._entities = [_entity("T:/one")]
+    run.screen._restore_view_from_state()
+    assert _bar(run) == (0, "Not run")
+    group = _entity("T:/copies")
+    group.entity_type = "duplicate_group"
+    run.state._entities.append(group)
+    run.screen._restore_view_from_state()
+    assert _bar(run) == (100, "100%")
+
+
+def test_the_figure_never_goes_back(qapp, tmp_path, monkeypatch):
+    """Two steps, one bar: a real comparison, with every report looked at."""
+    from app.widgets.duplicate_strip import hashed_share
+    monkeypatch.setattr(dd, "_REPORT_EVERY", 0)
+    monkeypatch.setattr(dd, "slow_kind", lambda drive: "")
+    ends = b"e" * dd._SAMPLE
+    bodies = [b"1", b"1", b"2", b"3"]                       # alike at both ends
+    names = [(f"same{i}", ends + body * 9 + ends) for i, body in enumerate(bodies)]
+    names += [(f"other{i}", bytes([65 + i]) * len(names[0][1])) for i in range(5)]
+    findings = []
+    for name, data in names:
+        (tmp_path / name).write_bytes(data)
+        findings.append(Finding(
+            path=str(tmp_path / name), name=name, extension="", is_dir=False,
+            size_bytes=len(data), modified=0, accessed=0, parent=str(tmp_path)))
+    detector, seen, results = dd.DuplicateDetector(findings, threshold_mb=0), [], []
+    detector.progress.connect(lambda p: seen.append(hashed_share(p)))
+    detector.finished_with.connect(results.append)
+    detector.run()
+    assert len(results[0].groups) == 1 and results[0].compared == 9
+    assert seen == sorted(seen) and seen[0] == 0 and .9 < seen[-1] <= 1
+    assert any(0 < figure < .5 for figure in seen)
+
+
+@pytest.mark.parametrize("language", ["English", "Ukrainian", "German", "Spanish", "French", "Polish"])
+def test_three_bars_in_line_and_no_caption_cut(qapp, language):
+    from app import i18n
+    before = i18n.get_language()
+    i18n.set_language(language)
+    screen = AnalyzeScreen()
+    try:
+        screen.resize(1000, 800)
+        screen._pipeline_state = "scanning_filesystem"
+        screen._refresh_idle_telemetry()
+        screen.show()
+        qapp.processEvents()
+        rows = [(screen._scan_label, screen._scan_bar), (screen._dup_label, screen._dup_bar),
+                (screen._ai_label, screen._ai_bar)]
+        at = [bar.mapTo(screen, bar.rect().topLeft()) for _, bar in rows]
+        assert at[0].y() < at[1].y() < at[2].y()
+        assert len({point.x() for point in at}) == len({bar.width() for _, bar in rows}) == 1
+        assert all(label.width() >= label.sizeHint().width() for label, _ in rows)
+        value = screen._dup_prog_lbl
+        for text in ("Paused", "Skipped", "Stopped", "Not run", "100%"):
+            value.setText(i18n.tr(text))
+            assert value.sizeHint().width() <= value.width(), (language, text)
+    finally:
+        i18n.set_language(before)
         screen.deleteLater()
         qapp.processEvents()
