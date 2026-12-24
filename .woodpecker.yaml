@@ -27,8 +27,9 @@ steps:
       # tests/conftest.py sets this too, but a step that fails before conftest
       # loads (a collection error) is much clearer with it already set.
       QT_QPA_PLATFORM: offscreen
-      # The container is thrown away afterwards, so the destructive tests run.
-      PODBYE_DISPOSABLE_TESTS: "1"
+      # The destructive tests are skipped here: they run only in GitHub Actions
+      # on Windows (.github/workflows/tests.yml), so PODBYE_DISPOSABLE_TESTS
+      # stays unset.
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
     commands:
       # PySide6 links against these shared libraries at import time even when it

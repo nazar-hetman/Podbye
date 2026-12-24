@@ -300,5 +300,6 @@ def test_ci_cannot_drop_the_destructive_tests_unnoticed():
         cwd=ROOT, env={**env, "CI": "true"}, capture_output=True, text=True, timeout=60)
     assert ran.returncode == 2 and "PODBYE_DISPOSABLE_TESTS=1" in ran.stderr
     assert "Testing" not in ran.stdout
-    for name in (".github/workflows/tests.yml", ".woodpecker.yaml"):
-        assert 'PODBYE_DISPOSABLE_TESTS: "1"' in _read(name), name
+    assert 'PODBYE_DISPOSABLE_TESTS: "1"' in _read(".github/workflows/tests.yml")
+    # Linux: they are Windows tests.
+    assert "PODBYE_DISPOSABLE_TESTS:" not in _read(".woodpecker.yaml")
