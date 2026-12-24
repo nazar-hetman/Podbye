@@ -271,6 +271,24 @@ def build_group(files: list, others=()) -> SmartEntity | None:
     )
 
 
+def without_copies(group: SmartEntity, changed: set) -> SmartEntity | None:
+    """*group* without the copies in *changed*, or None when that ends it.
+
+    For a saved group some of whose files are no longer the ones compared. The
+    others still hold the same bytes. What is left never looks safer than the
+    group did: not every file that made it look unsafe is listed in it.
+    """
+    rows = [row for row in group.duplicate_locations if row["path"] not in changed]
+    if len(rows) < 2 or group.copies_incomplete:
+        return None
+    left = build_group([_File(row["path"], int(row.get("size_bytes", 0) or 0),
+                              float(row.get("modified", 0) or 0), row.get("volume", ""),
+                              None, ()) for row in rows], others=changed)
+    if left is not None and left.risk != group.risk:
+        left.risk, left.risk_reason = group.risk, group.risk_reason
+    return left
+
+
 class DuplicateDetector(QThread):
     """Background worker: compare large files, hand over one Result.
 

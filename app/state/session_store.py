@@ -7,6 +7,7 @@ Paths:
   %APPDATA%\\Podbye\\sessions\\last_run.json     — current/last session (resume)
   %APPDATA%\\Podbye\\sessions\\history.json      — lightweight history index
   %APPDATA%\\Podbye\\sessions\\session_{id}.json — full session data per entry
+  %APPDATA%\\Podbye\\sessions\\later_{id}.json   — what was added after that scan
 """
 from __future__ import annotations
 
@@ -119,6 +120,10 @@ def _session_file_path(session_id: str) -> Path:
     return _sessions_dir() / f"session_{session_id}.json"
 
 
+def _later_path(session_id: str) -> Path:
+    return _sessions_dir() / f"later_{session_id}.json"
+
+
 def _cleanup_record_path(timestamp: int | str) -> Path:
     return _sessions_dir() / f"cleanup_{timestamp}.json"
 
@@ -182,6 +187,8 @@ def sweep_orphaned_files(now: float | None = None) -> tuple[int, int]:
             if isinstance(records, list):
                 known = {r.get("session_id", "") for r in records
                          if isinstance(r, dict)}
+                # The last run can be opened too, listed or not.
+                last_run = (load_session_summary() or {}).get("session_id", "")
         except (json.JSONDecodeError, OSError, ValueError):
             known = None
 
@@ -202,6 +209,9 @@ def sweep_orphaned_files(now: float | None = None) -> tuple[int, int]:
                 if known is None:
                     continue
                 if name[len("session_"):-len(".json")] in known:
+                    continue
+            elif name.startswith("later_") and name.endswith(".json"):
+                if known is None or name[len("later_"):-len(".json")] in known | {last_run}:
                     continue
             else:
                 continue
@@ -441,7 +451,61 @@ def _load_session_file(path: Path) -> dict | None:
 
 def load_session() -> dict | None:
     """Load last_run.json. Returns dict or None if missing/corrupt."""
-    return _load_session_file(_last_run_path())
+    return _with_later_results(_load_session_file(_last_run_path()))
+
+
+def save_later_results(session_id: str, answers: list[dict], groups: list[dict] | None,
+                       at: float) -> None:
+    """Write what was learned about a saved scan since; see state/later_results.py."""
+    data = {"session_id": session_id, "saved_at": at, "answers": answers}
+    if groups is not None:
+        data["groups"] = _strip_derived_fields(groups, _DERIVED_ENTITY_KEYS)
+    _write_json_atomic(_later_path(session_id), data, compact=True)
+
+
+def _with_later_results(data: dict | None) -> dict | None:
+    """*data*, a saved scan, with what was added to it after it was saved.
+
+    The file is also handed on as ``later``, so ScanState can check the stamps
+    in it and keep adding to it.
+    """
+    session_id = (data or {}).get("session_id", "")
+    if not session_id:
+        return data
+    try:
+        with open(_later_path(session_id), "r", encoding="utf-8") as f:
+            later = json.load(f)
+    except (json.JSONDecodeError, OSError, ValueError):
+        return data
+    if not isinstance(later, dict) or later.get("session_id") != session_id:
+        return data
+    entities = data.get("entities") or []
+    if isinstance(later.get("groups"), list):
+        if later.get("saved_at", 0) > data.get("results_at", 0):
+            entities = [e for e in entities if e.get("entity_type") != "duplicate_group"]
+            data["entities"] = entities + later["groups"]
+        else:
+            del later["groups"]         # the scan was saved again after them
+    answers = [row for row in later.get("answers") or []
+               if isinstance(row, dict) and row.get("text")]
+    if answers:
+        from app.models.item_key import AMBIGUOUS, index_by_key
+        index = index_by_key(data.get("findings") or [])
+        index.update(index_by_key(data.get("entities") or []))
+        for row in answers:
+            item = index.get(row.get("key"))
+            if item is None or item is AMBIGUOUS:
+                continue
+            if row.get("kind") == "detailed":
+                item["ai_detailed"] = {"status": "ready", **{
+                    name: row.get(name, "") for name in ("text", "model", "language", "advice")}}
+            else:
+                item.update(ai_status="ready", ai_explanation=row["text"], ai_error="",
+                            ai_model=row.get("model", ""), ai_language=row.get("language", ""),
+                            ai_advice=row.get("advice", ""),
+                            ai_updated_at=row.get("updated_at", 0.0))
+    data["later"] = later
+    return data
 
 
 def load_session_summary() -> dict | None:
@@ -662,12 +726,13 @@ def append_to_history(data: dict) -> bool:
         history.insert(0, _build_history_record(data))
         while len(history) > MAX_ANALYZE_HISTORY:
             old = history.pop()
-            old_path = _session_file_path(old.get("session_id", ""))
-            try:
-                if old_path.exists():
-                    old_path.unlink()
-            except OSError:
-                pass
+            old_id = old.get("session_id", "")
+            for old_path in (_session_file_path(old_id), _later_path(old_id)):
+                try:
+                    if old_path.exists():
+                        old_path.unlink()
+                except OSError:
+                    pass
         _write_json_atomic(_history_path(), history)
         summary = load_summary()
         summary["analyze_sessions"] += 1
@@ -1051,7 +1116,7 @@ def cleanup_totals(records: list[dict] | None = None) -> dict:
 
 def load_session_by_id(session_id: str) -> dict | None:
     """Load full session data by id. Returns None if missing/corrupt."""
-    return _load_session_file(_session_file_path(session_id))
+    return _with_later_results(_load_session_file(_session_file_path(session_id)))
 
 
 def build_snapshot(

@@ -17,8 +17,11 @@ import uuid
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 
 from app.models.finding import Finding, _format_size
-from app.models.ai_answers import saved_detail
+from app.models.ai_answers import DETAILED, saved_detail
+from app.models.item_key import item_key
 from app.models.smart_entity import SmartEntity
+from app.state.later_results import (
+    LaterResults, about, forget_answer, stale_answers)
 
 # Re-export for convenience in this module
 _human_size = _format_size
@@ -33,6 +36,10 @@ _THROTTLE_MS = 800
 # How often session state is auto-saved to disk (ms)
 # Increased to reduce serialization overhead on large scans
 _AUTOSAVE_MS = 30_000
+
+# How long after an AI answer or a comparison it is saved (ms). Answers come in
+# bursts, and each save writes the whole (small) file.
+_LATER_SAVE_MS = 1_500
 
 # For large scans, how often (seconds) to write a FULL findings checkpoint so a
 # crash stays resumable. Between these, only the small frontier + summary are
@@ -264,6 +271,7 @@ class ScanState(QObject):
     # Internal signal for thread-safe entity results delivery from worker to main thread
     # Carries the entity list directly — emitted by worker, received on main thread
     _entity_results_internal = Signal(int, list)  # (generation, entities)
+    _changes_found = Signal(int, list, list)  # (generation, groups, answers)
 
     # Emitted when new skipped/protected entries arrive from ScanWorker
     skipped_entries_updated = Signal()
@@ -274,6 +282,7 @@ class ScanState(QObject):
         self._analysis_generation = 0
         self._entity_failed_internal.connect(self._on_entity_failure, Qt.QueuedConnection)
         self._presence_found.connect(self._on_presence_found, Qt.QueuedConnection)
+        self._changes_found.connect(self._on_changes_found, Qt.QueuedConnection)
         self._findings: list[Finding] = []
         self._dict_cache: list[dict] = []
         self._dict_cache_dirty: bool = True
@@ -364,6 +373,13 @@ class ScanState(QObject):
         # operation, including failure handling, has finished.
         self._save_tail = threading.Event()
         self._save_tail.set()
+
+        # What is learned about these results after they were saved.
+        self._later = LaterResults("")
+        self._later_timer = QTimer(self)
+        self._later_timer.setSingleShot(True)
+        self._later_timer.setInterval(_LATER_SAVE_MS)
+        self._later_timer.timeout.connect(self._save_later)
 
         # Throttle timer
         self._throttle = QTimer(self)
@@ -521,6 +537,8 @@ class ScanState(QObject):
         if not added and len(kept) == len(self._entities):
             return 0
         self._entities = kept + added
+        self._later.has_groups = True
+        self._keep_later()
         self._entity_dict_dirty = True
         self._invalidate_path_index()
         self.ui_refresh.emit()
@@ -742,6 +760,7 @@ class ScanState(QObject):
         else:
             message = "storage analysis complete · AI complete"
         self._set_phase("complete", message)
+        self._keep_later()
 
     def _on_ai_finding_updated(self, finding):
         """Forward AIExplainer updates to the UI signal.
@@ -754,6 +773,8 @@ class ScanState(QObject):
                 return  # stale result from old session
         self._dict_cache_dirty = True
         self._entity_dict_dirty = True
+        if self._later.take_answers(finding):
+            self._keep_later()
         self.ai_finding_updated.emit(finding)
         self.ui_refresh.emit()
 
@@ -845,6 +866,7 @@ class ScanState(QObject):
 
     def clear(self):
         """Clear all findings and caches."""
+        self._save_later(now=True)
         self._analysis_generation += 1
         self._bulk_ai_run = self._pending_bulk_ai = self._after_duplicates = None
         self.stop_ai_queue()
@@ -874,6 +896,7 @@ class ScanState(QObject):
         self._restored_unchecked = False
         self._presence = {}
         self._session_id = str(uuid.uuid4())[:8]
+        self._later = LaterResults(self._session_id)
         self._start_time = time.time()
         from app.services.entity_detector import CLASSIFIER_VERSION
         self._classifier_version = CLASSIFIER_VERSION
@@ -1048,7 +1071,6 @@ class ScanState(QObject):
         shown = item.to_dict()
         if not self._presence:
             return shown
-        from app.models.item_key import item_key
         from app.services.still_there import overlay
         return overlay(shown, self._presence.get(item_key(item)))
 
@@ -1097,6 +1119,75 @@ class ScanState(QObject):
                 self._presence[key] = found[key]
         self._dict_cache_dirty = self._entity_dict_dirty = True
         self.presence_changed.emit(changed)
+
+    # ── unchanged on disk? ────────────────────────────────────
+
+    def look_for_changes(self):
+        """Drop, off the UI thread, what the files on disk no longer bear out.
+
+        After a saved scan is opened: a copy whose size or date is different is
+        not known to be a copy, and an answer about files that have changed
+        since is about something else. Cleanup checks again on its own.
+        """
+        groups = [e for e in self._entities if e.entity_type == "duplicate_group"]
+        asked = []
+        for (key, kind), row in self._later.answers.items():
+            item = self.find_by_key(key)
+            if item is not None and row.get("stamp"):
+                asked.append((key, kind, row["stamp"], about(item)))
+        generation = self._analysis_generation
+
+        def _look():
+            from app.services.duplicate_detector import without_copies
+            from app.services.unchanged import changed_copies
+
+            def over():
+                return generation != self._analysis_generation
+            found = []
+            for group in groups:
+                if over():
+                    return
+                if changed := changed_copies(group.duplicate_locations):
+                    found.append((group, without_copies(group, changed)))
+            stale = stale_answers(asked, over)
+            if over() or not (found or stale):
+                return
+            try:
+                self._changes_found.emit(generation, found, stale)
+            except RuntimeError:
+                pass         # the window closed while this was looking
+
+        if groups or asked:
+            threading.Thread(target=_look, daemon=True, name="unchanged").start()
+
+    def _on_changes_found(self, generation: int, groups: list, stale: list):
+        if generation != self._analysis_generation:
+            return
+        for key, kind in stale:
+            item = self.find_by_key(key)
+            if item is not None:
+                forget_answer(item, kind)
+                self.ai_finding_updated.emit(item)
+            self._later.drop_answer(key, kind)
+            if self._ai_explainer is not None:
+                self._ai_explainer.outdated.add(
+                    key + "|detailed" if kind == DETAILED else key)
+        instead = {id(group): left for group, left in groups}
+        if instead:
+            self._entities = [entity for entity in (
+                instead.get(id(entity), entity) for entity in self._entities)
+                if entity is not None]
+            for group, _left in groups:
+                self._presence.pop(item_key(group), None)
+            self._later.has_groups = True
+        self.log_line.emit(f"[restore] files changed since: {len(groups)} duplicate "
+                           f"group(s) and {len(stale)} AI answer(s) updated")
+        self._keep_later()
+        self._dict_cache_dirty = self._entity_dict_dirty = True
+        self._invalidate_path_index()
+        self.ui_refresh.emit()
+        if instead:
+            self.look_for_missing([item_key(left) for _g, left in groups if left])
 
     def _invalidate_path_index(self):
         self._path_index = self._key_index = None
@@ -1622,6 +1713,7 @@ class ScanState(QObject):
         frontier = self._scan_frontier if frontier is None else frontier
         if aggregates is None:
             aggregates = self._aggregates_snapshot()
+        results_at = time.time()
 
         # Entities are ALWAYS persisted: they are what the Findings screen
         # shows, and there are a few hundred of them even for a whole drive.
@@ -1682,6 +1774,7 @@ class ScanState(QObject):
             scan_roots=list(self._scan_roots),
         )
         snapshot["scan_error"] = self._scan_error
+        snapshot["results_at"] = results_at     # what comes later is in later_<id>.json
         return snapshot
 
     def _reserve_save(self) -> tuple[threading.Event, threading.Event]:
@@ -1740,7 +1833,7 @@ class ScanState(QObject):
                              scan_mode=self._scan_mode, start_time=self._start_time,
                              scan_roots=list(self._scan_roots),
                              classifier_version=self._classifier_version or None,
-                             scan_error=self._scan_error)
+                             scan_error=self._scan_error, results_at=time.time())
         previous, done = self._reserve_save()
 
         def _bg_save():
@@ -1786,6 +1879,7 @@ class ScanState(QObject):
         user just stopped. Bounded so a stuck write can't hang the close.
         """
         deadline = time.monotonic() + timeout
+        self._save_later(now=True)
         with self._save_lock:
             pending = list(self._save_threads)
         for t in pending:
@@ -1794,6 +1888,35 @@ class ScanState(QObject):
                 break
             t.join(remaining)
         return not any(t.is_alive() for t in pending)
+
+    def _keep_later(self):
+        """Something was added to results that may be saved already: save it soon."""
+        self._later.dirty = True
+        self._later_timer.start()
+
+    def _save_later(self, now: bool = False):
+        """Write what came after the scan was saved, off the UI thread.
+
+        While the AI goes through a whole scan only the stamps are taken: the
+        file is written once at the end, or *now*, when the results go away.
+        """
+        self._later_timer.stop()
+        if not self._later.dirty or not self._later.session_id:
+            return
+        write = now or self._current_phase != "ai_classification"
+        self._later.dirty = not write
+        work = self._later.save(list(self._entities), write)
+
+        def _run():
+            try:
+                work()
+            finally:
+                with self._save_lock:
+                    self._save_threads.discard(threading.current_thread())
+        thread = threading.Thread(target=_run, daemon=True, name="later-results")
+        with self._save_lock:
+            self._save_threads.add(thread)
+        thread.start()
 
     def save_results_so_far(self):
         """Put a grouped scan on disk before a stage that can take long.
@@ -1830,6 +1953,7 @@ class ScanState(QObject):
         self._set_phase(phase)
         self.session_restored.emit()
         self.look_for_missing()
+        self.look_for_changes()
 
     def restore_from_session(self, data: dict):
         """Restore findings/entities from a saved session snapshot.
@@ -1840,7 +1964,9 @@ class ScanState(QObject):
         """
         self._analysis_generation += 1
         self._bulk_ai_run = self._pending_bulk_ai = None
+        self._save_later(now=True)
         self._session_id = data.get("session_id", str(uuid.uuid4())[:8])
+        self._later = LaterResults(self._session_id, data.get("later"))
         self._target = data.get("target", "")
         self._scan_mode = data.get("scan_mode", "smart")
         self._start_time = data.get("start_time", time.time())

@@ -270,6 +270,8 @@ class AIExplainer(QObject):
         self._versions: dict = {}
         # Answers an "Ask again" set out to replace, until the new one is in.
         self._replaced: dict = {}
+        # Context keys whose cached answer is about files that changed since.
+        self.outdated: set = set()
         self._run = None
         self._restart = None
         self._dispatcher_thread = None
@@ -523,11 +525,13 @@ class AIExplainer(QObject):
         # Read by the worker and cleared there, so a forced re-ask does not
         # make every later pass over the same item bypass the cache too.
         context = dict(facts or {})
-        context["force_refresh"] = bool(force_refresh)
         if context.get("detailed") and hasattr(item, "ai_detailed"):
             item = stand_in(item)
         with self._lock:
             key = self._context_key(item)
+            # The cache knows the item as the scan recorded it, so it would
+            # give back the very answer that was dropped as out of date.
+            context["force_refresh"] = bool(force_refresh or key in self.outdated)
             if item.ai_explanation and item.ai_status in ("ready", "done"):
                 self._replaced[key] = {
                     name: getattr(item, name) for name in
@@ -592,6 +596,7 @@ class AIExplainer(QObject):
             if result.ai_status in ("ready", "failed", "cancelled"):
                 if result.ai_status == "ready":
                     self._replaced.pop(self._context_key(request.item), None)
+                    self.outdated.discard(self._context_key(request.item))
                 self._keep_saved_answer(request.item)
             if not request.counted and result.ai_status in ("ready", "failed"):
                 request.counted = True
