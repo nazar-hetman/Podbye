@@ -737,6 +737,14 @@ QComboBox::down-arrow {{
     border-top: 5px solid {text_dim};
     margin-right: 8px;
 }}
+QMenu#SelectByRisk {{
+    background-color: {panel};
+    color: {text};
+    border: 1px solid {border_alt};
+}}
+QMenu#SelectByRisk::item {{ padding: 6px 16px; }}
+QMenu#SelectByRisk::item:disabled {{ color: {text_faint}; }}
+QMenu#SelectByRisk::item:selected {{ background-color: {accent_soft}; }}
 QComboBox QAbstractItemView {{
     background-color: {panel};
     color: {text};

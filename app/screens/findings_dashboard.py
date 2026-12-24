@@ -4311,11 +4311,16 @@ class RightSidebar(QFrame):
         title = QLabel(tr("DETAILS"))
         apply_tactical_label(title, font_size=9, letter_spacing=2)
         hdr.addWidget(title)
-        self._meta = QLabel("")
+        self._meta = ElidedLabel("")
         self._meta.setObjectName("Muted")
         self._meta.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 9px;")
-        hdr.addWidget(self._meta)
-        hdr.addStretch()
+        hdr.addWidget(self._meta, stretch=1)
+        self._jump = QPushButton(tr("Actions") + " ↓")
+        self._jump.setObjectName("Subtle")
+        self._jump.setStyleSheet("font-size: 11px; padding: 2px 6px;")
+        self._jump.clicked.connect(self._show_actions)
+        self._jump.hide()
+        hdr.addWidget(self._jump)
         layout.addLayout(hdr)
 
         self._sep = QFrame()
@@ -4425,8 +4430,17 @@ class RightSidebar(QFrame):
         else:
             self._meta.setText("")
         self._stack.setCurrentWidget(self._content_page)
+        self._jump.setVisible(self._scroll is not None)
+
+    def _show_actions(self):
+        panel = self.detail_widget
+        target = (panel._choose_files if panel._choose_files.isVisible()
+                  else panel._recycle_step if panel._recycle_step.isVisible()
+                  else panel._btn_keep)
+        self._scroll.verticalScrollBar().setValue(target.mapTo(panel, target.rect().topLeft()).y())
 
     def clear(self):
+        self._jump.hide()
         self.detail_widget._current_path = ""
         self.detail_widget._current_entity = {}
         self.detail_widget._current_signature = ()
@@ -4497,14 +4511,17 @@ class ThingRow(QFrame):
         self._lock_lbl.setFixedWidth(14)
         title_row.addWidget(self._lock_lbl, alignment=Qt.AlignVCenter)
         self._risk_badge = Badge(tr("Review"), "review")
-        title_row.addWidget(self._risk_badge, alignment=Qt.AlignVCenter)
         center.addLayout(title_row)
 
         self._meta_lbl = ElidedLabel("")
         self._meta_lbl.setObjectName("Muted")
         self._meta_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 10px;")
-        center.addWidget(self._meta_lbl)
+        details = QHBoxLayout()
+        details.setSpacing(5)
+        details.addWidget(self._risk_badge, alignment=Qt.AlignVCenter)
+        details.addWidget(self._meta_lbl, stretch=1)
+        center.addLayout(details)
         outer.addLayout(center, stretch=1)
 
         right = QVBoxLayout()
@@ -4514,7 +4531,7 @@ class ThingRow(QFrame):
         self._size_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 12px; font-weight: 600;")
         self._size_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self._size_lbl.setMinimumWidth(78)
+        self._size_lbl.setMinimumWidth(58)
         right.addWidget(self._size_lbl)
 
         # The armed count. Never hidden once anything in the thing is armed —

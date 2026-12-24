@@ -20,7 +20,7 @@ from app.widgets.controls import (style_container, TacticalComboBox,
 from app.widgets.tables import create_table, set_row, RowHighlightDelegate
 from app.widgets.feeds import OperatorFeed
 from app.models.finding import _format_size
-from app.i18n import tr
+from app.i18n import tr, tr_count
 
 
 # ── Pipeline stages ─────────────────────────────────────────────
@@ -1544,7 +1544,7 @@ class AnalyzeScreen(QWidget):
         result = self.duplicate_result()[0]
         groups = sum(e.entity_type == "duplicate_group" for e in self._scan_state.entities)
         chip.set_state("done", tr("Stopped") if result is not None and result.outcome != DONE
-                       else tr("{count:,} duplicate groups", count=groups)
+                       else tr_count("{count:,} duplicate groups", groups, singular="1 duplicate group", count=groups)
                        if result is not None or groups else tr("Not run"))
 
     def compare_drive(self, drive: str):

@@ -1755,5 +1755,7 @@
   "Move the files in {path} ({size}) to the Recycle Bin? The folder stays.": "Przenieść pliki z {path} ({size}) do Kosza? Folder pozostanie.",
   "Fits current bin limits · {n} files · {size}": "Zmieści się w Koszu · plików: {n} · {size}",
   "Outside current bin limits or unavailable: {n}. Podbye checks again before moving each file.": "Poza limitem Kosza lub niedostępne: {n}. Podbye ponownie sprawdza każdy plik przed przeniesieniem.",
-  "Does not fit": "Nie mieści się"
+  "Does not fit": "Nie mieści się",
+  "{count:,} duplicate groups.__one": "{count:,} grupa duplikatów",
+  "Actions": "Działania"
 }

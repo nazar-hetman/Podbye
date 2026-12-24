@@ -2003,5 +2003,7 @@
   "Move the files in {path} ({size}) to the Recycle Bin? The folder stays.": "Перемістити файли з {path} ({size}) до кошика? Папка залишиться.",
   "Fits current bin limits · {n} files · {size}": "Уміщається в кошик · файлів: {n} · {size}",
   "Outside current bin limits or unavailable: {n}. Podbye checks again before moving each file.": "Поза лімітами кошика або недоступні: {n}. Podbye повторно перевіряє кожен файл перед переміщенням.",
-  "Does not fit": "Не вміщується"
+  "Does not fit": "Не вміщується",
+  "{count:,} duplicate groups.__one": "Груп дублікатів: {count:,}",
+  "Actions": "Дії"
 }

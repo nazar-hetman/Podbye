@@ -1731,5 +1731,7 @@
   "Move the files in {path} ({size}) to the Recycle Bin? The folder stays.": "Dateien aus {path} ({size}) in den Papierkorb verschieben? Der Ordner bleibt erhalten.",
   "Fits current bin limits · {n} files · {size}": "Passt in den Papierkorb · Dateien: {n} · {size}",
   "Outside current bin limits or unavailable: {n}. Podbye checks again before moving each file.": "Zu groß oder nicht verfügbar: {n}. Podbye prüft jede Datei vor dem Verschieben erneut.",
-  "Does not fit": "Passt nicht"
+  "Does not fit": "Passt nicht",
+  "{count:,} duplicate groups.__one": "{count:,} Duplikatgruppe",
+  "Actions": "Aktionen"
 }

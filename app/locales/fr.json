@@ -2006,5 +2006,7 @@
   "Move the files in {path} ({size}) to the Recycle Bin? The folder stays.": "Placer les fichiers de {path} ({size}) dans la Corbeille ? Le dossier sera conservé.",
   "Fits current bin limits · {n} files · {size}": "Capacité actuelle de la Corbeille · fichiers admissibles : {n} · {size}",
   "Outside current bin limits or unavailable: {n}. Podbye checks again before moving each file.": "Éléments hors capacité ou indisponibles : {n}. Podbye revérifie chaque fichier avant de le déplacer.",
-  "Does not fit": "Espace insuffisant"
+  "Does not fit": "Espace insuffisant",
+  "{count:,} duplicate groups.__one": "{count:,} groupe de doublons",
+  "Actions": "Actions"
 }

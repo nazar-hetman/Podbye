@@ -9,6 +9,7 @@ from app.models.deletion_scope import excluded_paths, folder_members
 from app.models.detail_actions import _drive_refusal, _policy
 from app.models.finding import _format_size
 from app.services.cleanup_engine import ScopeCaptureWorker
+from app.themes.theme_manager import get_palette
 
 
 class FileChoices(QAbstractListModel):
@@ -78,6 +79,22 @@ class FolderFileDialog(QDialog):
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
         self.view = QListView()
+        self.view.setStyleSheet("""
+            QListView {{
+                background-color: {panel};
+                color: {text};
+                border: 1px solid {border_alt};
+                selection-background-color: {accent_soft};
+                selection-color: {text};
+            }}
+            QListView::item {{ padding: 5px; }}
+            QListView::indicator:unchecked {{
+                border: 1px solid {text_dim};
+                background: {panel};
+                width: 15px;
+                height: 15px;
+            }}
+        """.format(**get_palette()))
         self.view.setUniformItemSizes(True)
         self.view.setTextElideMode(Qt.ElideMiddle)
         layout.addWidget(self.view)

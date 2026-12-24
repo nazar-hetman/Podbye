@@ -139,7 +139,7 @@ class PermanentCleanupDialog(QDialog):
         layout.addWidget(self._warning)
         self._paths = QPlainTextEdit()
         self._paths.setReadOnly(True)
-        self._paths.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self._paths.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         layout.addWidget(self._paths)
 
         actions = QHBoxLayout()

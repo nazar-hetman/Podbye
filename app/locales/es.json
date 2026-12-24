@@ -1746,5 +1746,7 @@
   "Move the files in {path} ({size}) to the Recycle Bin? The folder stays.": "¿Mover los archivos de {path} ({size}) a la Papelera? Se conservará la carpeta.",
   "Fits current bin limits · {n} files · {size}": "Caben en la Papelera · archivos: {n} · {size}",
   "Outside current bin limits or unavailable: {n}. Podbye checks again before moving each file.": "Elementos sin espacio o no disponibles: {n}. Podbye vuelve a comprobar cada archivo antes de moverlo.",
-  "Does not fit": "No cabe"
+  "Does not fit": "No cabe",
+  "{count:,} duplicate groups.__one": "{count:,} grupo de duplicados",
+  "Actions": "Acciones"
 }
