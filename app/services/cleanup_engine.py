@@ -1067,7 +1067,9 @@ class CleanupWorker(QThread):
         self._allow_cloud = bool(allow_cloud)
         # An independent snapshot of what was confirmed. Caller paths cannot
         # broaden an explicit file selection, even to its containing folder.
+        from app.models.deletion_scope import coverage
         self._selection_scopes = copy.deepcopy(selection_scopes)
+        self._scope_checks = [(scope, coverage(scope)) for scope in self._selection_scopes or ()]
         self._session_is_current = session_is_current
         self._approved_scope = (approved_scope.snapshot() if isinstance(approved_scope, ScopeCapture)
                                 else copy.deepcopy(approved_scope))
@@ -1101,10 +1103,10 @@ class CleanupWorker(QThread):
     def _selection_allows(self, path: str) -> bool:
         if self._selection_scopes is None:
             return True  # legacy folder callers still carry their explicit paths
-        from app.models.deletion_scope import covers, is_folder_backed
+        from app.models.deletion_scope import is_folder_backed
         from app.models.risk import is_protected
-        for scope in self._selection_scopes:
-            if is_protected(scope.get("risk")) or not covers(scope, path):
+        for scope, includes in self._scope_checks:
+            if is_protected(scope.get("risk")) or not includes(path):
                 continue
             if not is_folder_backed(scope) and not os.path.isfile(path):
                 continue  # a selected file replaced by a directory is not consent
@@ -1120,9 +1122,8 @@ class CleanupWorker(QThread):
         """
         if self._selection_scopes is None:
             return True         # Quick Cleanup's own categories
-        from app.models.deletion_scope import covers
         from app.models.finding_case import can_tick
-        scopes = [scope for scope in self._selection_scopes if covers(scope, path)]
+        scopes = [scope for scope, includes in self._scope_checks if includes(path)]
         return bool(scopes) and all(map(can_tick, scopes))
 
     def _expanded_paths(self, result: CleanupResult | None = None) -> list:
@@ -1240,9 +1241,8 @@ class CleanupWorker(QThread):
             if approved.get(root) != provider:
                 return False
             if self._selection_scopes is not None:
-                from app.models.deletion_scope import covers
-                if not any(row.get("cloud_sync_provider") == provider and covers(row, path)
-                           for row in self._selection_scopes):
+                if not any(row.get("cloud_sync_provider") == provider and includes(path)
+                           for row, includes in self._scope_checks):
                     return False
         return True
 

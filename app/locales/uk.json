@@ -1990,5 +1990,8 @@
   "Too large for the Recycle Bin. Nothing was deleted.": "Завелике для Кошика. Нічого не видалено.",
   "Windows answers a request the bin cannot hold by deleting the item permanently and reporting success, so it was left on disk instead. Empty the Recycle Bin or raise its size limit for this drive, then try again.": "Те, що не вміщується в Кошик, Windows видаляє назавжди й повідомляє про успіх, тому елемент залишено на диску. Очистьте Кошик або збільште його розмір для цього диска й спробуйте ще раз.",
   "not recyclable": "не для Кошика",
-  "too large for the bin": "завелике для Кошика"
+  "too large for the bin": "завелике для Кошика",
+  "Choose files…": "Вибрати файли…",
+  "Only verified files are listed. Unselected files stay.": "У списку лише перевірені файли. Невибрані залишаться.",
+  "No verified files. Scan again.": "Немає перевірених файлів. Повторіть сканування."
 }

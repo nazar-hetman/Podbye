@@ -1742,5 +1742,8 @@
   "Too large for the Recycle Bin. Nothing was deleted.": "Za duże dla Kosza. Nic nie usunięto.",
   "Windows answers a request the bin cannot hold by deleting the item permanently and reporting success, so it was left on disk instead. Empty the Recycle Bin or raise its size limit for this drive, then try again.": "To, co nie mieści się w Koszu, Windows usuwa trwale i zgłasza powodzenie, dlatego element pozostawiono na dysku. Opróżnij Kosz albo zwiększ jego rozmiar dla tego dysku i spróbuj ponownie.",
   "not recyclable": "nie do Kosza",
-  "too large for the bin": "za duże dla Kosza"
+  "too large for the bin": "za duże dla Kosza",
+  "Choose files…": "Wybierz pliki…",
+  "Only verified files are listed. Unselected files stay.": "Na liście są tylko sprawdzone pliki. Niewybrane pozostaną na dysku.",
+  "No verified files. Scan again.": "Brak zweryfikowanych plików. Skanuj ponownie."
 }

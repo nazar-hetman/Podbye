@@ -1,0 +1,109 @@
+"""Choose a subset of one folder. Only the normal cleanup dialog can act on it."""
+import os
+
+from PySide6.QtCore import Qt, QAbstractListModel, QModelIndex
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListView, QPushButton, QVBoxLayout
+
+from app.i18n import tr
+from app.models.deletion_scope import excluded_paths, folder_members
+from app.models.finding import _format_size
+from app.services.cleanup_engine import ScopeCaptureWorker
+
+
+class FileChoices(QAbstractListModel):
+    """Keep one model even for folders with thousands of members."""
+
+    def __init__(self, root, sizes, checked, parent):
+        super().__init__(parent)
+        self.root = root
+        self.sizes = sizes
+        self.paths = sorted(sizes, key=lambda p: (-sizes[p], p))
+        self.checked = set(checked or ()).intersection(sizes)
+        self.total = sum(sizes[p] for p in self.checked)
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.paths)
+
+    def flags(self, index):
+        return super().flags(index) | Qt.ItemIsUserCheckable
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        path = self.paths[index.row()]
+        if role == Qt.DisplayRole:
+            return f"{_format_size(self.sizes[path])}  ·  {os.path.relpath(path, self.root)}"
+        if role == Qt.ToolTipRole:
+            return path
+        if role == Qt.CheckStateRole:
+            return Qt.Checked if path in self.checked else Qt.Unchecked
+
+    def setData(self, index, value, role=Qt.EditRole):
+        if role != Qt.CheckStateRole or not index.isValid():
+            return False
+        path = self.paths[index.row()]
+        checked = Qt.CheckState(value) == Qt.Checked
+        if checked != (path in self.checked):
+            if checked:
+                self.checked.add(path)
+                self.total += self.sizes[path]
+            else:
+                self.checked.remove(path)
+                self.total -= self.sizes[path]
+            self.dataChanged.emit(index, index, [role])
+        return True
+
+
+class FolderFileDialog(QDialog):
+    def __init__(self, item, observations, checked, parent):
+        super().__init__(parent)
+        self.item = item
+        self.previous = checked
+        self.files = None
+        self.setWindowTitle(tr("Choose files…"))
+        self.resize(640, 440)
+        layout = QVBoxLayout(self)
+        self.summary = QLabel(tr("Checking what will be removed…"))
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        self.view = QListView()
+        self.view.setUniformItemSizes(True)
+        self.view.setTextElideMode(Qt.ElideMiddle)
+        layout.addWidget(self.view)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        buttons.addStretch()
+        cancel = QPushButton(tr("Cancel"))
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.apply = QPushButton(tr("Apply"))
+        self.apply.setEnabled(False)
+        self.apply.clicked.connect(self.accept)
+        buttons.addWidget(self.apply)
+        cancel.setDefault(True)
+        path = item["path"]
+        self.worker = ScopeCaptureWorker([path], {path: excluded_paths(item)},
+                                         observations=observations)
+        self.worker.captured.connect(self._ready)
+        self.worker.start()
+
+    def done(self, result):
+        self.worker.cancel()
+        super().done(result)
+
+    def _ready(self, capture):
+        if capture.cancelled:
+            return
+        sizes = folder_members(self.item, (f for group in capture.files.values() for f in group))
+        if not sizes:
+            self.summary.setText(tr("No verified files. Scan again."))
+            return
+        self.files = FileChoices(self.item["path"], sizes, self.previous, self)
+        self.view.setModel(self.files)
+        self.files.dataChanged.connect(self._update)
+        self._update()
+
+    def _update(self):
+        text = tr("{n} selected", n=len(self.files.checked)) + " · " + _format_size(self.files.total)
+        self.summary.setText(text + "\n" + tr("Only verified files are listed. Unselected files stay."))
+        self.apply.setEnabled(bool(self.files.checked or self.previous))

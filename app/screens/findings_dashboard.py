@@ -2677,6 +2677,10 @@ class _PreallocDetailPanel(QWidget):
         apply_section_header(self._preview_title)
         self._action_card.add_header(self._preview_title)
         card.addWidget(self._parts_section)
+        self._choose_files = QPushButton(tr("Choose files…"))
+        self._choose_files.setObjectName("Subtle")
+        self._choose_files.hide()
+        card.addWidget(self._choose_files)
         card.addWidget(self._contents_section)
         card.addWidget(self._dup_section)
 
@@ -2927,6 +2931,12 @@ class _PreallocDetailPanel(QWidget):
         self._for_good = outlook.refused and only_permanently(
             parts if destructive == "parts" else [self._as_ticked(entity)]
             if destructive == "recycle" else [])
+        from app.models.deletion_scope import is_folder_backed
+        folder = (destructive == "recycle" and is_folder_backed(entity)
+                  and entity.get("is_dir", True) and not entity.get("is_group")
+                  and finding_case.can_tick(entity))
+        self._choose_files.setVisible(folder)
+        self._choose_files.setEnabled(not blocked)
         self._primary = primary = self._decide_primary(entity)
 
         parts_size = _format_size(sum(deletion_scope_bytes(p) for p in parts))
@@ -3048,6 +3058,8 @@ class _PreallocDetailPanel(QWidget):
         if destructive == "folder":
             does = finding_case.folder_removal_note(entity) + " " + tr(
                 "Podbye asks first, then moves the folder to the Recycle Bin.")
+        elif entity.get("_folder_members") and self._checked_files:
+            does = tr("Only these files are removed — the folder they are in stays.") + " " + in_bin
         elif finding_case.is_store_data(entity):
             does = tr("Only resets the app, which stays installed.") + " " + in_bin
         else:
@@ -3670,17 +3682,26 @@ class _PreallocDetailPanel(QWidget):
     def _render_contents(self):
         from app.models.deletion_scope import keeps_something_inside
         from app.models.entity_contents import (
-            MODE_FILES, MODE_ITEMS, ContentRow, removal_consequence,
+            MODE_FILES, MODE_ITEMS, ContentRow, Contents, removal_consequence,
         )
+        entity = self._current_entity or {}
         contents = self._contents
-        if not contents or self._repeats_what_is_above(contents):
+        picked = entity.get("_folder_members") if self._file_selection_active else None
+        if picked:
+            # The summary of a whole folder can group several files into one
+            # row. Once narrowed, show exactly the chosen files instead.
+            rows = [ContentRow(os.path.relpath(path, entity["path"]), size, path, file_count=1)
+                    for path, size in picked.items()]
+            contents = Contents(mode=MODE_FILES, rows=rows,
+                                total_bytes=sum(picked.values()), total_files=len(rows))
+        if not contents or (not picked and self._repeats_what_is_above(contents)):
             self._hide_contents()
             return
 
         # The split. Present only where a separately listed finding keeps a
         # material amount — 4% of findings on a real scan. Everywhere else
         # this stays None and the section renders exactly as it always has.
-        split = self._removal_split(contents)
+        split = None if picked else self._removal_split(contents)
         if split is not None:
             contents = replace(contents, rows=split.removed.rows)
 
@@ -3693,7 +3714,6 @@ class _PreallocDetailPanel(QWidget):
         # scope line on the button; this says what the list actually is.
         # What pressing the button does, in the button's own words — or the
         # neutral heading when there is no button to describe.
-        entity = self._current_entity or {}
         # Only what the headline button would do. Offered underneath, removal is
         # a possibility and not something the preview may announce.
         action = self._destructive_action(entity)
@@ -3840,7 +3860,7 @@ class _PreallocDetailPanel(QWidget):
             contents.inside.replace("/", os.sep))
 
         # The files of a protected or kept item are listed, not offered.
-        tickable = is_files and finding_case.can_tick(entity)
+        tickable = is_files and not picked and finding_case.can_tick(entity)
         drawn = ([(root_row, 0)] if root_row is not None else []) +                 [(row, 1 if root_row is not None else 0) for row in shown]
         for index, (row, depth) in enumerate(drawn):
             if index < len(self._content_row_pool):
@@ -3891,8 +3911,10 @@ class _PreallocDetailPanel(QWidget):
         self._btn_contents_more.setText(
             tr("+{n} more", n=hidden) if hidden else tr("Show less"))
 
-        consequence = ("" if is_files and not tickable
-                       else removal_consequence(self._current_entity, contents))
+        consequence = (removal_consequence(entity, self._contents)
+                       if picked and self._contents and entity.get("cloud_sync_provider")
+                       else "" if is_files and not tickable
+                       else removal_consequence(entity, contents))
         if (is_items and entity.get("entity_type") == "dev_workspace"
                 and own_bytes(entity) > 0):
             # Real: 381 GB in the header above a list of 38 GB.
@@ -5266,6 +5288,7 @@ class CategoryDetailView(QFrame):
         self._detail_widget.part_toggled.connect(self._set_checked_state)
         self._detail_widget.parts_select_all.connect(self._select_all_parts)
         self._detail_widget.file_selection_changed.connect(self._on_file_selection_changed)
+        self._detail_widget._choose_files.clicked.connect(self._choose_folder_files)
         # The panel has its share up to a readable width; the list has the rest.
         self._right_sidebar.setMaximumWidth(PANEL_MAX_WIDTH)
         results_shell_layout.addWidget(self._right_sidebar, stretch=7)
@@ -5468,6 +5491,7 @@ class CategoryDetailView(QFrame):
             if not entity:
                 continue
             if (normalize_risk(entity.get("risk", "Review")) != "Safe"
+                    or self._model.file_selection(src) is not None
                     or not finding_case.can_tick(entity)):
                 continue
             rows.add(src)
@@ -5572,7 +5596,9 @@ class CategoryDetailView(QFrame):
         if row < 0:
             panel._check_btn.setVisible(False)    # no row here to tick
         panel.set_armed(row >= 0 and self._model.is_checked(row))
-        panel.set_file_selection(self._model.file_selection(row) if row >= 0 else None)
+        if row >= 0:
+            panel._current_entity["_folder_members"] = self._model.cleanup_entity(row).get("_folder_members")
+            panel.set_file_selection(self._model.file_selection(row))
 
     def _all_entities(self) -> list:
         """Every entity the model holds, for working out what lives inside what."""
@@ -5949,6 +5975,38 @@ class CategoryDetailView(QFrame):
             os.startfile("ms-settings:appsfeatures")
         except (AttributeError, OSError):
             self._show_toast(tr("Windows Settings did not open."))
+
+    def _choose_folder_files(self):
+        from app.screens.folder_files import FolderFileDialog
+        from app.models.deletion_scope import is_folder_backed
+        context = self._session_context
+        key = self._inspected_key
+        row = self._model.row_for_key(key)
+        # Drilling into another category has no bulk row. The inspector
+        # owns that file selection until the user opens a different item.
+        panel = self._detail_widget
+        item = self._model.get_entity(row) if row >= 0 else panel._current_entity
+        if (not item or item_key(item) != key or not context or not self._scan_state or self._cleanup_blocked_reason()
+                or context != self._scan_state.session_context or not is_folder_backed(item)
+                or not finding_case.can_tick(item)):
+            return
+        previous = self._model.file_selection(row) if row >= 0 else panel._checked_files
+        dialog = FolderFileDialog(item, self._scan_state.findings or (), previous, self)
+        try:
+            if (dialog.exec() and dialog.files and context == self._scan_state.session_context
+                    and self._inspected_key == key and finding_case.can_tick(item)
+                    and not self._cleanup_blocked_reason()):
+                # Only selected members travel to the model. The folder itself
+                # remains a folder for a later, explicit whole-row selection.
+                chosen = {p: dialog.files.sizes[p] for p in dialog.files.paths
+                          if p in dialog.files.checked}
+                if row >= 0 and self._model.get_entity(row) is item:
+                    self._model.set_file_selection(row, list(chosen), folder_sizes=chosen)
+                elif row < 0 and panel._current_entity is item:
+                    item["_folder_members"] = chosen
+                    panel.set_file_selection(list(chosen))
+        finally:
+            dialog.deleteLater()
 
     def _on_file_selection_changed(self, entity: dict, paths: list[str]):
         if entity.get("_session_context") != self._session_context:
@@ -6474,7 +6532,8 @@ class CategoryDetailView(QFrame):
         # A bucket of files with only some of them ticked is not all of it.
         thing["some_files"] = any(
             (chosen := self._model.file_selection(r)) is not None
-            and len(chosen) < _entity_file_group_size(self._model.get_entity(r))
+            and len(chosen) < (_entity_file_group_size(self._model.get_entity(r))
+                               or self._model.get_entity(r).get("file_count", 0))
             for r in armed)
 
     def _toggle_thing(self, key: str):

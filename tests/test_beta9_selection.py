@@ -1,0 +1,86 @@
+"""Non-destructive checks of selection, consent and verified previews."""
+
+from app.models.deletion_scope import file_paths_of
+from app.screens.findings_dashboard import CategoryDetailView
+
+
+def test_folder_selection_intersects_scan_and_excludes_nested(tmp_path):
+    from app.models.deletion_scope import folder_members
+    from types import SimpleNamespace
+    root = tmp_path / "demo"
+    files = [root / "a", root / "b", root / "other" / "c", tmp_path / "d"]
+    item = dict(path=str(root), risk="Optional", entity_type="media_collection",
+                contained_paths=[str(root / "other")])
+    observed = [SimpleNamespace(path=str(p), size=5, stamp=b"x" if i else b"") for i, p in enumerate(files)]
+    item["_folder_members"] = folder_members(item, observed)
+    item["cleanup_selected_paths"] = list(map(str, files))
+    assert file_paths_of(item) == [str(files[1])]
+    item["cleanup_selected_paths"] = []
+    assert not file_paths_of(item)
+
+
+def test_picker_keeps_held_nested_and_new_files_out(qapp, tmp_path, monkeypatch):
+    from app.screens.folder_files import FolderFileDialog
+    from app.services import cleanup_engine as engine
+    from app.services.scanner import ScanWorker
+
+    root = tmp_path / "media"
+    root.mkdir()
+    nested = root / "nested"
+    nested.mkdir()
+    for p in (root / "allowed", root / "kept", nested / "other"):
+        p.write_bytes(b"abc")
+    observations = []
+    scan = ScanWorker(str(root))
+    scan.batch_ready.connect(observations.extend)
+    scan.run()
+    (root / "late").write_bytes(b"abc")
+    monkeypatch.setattr(engine, "kept_inside", lambda _: [str(root / "kept")])
+    item = dict(path=str(root), entity_type="media_collection", risk="Review",
+                contained_paths=[str(nested)])
+    d = FolderFileDialog(item, observations, [], None)
+    try:
+        assert d.worker.wait(5000)
+        qapp.processEvents()
+        assert d.files.paths == [str(root / "allowed")]
+    finally:
+        d.reject()
+        d.deleteLater()
+
+
+def test_drilled_folder_uses_only_the_selected_file(qapp, tmp_path, monkeypatch):
+    from app.screens.folder_files import FolderFileDialog
+    from app.models.item_key import item_key
+    from types import SimpleNamespace
+    from app.screens.cleanup_dialog import _cleanup_targets_for_item
+
+    view = CategoryDetailView()
+    view._scan_state = SimpleNamespace(session_context=("s", 1), findings=[],
+                                       cleanup_blocked_reason="")
+    view.set_category("Archives", [])
+    item = dict(path=str(tmp_path), entity_type="media_collection", risk="Review",
+                name="Films", is_dir=True, _session_context=("s", 1))
+    file = str(tmp_path / "a.mp4")
+    requests = []
+    monkeypatch.setattr(view, "_whole_scan", lambda: [item])
+    monkeypatch.setattr(view._detail_widget, "_recycle_cb", requests.append)
+
+    def select_file(dialog):
+        assert dialog.worker.wait(5000)
+        dialog.files = SimpleNamespace(paths=[file], checked={file}, sizes={file: 50})
+        return 1
+
+    monkeypatch.setattr(FolderFileDialog, "exec", select_file)
+
+    try:
+        view._drill_into(item_key(item))
+        view._choose_folder_files()
+        panel = view._detail_widget
+        assert "1 selected" in panel._contents_meta.text()
+        assert not panel._contents_section.isHidden()
+        panel._on_recycle()
+        assert [t["path"] for t in _cleanup_targets_for_item(requests[-1])] == [file]
+        assert view._model.checked_entities() == []
+    finally:
+        view.stop_background_work()
+        view.deleteLater()

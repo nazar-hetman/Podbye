@@ -1733,5 +1733,8 @@
   "Too large for the Recycle Bin. Nothing was deleted.": "Demasiado grande para la Papelera. No se eliminó nada.",
   "Windows answers a request the bin cannot hold by deleting the item permanently and reporting success, so it was left on disk instead. Empty the Recycle Bin or raise its size limit for this drive, then try again.": "Lo que no cabe en la Papelera, Windows lo elimina para siempre e informa de que todo fue bien, así que se dejó en el disco. Vacía la Papelera o aumenta su tamaño para esta unidad e inténtalo de nuevo.",
   "not recyclable": "no apto para la Papelera",
-  "too large for the bin": "demasiado grande para la Papelera"
+  "too large for the bin": "demasiado grande para la Papelera",
+  "Choose files…": "Elegir archivos…",
+  "Only verified files are listed. Unselected files stay.": "Solo se muestran archivos verificados. Los demás se conservarán.",
+  "No verified files. Scan again.": "No hay archivos verificados. Vuelve a analizar."
 }

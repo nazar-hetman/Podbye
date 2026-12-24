@@ -1718,5 +1718,8 @@
   "Too large for the Recycle Bin. Nothing was deleted.": "Zu groß für den Papierkorb. Es wurde nichts gelöscht.",
   "Windows answers a request the bin cannot hold by deleting the item permanently and reporting success, so it was left on disk instead. Empty the Recycle Bin or raise its size limit for this drive, then try again.": "Was der Papierkorb nicht fasst, löscht Windows endgültig und meldet Erfolg. Deshalb blieb das Element auf dem Datenträger. Leeren Sie den Papierkorb oder erhöhen Sie seine Größe für dieses Laufwerk und versuchen Sie es erneut.",
   "not recyclable": "nicht für den Papierkorb",
-  "too large for the bin": "zu groß für den Papierkorb"
+  "too large for the bin": "zu groß für den Papierkorb",
+  "Choose files…": "Dateien auswählen…",
+  "Only verified files are listed. Unselected files stay.": "Nur geprüfte Dateien werden angezeigt. Nicht ausgewählte bleiben erhalten.",
+  "No verified files. Scan again.": "Keine geprüften Dateien. Erneut scannen."
 }

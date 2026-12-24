@@ -102,7 +102,9 @@ class FindingsTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._entities: list = []
         self._checked: set = set()
-        self._file_selections: dict[int, list[str]] = {}
+        # A bucket carries its own list. For folders retain the verified
+        # sizes alongside the exact subset, separate from the finding.
+        self._file_selections: dict[int, list[str] | dict[str, int]] = {}
         # Rows that lost their tick: CLEARED by the user or RESET by Podbye.
         self._unticked: dict[int, str] = {}
         self._row_by_path: dict[str, list[int]] = {}
@@ -422,20 +424,27 @@ class FindingsTableModel(QAbstractTableModel):
     def cleanup_entity(self, row: int) -> dict:
         entity = self._entities[row]
         if row in self._file_selections:
-            return {**entity, "cleanup_selected_paths": list(self._file_selections[row])}
+            chosen = self._file_selections[row]
+            if isinstance(chosen, dict):
+                entity = {**entity, "_folder_members": chosen}
+            return {**entity, "cleanup_selected_paths": list(chosen)}
         return entity
 
     def file_selection(self, row: int):
         paths = self._file_selections.get(row)
         return None if paths is None else list(paths)
 
-    def set_file_selection(self, row: int, paths: list[str]):
+    def set_file_selection(self, row: int, paths: list[str], *, folder_sizes=None):
         entity = self.get_entity(row)
         if not entity:
             return
         from app.models.deletion_scope import file_paths_of
-        selection = file_paths_of({**entity, "cleanup_selected_paths": paths})
-        self._file_selections[row] = selection
+        scope = {**entity, "cleanup_selected_paths": paths}
+        if folder_sizes is not None:
+            scope["_folder_members"] = folder_sizes
+        selection = file_paths_of(scope)
+        self._file_selections[row] = (selection if folder_sizes is None else
+                                      {p: folder_sizes[p] for p in selection})
         if selection:
             self._tick(row)
         else:

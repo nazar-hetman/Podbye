@@ -155,6 +155,7 @@ def _cleanup_targets_for_item(item: dict, *, measure=True) -> list[dict]:
             target["is_dir"] = False
             target["removable_file_paths"] = []
             target.pop("cleanup_selected_paths", None)
+            target.pop("_folder_members", None)
             # Each file weighs what it weighs. dict(item) copies the *bucket's*
             # size onto every one of its members, so a nine-file selection out
             # of a 240 MB folder was announced as "9 item(s) · 2.1 GB will be
