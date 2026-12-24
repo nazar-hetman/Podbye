@@ -1434,6 +1434,7 @@ class QuickCleanupScreen(QWidget):
                 for path in all_paths))
             move = dialog.addButton(tr("Move to Recycle Bin"), QMessageBox.AcceptRole)
             move.setMinimumWidth(180)
+            move.setEnabled(not forecast.nothing_fits)
             cancel = dialog.addButton(QMessageBox.Cancel)
             dialog.setDefaultButton(cancel)
             dialog.setEscapeButton(cancel)

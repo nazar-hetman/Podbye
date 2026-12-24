@@ -362,3 +362,104 @@ def test_duplicate_rows_follow_the_copies_that_are_left(qapp, monkeypatch):
     assert row["removable_duplicate_paths"] == ["T:/part/2.bin"]
     assert view._model.checked_entities() == []
     view.close()
+
+
+# ── nothing fits the Recycle Bin ──────────────────────────────────
+
+NOTHING = "None of these files can go to the Recycle Bin right now."
+
+
+def small_bin(monkeypatch, limit):
+    from app.models import detail_actions
+    from app.screens import cleanup_dialog, quick_cleanup
+    from app.services.recycle_bin import RecyclePolicy
+    for screen in (cleanup_dialog, quick_cleanup):      # no test here may start one
+        monkeypatch.setattr(screen, "CleanupWorker", lambda *a, **k: pytest.fail("started"))
+    monkeypatch.setattr(detail_actions, "_drive_refusal", lambda path: "")
+    monkeypatch.setattr(detail_actions, "_policy", lambda path: RecyclePolicy(False, limit))
+
+
+def capture_of(sizes):
+    from app.services.cleanup_engine import ApprovedFile, ScopeCapture
+    capture = ScopeCapture()
+    for path, size in sizes.items():
+        capture[path] = b"token"
+        capture.files[path] = (ApprovedFile(path, b"s", size),)
+    capture.file_count, capture.file_bytes = len(sizes), sum(sizes.values())
+    return capture
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_the_dialog_offers_no_move_when_nothing_fits(qapp, monkeypatch, tmp_path, auto):
+    from types import SimpleNamespace
+    from app.screens.cleanup_dialog import CleanupConfirmDialog
+    small_bin(monkeypatch, 10)
+    monkeypatch.setattr(CleanupConfirmDialog, "_start_scope_capture", lambda *_: None)
+    sizes = {str(tmp_path / name): 50 for name in "ab"}
+    items = [dict(path=p, name=os.path.basename(p), entity_type="cache_folder", risk="Safe",
+                  category="Cache & Temp", size_bytes=50, is_dir=False) for p in sizes]
+    dialog = CleanupConfirmDialog(items, scan_state=SimpleNamespace(
+        findings=[], session_context=("s", 1)), auto_confirm=auto)
+    try:
+        if auto:
+            dialog._on_confirm()                    # queued while the check still runs
+            assert dialog._confirm_pending
+        dialog._on_scope_captured(capture_of(sizes))
+        assert dialog._sub_lbl.text() == NOTHING
+        assert not dialog._btn_confirm.isHidden() and not dialog._btn_confirm.isEnabled()
+        assert dialog._progress_frame.isHidden() and dialog.windowTitle() == "Nothing to move"
+        dialog._update_confirm_btn()
+        dialog._on_confirm()
+        assert dialog._worker is None and not dialog._btn_confirm.isEnabled()
+    finally:
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_the_dialog_still_moves_what_fits(qapp, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app.screens.cleanup_dialog import CleanupConfirmDialog
+    small_bin(monkeypatch, 10)
+    monkeypatch.setattr(CleanupConfirmDialog, "_start_scope_capture", lambda *_: None)
+    sizes = {str(tmp_path / "a"): 50, str(tmp_path / "b"): 5}
+    dialog = CleanupConfirmDialog(
+        [dict(path=p, name="x", entity_type="cache_folder", risk="Safe", size_bytes=1,
+              is_dir=False) for p in sizes], scan_state=SimpleNamespace(
+        findings=[], session_context=("s", 1)))
+    dialog._on_scope_captured(capture_of(sizes))
+    assert dialog._sub_lbl.text() == "Fits current bin limits · 1 file · 5 B"
+    assert dialog._btn_confirm.isEnabled()
+    dialog.deleteLater()
+
+
+@pytest.mark.parametrize("limit, movable", [(2, False), (10, True)])
+@pytest.mark.parametrize("confirm", [True, False])
+def test_quick_cleanup_offers_no_move_when_nothing_fits(
+        qapp, monkeypatch, tmp_path, limit, movable, confirm):
+    from app.screens.quick_cleanup import QuickCleanupScreen
+    from app.services.quick_cleanup_detector import QuickCleanupCategory
+    small_bin(monkeypatch, limit)
+    paths = [tmp_path / "a.tmp", tmp_path / "b.tmp"]
+    for path in paths:
+        path.write_bytes(b"12345678")
+    seen = []
+
+    def look(box):
+        move = next(b for b in box.buttons() if box.buttonRole(b) == QMessageBox.AcceptRole)
+        seen.append((box.text(), move.isEnabled()))
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", look)
+    screen = QuickCleanupScreen()
+    screen.set_settings_store({"confirm_risky_cleanup": confirm})
+    screen._on_category_found(QuickCleanupCategory(
+        "browser_cache", "Cache", "", list(map(str, paths)), 16, 2))
+    screen._on_scan_done()
+    screen._btn_clean.click()
+    if screen._scope_worker is not None:
+        assert screen._scope_worker.wait(5000)
+        qapp.processEvents()
+    assert screen._worker is None and len(seen) == 1
+    assert seen[0] == (("Fits current bin limits · 1 file · 8 B", True) if movable
+                       else (NOTHING, False))
+    screen.deleteLater()

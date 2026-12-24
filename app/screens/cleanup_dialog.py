@@ -277,6 +277,7 @@ class CleanupConfirmDialog(QDialog):
         self._approved_scope = None
         self._scope_worker = None
         self._confirm_pending = False
+        self._nothing_fits = False
         self._build_ui()
         self._start_scope_capture([f["path"] for f in all_targets])
 
@@ -1012,6 +1013,7 @@ class CleanupConfirmDialog(QDialog):
                 line = f"{tr(normalize_risk(target.get('risk')))}   {target['path']}   ·   {size}"
                 label.setText(line)
                 label.setToolTip(line)
+            self._nothing_fits = forecast.nothing_fits
             if forecast.left:
                 self._capacity_lbl.setText((forecast.warning() + " " + self._capacity_note).strip())
                 self._capacity_lbl.show()
@@ -1039,6 +1041,13 @@ class CleanupConfirmDialog(QDialog):
                 "recycle the replacement instead. Check the Recycle Bin before "
                 "emptying it.")).strip())
         self._scope_lbl.setVisible(bool(self._scope_lbl.text()))
+        if self._nothing_fits:
+            # The auto-confirm route dressed the dialog as progress.
+            self._confirm_pending = False
+            self.setWindowTitle(tr("Nothing to move"))
+            self._header_lbl.setText(tr("Nothing to move"))
+            self._progress_frame.setVisible(False)
+            self._btn_confirm.setVisible(True)
         # Capture replaces a short progress label with several wrapped notices.
         # Fit them at the current dialog width before enabling confirmation.
         self.layout().invalidate()
@@ -1125,7 +1134,7 @@ class CleanupConfirmDialog(QDialog):
         """Enable confirm only when something is armed and cloud ack (if any) is set."""
         armed = self._armed_targets()
         scope = getattr(self, "_approved_scope", None)
-        if not armed or scope is None or not scope.file_count:
+        if not armed or scope is None or not scope.file_count or self._nothing_fits:
             self._btn_confirm.setEnabled(False)
             return
         cloud_ok = (not self._cloud) or bool(self._cloud_cb and self._cloud_cb.isChecked())
@@ -1158,8 +1167,9 @@ class CleanupConfirmDialog(QDialog):
             self._progress_bar.setRange(0, 0)
             self._progress_lbl.setText(self._scope_lbl.text())
             return
-        if not self._approved_scope.file_count:
+        if not self._approved_scope.file_count or self._nothing_fits:
             # Nothing was approved for removal; _show_nothing_eligible said why.
+            # Or no Recycle Bin would take any of it, which the headline says.
             # Also the auto-confirm route's queued call when the check
             # finished first.
             return

@@ -202,9 +202,16 @@ class RecycleForecast:
     sizes: dict
     left: dict
 
+    @property
+    def nothing_fits(self) -> bool:
+        """No Recycle Bin would take any of it, so a move would do nothing."""
+        return bool(self.left) and not self.count
+
     def headline(self):
-        from app.i18n import tr_count
+        from app.i18n import tr, tr_count
         from app.models.finding import _format_size
+        if self.nothing_fits:
+            return tr("None of these files can go to the Recycle Bin right now.")
         return tr_count("Fits current bin limits · {n} files · {size}", self.count,
                         singular="Fits current bin limits · {n} file · {size}",
                         n=self.count, size=_format_size(self.size))
