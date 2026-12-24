@@ -303,3 +303,49 @@ def test_ci_cannot_drop_the_destructive_tests_unnoticed():
     assert 'PODBYE_DISPOSABLE_TESTS: "1"' in _read(".github/workflows/tests.yml")
     # Linux: they are Windows tests.
     assert "PODBYE_DISPOSABLE_TESTS:" not in _read(".woodpecker.yaml")
+
+
+# ── Qt Network: shipped for the local single-instance pipe only ──────────
+
+def _workflow_qt_allowlist() -> set[str]:
+    workflow = _read(".github/workflows/release.yml")
+    line = re.search(r"\$qt\.Name \| Where-Object \{ \$_ -notin @\(([^)]*)\)", workflow).group(1)
+    return {name.lower() for name in re.findall(r"'([^']+)'", line)}
+
+
+def test_the_spec_and_the_release_check_name_the_same_qt_libraries():
+    """The release check is the gate that stops an unreviewed Qt module from
+    shipping; it must accept exactly what the spec keeps."""
+    assert _workflow_qt_allowlist() == {n.lower() for n in _spec_set("_qt_dlls")}
+    assert "qt6network.dll" in _spec_set("_qt_dlls")
+
+
+def test_qt_networks_plugins_stay_out_of_the_build():
+    """Without the TLS backend Qt cannot open an encrypted connection, and
+    without network information it does not watch the network."""
+    plugins = {n.lower() for n in _spec_set("_plugins")}
+    assert not {"qschannelbackend.dll", "qopensslbackend.dll", "qcertonlybackend.dll",
+                "qnetworklistmanager.dll"} & plugins
+    workflow = _read(".github/workflows/release.yml")
+    assert "@('tls', 'networkinformation')" in workflow
+
+
+def test_podbye_uses_qt_network_only_for_a_same_user_local_pipe():
+    """Podbye's privacy promise: its only network client is the local AI
+    client. Qt Network may carry the single-instance pipe and nothing else."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "app"
+    users = {}
+    for path in root.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "QtNetwork" in text:
+            users[path.relative_to(root).as_posix()] = text
+    assert set(users) == {"single_instance.py"}
+    text = users["single_instance.py"]
+    imported = set(re.findall(r"from PySide6\.QtNetwork import ([\w, ]+)", text))
+    assert {name.strip() for group in imported for name in group.split(",")} \
+        == {"QLocalServer", "QLocalSocket"}
+    assert "UserAccessOption" in text
+    for name in ("QNetworkAccessManager", "QTcpSocket", "QUdpSocket", "QSslSocket",
+                 "QHostInfo", "QNetworkInformation", "QDnsLookup", "QTcpServer"):
+        assert name not in text

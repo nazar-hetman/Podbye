@@ -175,7 +175,6 @@ Type: files; Name: "{app}\_internal\api-ms-win-crt-time-l1-1-0.dll"
 Type: files; Name: "{app}\_internal\api-ms-win-crt-utility-l1-1-0.dll"
 Type: files; Name: "{app}\_internal\ucrtbase.dll"
 ; Qt modules and plugins the build stopped collecting (see podbye.spec).
-Type: files; Name: "{app}\_internal\PySide6\Qt6Network.dll"
 Type: files; Name: "{app}\_internal\PySide6\Qt6OpenGL.dll"
 Type: files; Name: "{app}\_internal\PySide6\Qt6Pdf.dll"
 Type: files; Name: "{app}\_internal\PySide6\Qt6Qml.dll"

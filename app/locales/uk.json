@@ -2020,5 +2020,7 @@
   "at least {n} files · {size}": "файлів: щонайменше {n} · {size}",
   "You excluded it from cleanup": "Ви виключили це з очищення",
   "Listed as a separate item": "Показано окремим елементом",
-  "Some files in {name} fit on their own. Choose which ones to move; everything else stays.": "Деякі файли в {name} вміщуються окремо. Виберіть, які перемістити; решта залишиться."
+  "Some files in {name} fit on their own. Choose which ones to move; everything else stays.": "Деякі файли в {name} вміщуються окремо. Виберіть, які перемістити; решта залишиться.",
+  "Podbye is already running": "Podbye вже запущено",
+  "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye вже відкрито для цього облікового запису Windows. Скористайтеся тим вікном або його значком в області сповіщень."
 }

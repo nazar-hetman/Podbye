@@ -95,6 +95,7 @@ class PodbyeWindow(QMainWindow):
         self._force_quit = False        # set by the tray "Quit" action
         self._shutting_down = False
         self._in_background = False     # window hidden, work continuing in tray
+        self.instance_guard = None      # set by main(): app/single_instance.py
         self._tray_intro_shown = False  # one-time "still running" balloon
         self._bg_done_notified = False  # completion notice fired for this stint
         self._pending_lang = None       # deferred UI language (set mid-analysis)
@@ -871,6 +872,18 @@ class PodbyeWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def bring_to_front(self):
+        """Another copy of Podbye was started: show this one instead."""
+        if getattr(self, "_shutting_down", False):
+            return
+        if self._in_background or not self.isVisible():
+            self._restore_from_tray()
+            return
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.raise_()
+        self.activateWindow()
+
     def _quit_from_tray(self):
         """Tray 'Quit' — force a real shutdown via closeEvent."""
         self._force_quit = True
@@ -887,6 +900,8 @@ class PodbyeWindow(QMainWindow):
         if getattr(self, "_shutting_down", False):
             return
         self._shutting_down = True
+        if self.instance_guard is not None:
+            self.instance_guard.stop_listening()
         self._stop_pending_language_poll()
         begin_contents_shutdown(self)
         if self._scan_state.is_running:
@@ -1108,10 +1123,35 @@ def main():
     font.setHintingPreference(QFont.PreferFullHinting)
     app.setFont(font)
 
+    # One Podbye per Windows profile: a second copy would write the same
+    # History and session files. It brings the first one forward instead.
+    from app.single_instance import NO_ANSWER, START, InstanceGuard
+    guard = InstanceGuard()
+    turn = guard.begin()
+    if turn == NO_ANSWER:
+        from PySide6.QtWidgets import QMessageBox
+        try:
+            init_language(SettingsStore())
+        except Exception:
+            pass
+        QMessageBox.information(
+            None, tr("Podbye is already running"),
+            tr("Podbye is already open for this Windows account. Use that "
+               "window, or its icon in the notification area."))
+    if turn != START:
+        sys.exit(0)
+
     window = PodbyeWindow()
+    window.instance_guard = guard
+    try:
+        guard.listen(window.bring_to_front)
+    except Exception:
+        pass        # a later copy then says Podbye is running instead
     window.show()
 
-    sys.exit(app.exec())
+    code = app.exec()
+    guard.release()
+    sys.exit(code)
 
 
 if __name__ == "__main__":

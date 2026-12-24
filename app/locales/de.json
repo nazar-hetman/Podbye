@@ -1748,5 +1748,7 @@
   "at least {n} files · {size}": "Dateien: mindestens {n} · {size}",
   "You excluded it from cleanup": "Von Ihnen von der Bereinigung ausgeschlossen",
   "Listed as a separate item": "Als eigenes Element aufgeführt",
-  "Some files in {name} fit on their own. Choose which ones to move; everything else stays.": "Einige Dateien in {name} passen einzeln. Wählen Sie, welche verschoben werden; alles andere bleibt."
+  "Some files in {name} fit on their own. Choose which ones to move; everything else stays.": "Einige Dateien in {name} passen einzeln. Wählen Sie, welche verschoben werden; alles andere bleibt.",
+  "Podbye is already running": "Podbye läuft bereits",
+  "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye ist für dieses Windows-Konto bereits geöffnet. Verwenden Sie dieses Fenster oder sein Symbol im Infobereich."
 }
