@@ -15,10 +15,12 @@ import pytest
 
 from PySide6.QtCore import QCoreApplication, QEvent
 
+from app.models import finding_case
 from app.screens.findings_dashboard import (
     CategoryDetailView, _detected_as_text, _detection_confidence_text,
     _why_lines,
 )
+from app.services import uninstall_lookup
 
 
 def _entity(**over):
@@ -89,13 +91,20 @@ def test_a_promoted_file_says_what_kind_of_file_it_is():
 
 # ── both are on screen, apart ─────────────────────────────────────
 
-def test_the_inspector_shows_them_as_separate_rows(view):
+@pytest.mark.parametrize("uninstaller", ["", "E:/Steam/uninstall.exe"])
+def test_the_inspector_shows_them_as_separate_rows(view, monkeypatch, uninstaller):
+    # Set here, not read from this PC: it may have a real E:/Steam.
+    monkeypatch.setattr(uninstall_lookup, "installed_entries", lambda: [])
+    monkeypatch.setattr(finding_case, "own_uninstaller", lambda _path: uninstaller)
     view.set_category("Applications", [_entity()])
     view._show_detail_sidebar(_entity())
     panel = view._right_sidebar.detail_widget
 
     assert panel._kind_lbl.text() == "Portable Application"
     assert panel._rec_status_lbl.text().startswith("Identified: strong")
-    # The Why block gives the reason; the method is what the button says.
+    # The Why block gives the reason; the method is what the button says. A
+    # program with an uninstaller of its own is not removed by its folder.
     assert panel._rec_text_lbl.text()
-    assert "Recycle Bin" in panel._btn_recycle.text()
+    assert panel._btn_recycle.isHidden() == bool(uninstaller)
+    if not uninstaller:
+        assert panel._btn_recycle.text() == "Remove program folder… · 171.0 GB"
