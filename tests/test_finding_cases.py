@@ -164,7 +164,7 @@ def view(qapp, monkeypatch):
     v._app_index_cache = {}
     v.resize(1400, 900)
     v.cleaned = []
-    monkeypatch.setattr(v, "_run_cleanup", lambda items: v.cleaned.append(items) or False)
+    monkeypatch.setattr(v, "_run_cleanup", lambda items, **kwargs: v.cleaned.append(items) or False)
     yield v
     v.stop_background_work()
     v.close()

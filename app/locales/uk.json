@@ -1996,5 +1996,8 @@
   "Select what fits": "Вибрати те, що вміститься",
   "Only verified files are listed. Unselected files stay.": "У списку лише перевірені файли. Невибрані залишаться.",
   "Bin limit: {size}": "Ліміт кошика: {size}",
-  "No verified files. Scan again.": "Немає перевірених файлів. Повторіть сканування."
+  "No verified files. Scan again.": "Немає перевірених файлів. Повторіть сканування.",
+  "Select by risk…": "Вибрати за ризиком…",
+  "Review selection…": "Перевірити вибір…",
+  "Add {n} matching items rated {risk}? Check the selection before cleanup.": "Додати відповідні елементи ({n}) з оцінкою «{risk}»? Перевірте вибір перед очищенням."
 }

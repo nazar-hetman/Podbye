@@ -1739,5 +1739,8 @@
   "Select what fits": "Seleccionar lo que quepa",
   "Only verified files are listed. Unselected files stay.": "Solo se muestran archivos verificados. Los demás se conservarán.",
   "Bin limit: {size}": "Límite de la Papelera: {size}",
-  "No verified files. Scan again.": "No hay archivos verificados. Vuelve a analizar."
+  "No verified files. Scan again.": "No hay archivos verificados. Vuelve a analizar.",
+  "Select by risk…": "Elegir por riesgo…",
+  "Review selection…": "Revisar selección…",
+  "Add {n} matching items rated {risk}? Check the selection before cleanup.": "¿Añadir los {n} elementos coincidentes de nivel «{risk}»? Revisa la selección antes de limpiar."
 }

@@ -1999,5 +1999,8 @@
   "Select what fits": "Sélectionner selon la capacité",
   "Only verified files are listed. Unselected files stay.": "Seuls les fichiers vérifiés sont affichés. Les autres sont conservés.",
   "Bin limit: {size}": "Limite de la Corbeille : {size}",
-  "No verified files. Scan again.": "Aucun fichier vérifié. Relancez l’analyse."
+  "No verified files. Scan again.": "Aucun fichier vérifié. Relancez l’analyse.",
+  "Select by risk…": "Sélection par risque…",
+  "Review selection…": "Vérifier la sélection…",
+  "Add {n} matching items rated {risk}? Check the selection before cleanup.": "Ajouter les éléments correspondants ({n}) de niveau « {risk} » ? Vérifiez la sélection avant le nettoyage."
 }

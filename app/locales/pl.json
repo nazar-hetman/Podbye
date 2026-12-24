@@ -1748,5 +1748,8 @@
   "Select what fits": "Wybierz tyle, ile się zmieści",
   "Only verified files are listed. Unselected files stay.": "Na liście są tylko sprawdzone pliki. Niewybrane pozostaną na dysku.",
   "Bin limit: {size}": "Limit Kosza: {size}",
-  "No verified files. Scan again.": "Brak zweryfikowanych plików. Skanuj ponownie."
+  "No verified files. Scan again.": "Brak zweryfikowanych plików. Skanuj ponownie.",
+  "Select by risk…": "Wybór wg ryzyka…",
+  "Review selection…": "Sprawdź wybór…",
+  "Add {n} matching items rated {risk}? Check the selection before cleanup.": "Dodać pasujące elementy ({n}) z oceną „{risk}”? Sprawdź wybór przed czyszczeniem."
 }

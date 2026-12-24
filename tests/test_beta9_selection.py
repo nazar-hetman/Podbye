@@ -1,7 +1,27 @@
 """Non-destructive checks of selection, consent and verified previews."""
 
+from PySide6.QtWidgets import QMessageBox
+
 from app.models.deletion_scope import file_paths_of
 from app.screens.findings_dashboard import CategoryDetailView
+
+
+def test_explicit_bulk_is_filtered_and_cancel_is_safe(qapp, monkeypatch):
+    view = CategoryDetailView()
+    items = [dict(path=f"E:/test/{i}", name=f"item {i}", entity_type="archive_group",
+                  risk=risk, size_bytes=123) for i, risk in enumerate(
+                      ("Optional", "Review", "Safe", "Protected"))]
+    view.set_category("Archives", items)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
+    view._select_risk("Review")
+    assert not view._model.checked_entities()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    view._select_risk("Optional")
+    assert [e["risk"] for e in view._model.checked_entities()] == ["Optional"]
+    view._select_risk("Review")
+    assert {e["risk"] for e in view._model.checked_entities()} == {"Optional", "Review"}
+    assert "Recycle Bin" not in view._btn_clean.text()
+    view.close()
 
 
 def test_folder_selection_intersects_scan_and_excludes_nested(tmp_path):

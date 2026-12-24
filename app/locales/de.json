@@ -1724,5 +1724,8 @@
   "Select what fits": "Passende auswählen",
   "Only verified files are listed. Unselected files stay.": "Nur geprüfte Dateien werden angezeigt. Nicht ausgewählte bleiben erhalten.",
   "Bin limit: {size}": "Papierkorblimit: {size}",
-  "No verified files. Scan again.": "Keine geprüften Dateien. Erneut scannen."
+  "No verified files. Scan again.": "Keine geprüften Dateien. Erneut scannen.",
+  "Select by risk…": "Nach Risiko wählen…",
+  "Review selection…": "Auswahl prüfen…",
+  "Add {n} matching items rated {risk}? Check the selection before cleanup.": "{n} passende Elemente der Stufe „{risk}“ hinzufügen? Prüfen Sie die Auswahl vor der Bereinigung."
 }

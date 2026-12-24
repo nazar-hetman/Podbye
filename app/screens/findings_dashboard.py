@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QTextEdit, QFrame, QMessageBox,
     QScrollArea, QGridLayout, QAbstractItemView, QHeaderView,
     QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QTreeWidget,
-    QTreeWidgetItem
+    QTreeWidgetItem, QMenu
 )
 from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
@@ -5165,6 +5165,19 @@ class CategoryDetailView(QFrame):
         self._btn_select_all.clicked.connect(self._select_all_visible)
         self._btn_select_all.setVisible(False)
         sel_bar.addWidget(self._btn_select_all)
+        self._select_by_risk = QPushButton(tr("Select by risk…"))
+        self._select_by_risk.setObjectName("Subtle")
+        self._select_by_risk.setStyleSheet("font-size: 10px; padding: 2px 8px;")
+        menu = QMenu(self._select_by_risk)
+        menu.setObjectName("SelectByRisk")
+        self._risk_actions = {}
+        for risk in ("Safe", "Optional", "Review"):
+            action = menu.addAction(tr(risk))
+            action.triggered.connect(lambda checked=False, tier=risk: self._select_risk(tier))
+            self._risk_actions[risk] = action
+        menu.aboutToShow.connect(self._refresh_select_all_label)
+        self._select_by_risk.setMenu(menu)
+        sel_bar.addWidget(self._select_by_risk)
 
         self._btn_clear_sel = QPushButton(tr("Clear"))
         self._btn_clear_sel.setObjectName("Subtle")
@@ -5174,7 +5187,7 @@ class CategoryDetailView(QFrame):
         self._btn_clear_sel.setVisible(False)
         sel_bar.addWidget(self._btn_clear_sel)
 
-        self._btn_clean = QPushButton(tr("Move selected to Recycle Bin"))
+        self._btn_clean = QPushButton(tr("Review selection…"))
         self._btn_clean.setObjectName("Primary")
         self._btn_clean.setStyleSheet("font-size: 11px; padding: 4px 14px;")
         self._btn_clean.setCursor(Qt.PointingHandCursor)
@@ -5375,7 +5388,6 @@ class CategoryDetailView(QFrame):
         self._update_selection_display()
         self._clear_detail_sidebar()
         self._btn_select_all.setVisible(category in _BULK_SELECT_CATEGORIES)
-        self._refresh_select_all_label()
 
         self._title_lbl.setText(tr(category).upper())
         self._apply_title_color()
@@ -5482,15 +5494,27 @@ class CategoryDetailView(QFrame):
         self._rebuild_entity_rows()
         self._update_footer()
 
-    def _eligible_rows(self) -> set:
-        """Every filtered row the one click may arm: what Podbye calls Safe.
+    def _selection_identity(self, rows):
+        return self._session_context, tuple(item_key(self._model.get_entity(i)) for i in sorted(rows))
 
-        "Select all 4998" sat over a list that was mostly Review, where the
-        verdict on every row says to look first. One press cannot have looked.
-        Anything else is ticked on its own row, or thing by thing. Protected
-        and kept items are out as everywhere, and Keep is read live because the
-        mark can be made after the scan that produced these rows.
-        """
+    def _select_risk(self, risk: str):
+        rows = self._eligible_rows(risk)
+        if not rows:
+            return
+        if risk != "Safe":
+            identity = self._selection_identity(rows)
+            if QMessageBox.question(
+                    self, tr("Select by risk…"),
+                    tr("Add {n} matching items rated {risk}? Check the selection before cleanup.",
+                       n=len(rows), risk=tr(risk)),
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            if rows != self._eligible_rows(risk) or identity != self._selection_identity(rows):
+                return
+        self._model.set_checked_rows(rows, True)
+
+    def _eligible_rows(self, risk="Safe") -> set:
+        """Keep one-click selection Safe. Never widen a hand-picked subset."""
         rows: set[int] = set()
         for proxy_row in range(self._proxy.rowCount()):
             src = self._proxy.mapToSource(
@@ -5498,7 +5522,8 @@ class CategoryDetailView(QFrame):
             entity = self._model.get_entity(src)
             if not entity:
                 continue
-            if (normalize_risk(entity.get("risk", "Review")) != "Safe"
+            if ((risk and normalize_risk(entity.get("risk", "Review")) != risk)
+                    or (risk in ("Optional", "Review") and self._model.is_checked(src))
                     or self._model.file_selection(src) is not None
                     or not finding_case.can_tick(entity)):
                 continue
@@ -5520,7 +5545,17 @@ class CategoryDetailView(QFrame):
 
     def _refresh_select_all_label(self):
         """Say how many the button will arm, before it is pressed."""
-        n = len(self._eligible_rows())
+        counts = dict.fromkeys(self._risk_actions, 0)
+        for src in self._eligible_rows(None):
+            risk = normalize_risk(self._model.get_entity(src).get("risk", "Review"))
+            if risk in counts and (risk == "Safe" or not self._model.is_checked(src)):
+                counts[risk] += 1
+        for risk, action in self._risk_actions.items():
+            count = counts[risk]
+            action.setText(f"{tr(risk)} ({count:,})")
+            action.setEnabled(bool(count))
+        self._select_by_risk.setVisible(self._proxy.rowCount() > 0)
+        n = counts["Safe"]
         self._btn_select_all.setText(
             tr_count("Select {n:,} safe items", n, singular="Select {n} safe item", n=n)
             if n else tr("No safe items to select"))
@@ -5926,7 +5961,7 @@ class CategoryDetailView(QFrame):
         checked = self._model.checked_entities()
         if not all(map(finding_case.can_tick, checked)):
             return              # no box leads here
-        if self._run_cleanup(checked):
+        if self._run_cleanup(checked, review=True):
             self._clear_selection_state()
 
     def _fits_the_bin(self, items: list[dict]) -> bool:
@@ -6023,7 +6058,7 @@ class CategoryDetailView(QFrame):
         if row >= 0 and finding_case.can_tick(self._model.get_entity(row)):
             self._model.set_file_selection(row, paths)
 
-    def _run_cleanup(self, items: list[dict]) -> bool:
+    def _run_cleanup(self, items: list[dict], *, review=False) -> bool:
         if not items or not self._scan_state:
             return False
         # Recycling into a bin that is midway through being emptied races the
@@ -6090,7 +6125,8 @@ class CategoryDetailView(QFrame):
             session_id=context[0],
             session_context=context,
             log_fn=_log,
-            auto_confirm=not confirm,
+            auto_confirm=(not review and not confirm and not outlook.fit
+                          and not any("cleanup_selected_paths" in item for item in items)),
             capacity_note=(in_turns_text(outlook)
                            if outlook.fit == TOGETHER_TOO_LARGE else ""),
             parent=self,
