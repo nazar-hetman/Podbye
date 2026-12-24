@@ -24,7 +24,7 @@ It runs locally, sends no telemetry and does not require an account or an AI mod
 | [Portable ZIP](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.7/Podbye-1.0.0-beta.7-windows-x64.zip) | Extract the entire folder and run `Podbye.exe`. |
 | [Release notes and checksums](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.7) | Release details, SHA-256 checksums and dependency source archives. |
 
-**Development prerelease: [1.0.0-beta.8 release candidate](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.8).** For testing only. It has not yet completed its checks on real Windows systems (see its release notes); keep using beta.7 for everyday cleanup.
+**Development prerelease: [1.0.0-beta.8](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.8).** For testing only. It has not yet completed its checks on real Windows systems (see its release notes); keep using beta.7 for everyday cleanup.
 
 Podbye is free to use for noncommercial purposes under the [PolyForm Noncommercial License 1.0.0](LICENSE).
 
@@ -44,6 +44,16 @@ The Windows builds are unsigned, so SmartScreen may show a warning. Download onl
 | Optional local AI | Ask for explanations using a local or private-LAN AI runtime. |
 
 Podbye includes four visual themes (Forest, Amber, Black and Paper) and six interface languages: English, Ukrainian, German, Spanish, French and Polish. Some technical identifiers intentionally remain in English.
+
+**Unreleased beta.9 changes.** In Findings, open a folder and use **Actions ↓**
+and **Choose files…** to select individual verified files. **Select what fits**
+chooses a subset when the folder exceeds the bin limit. **Select by risk…**
+works within the current filters and asks before adding Optional or Review items.
+**Review selection…** shows the cleanup plan. Permanent deletion always has a
+separate confirmation. Fixed exFAT, FAT, FAT32 and ReFS
+volumes use Windows' recorded path and size plus the volume and recycled size.
+This cannot distinguish a same-size replacement after the last preflight.
+[Native qualification](docs/native-qualification.md) is pending.
 
 ## Screenshots
 
