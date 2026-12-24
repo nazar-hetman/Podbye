@@ -1735,6 +1735,9 @@
   "not recyclable": "no apto para la Papelera",
   "too large for the bin": "demasiado grande para la Papelera",
   "Choose files…": "Elegir archivos…",
+  "Choose files that fit…": "Elegir archivos que quepan…",
+  "Select what fits": "Seleccionar lo que quepa",
   "Only verified files are listed. Unselected files stay.": "Solo se muestran archivos verificados. Los demás se conservarán.",
+  "Bin limit: {size}": "Límite de la Papelera: {size}",
   "No verified files. Scan again.": "No hay archivos verificados. Vuelve a analizar."
 }

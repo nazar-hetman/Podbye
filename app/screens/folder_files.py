@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListView, QPushButt
 
 from app.i18n import tr
 from app.models.deletion_scope import excluded_paths, folder_members
+from app.models.detail_actions import _drive_refusal, _policy
 from app.models.finding import _format_size
 from app.services.cleanup_engine import ScopeCaptureWorker
 
@@ -53,6 +54,16 @@ class FileChoices(QAbstractListModel):
             self.dataChanged.emit(index, index, [role])
         return True
 
+    def choose_fitting(self, limit):
+        self.checked.clear()
+        self.total = 0
+        for path in self.paths:
+            if self.total + self.sizes[path] <= limit:
+                self.checked.add(path)
+                self.total += self.sizes[path]
+        self.dataChanged.emit(self.index(0), self.index(len(self.paths) - 1),
+                              [Qt.CheckStateRole])
+
 
 class FolderFileDialog(QDialog):
     def __init__(self, item, observations, checked, parent):
@@ -72,6 +83,10 @@ class FolderFileDialog(QDialog):
         layout.addWidget(self.view)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
+        self.fit = QPushButton(tr("Select what fits"))
+        self.fit.hide()
+        self.fit.clicked.connect(self._fit)
+        buttons.addWidget(self.fit)
         buttons.addStretch()
         cancel = QPushButton(tr("Cancel"))
         cancel.clicked.connect(self.reject)
@@ -101,9 +116,25 @@ class FolderFileDialog(QDialog):
         self.files = FileChoices(self.item["path"], sizes, self.previous, self)
         self.view.setModel(self.files)
         self.files.dataChanged.connect(self._update)
+        # Capture already excluded kept descendants, so the ordinary whole-
+        # folder estimate (which defers to verification for Keep) is stale.
+        path = self.item["path"]
+        self.limit = 0
+        try:
+            policy = _policy(path)
+            if not _drive_refusal(path) and policy.refuses(sum(sizes.values())) == "too_large":
+                self.limit = policy.max_bytes
+        except OSError:
+            pass
+        self.fit.setVisible(bool(self.limit and min(sizes.values()) <= self.limit))
         self._update()
+
+    def _fit(self):
+        self.files.choose_fitting(self.limit)
 
     def _update(self):
         text = tr("{n} selected", n=len(self.files.checked)) + " · " + _format_size(self.files.total)
+        if self.limit:
+            text += " · " + tr("Bin limit: {size}", size=_format_size(self.limit))
         self.summary.setText(text + "\n" + tr("Only verified files are listed. Unselected files stay."))
         self.apply.setEnabled(bool(self.files.checked or self.previous))

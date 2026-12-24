@@ -2932,11 +2932,19 @@ class _PreallocDetailPanel(QWidget):
             parts if destructive == "parts" else [self._as_ticked(entity)]
             if destructive == "recycle" else [])
         from app.models.deletion_scope import is_folder_backed
+        from app.models.detail_actions import FOLDER_TOO_LARGE
         folder = (destructive == "recycle" and is_folder_backed(entity)
                   and entity.get("is_dir", True) and not entity.get("is_group")
                   and finding_case.can_tick(entity))
         self._choose_files.setVisible(folder)
         self._choose_files.setEnabled(not blocked)
+        if folder:
+            title = (tr("Choose files that fit…") if outlook.fit == FOLDER_TOO_LARGE
+                     else tr("Choose files…"))
+            if self._file_selection_active:
+                title += " · " + tr("{n} selected", n=len(self._checked_files))
+            self._choose_files.setToolTip("\n".join(sorted(self._checked_files)[:20]))
+            self._choose_files.setText(title)
         self._primary = primary = self._decide_primary(entity)
 
         parts_size = _format_size(sum(deletion_scope_bytes(p) for p in parts))

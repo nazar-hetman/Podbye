@@ -1992,6 +1992,9 @@
   "not recyclable": "не для Кошика",
   "too large for the bin": "завелике для Кошика",
   "Choose files…": "Вибрати файли…",
+  "Choose files that fit…": "Вибрати файли за місткістю…",
+  "Select what fits": "Вибрати те, що вміститься",
   "Only verified files are listed. Unselected files stay.": "У списку лише перевірені файли. Невибрані залишаться.",
+  "Bin limit: {size}": "Ліміт кошика: {size}",
   "No verified files. Scan again.": "Немає перевірених файлів. Повторіть сканування."
 }

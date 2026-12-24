@@ -1995,6 +1995,9 @@
   "not recyclable": "pas pour la Corbeille",
   "too large for the bin": "trop volumineux pour la Corbeille",
   "Choose files…": "Choisir des fichiers…",
+  "Choose files that fit…": "Choisir selon la capacité…",
+  "Select what fits": "Sélectionner selon la capacité",
   "Only verified files are listed. Unselected files stay.": "Seuls les fichiers vérifiés sont affichés. Les autres sont conservés.",
+  "Bin limit: {size}": "Limite de la Corbeille : {size}",
   "No verified files. Scan again.": "Aucun fichier vérifié. Relancez l’analyse."
 }

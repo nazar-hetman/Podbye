@@ -19,6 +19,27 @@ def test_folder_selection_intersects_scan_and_excludes_nested(tmp_path):
     assert not file_paths_of(item)
 
 
+def test_select_what_fits_keeps_the_rest_out_of_worker_scope(tmp_path, qapp):
+    from app.screens.folder_files import FileChoices
+    from app.screens.cleanup_dialog import _cleanup_targets_for_item
+    from app.services.cleanup_engine import CleanupWorker
+    paths = [str(tmp_path / name) for name in ("large", "a", "b", "c")]
+    sizes = dict(zip(paths, (20, 7, 7, 3)))
+    for path in paths:
+        with open(path, "wb") as f:
+            f.write(b"x" * sizes[path])
+    choices = FileChoices(str(tmp_path), sizes, [], None)
+    choices.choose_fitting(10)
+    assert choices.checked == {paths[1], paths[3]}
+    item = dict(path=str(tmp_path), entity_type="media_collection", risk="Review",
+                _folder_members=sizes, cleanup_selected_paths=list(choices.checked))
+    targets = _cleanup_targets_for_item(item)
+    assert [t["path"] for t in targets] == [paths[1], paths[3]]
+    worker = CleanupWorker([t["path"] for t in targets], selection_scopes=[item])
+    assert [worker._selection_allows(p) for p in paths] == [False, True, False, True]
+    assert not worker._selection_allows(str(tmp_path))
+
+
 def test_picker_keeps_held_nested_and_new_files_out(qapp, tmp_path, monkeypatch):
     from app.screens.folder_files import FolderFileDialog
     from app.services import cleanup_engine as engine

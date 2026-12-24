@@ -1744,6 +1744,9 @@
   "not recyclable": "nie do Kosza",
   "too large for the bin": "za duże dla Kosza",
   "Choose files…": "Wybierz pliki…",
+  "Choose files that fit…": "Wybierz pliki, które się zmieszczą…",
+  "Select what fits": "Wybierz tyle, ile się zmieści",
   "Only verified files are listed. Unselected files stay.": "Na liście są tylko sprawdzone pliki. Niewybrane pozostaną na dysku.",
+  "Bin limit: {size}": "Limit Kosza: {size}",
   "No verified files. Scan again.": "Brak zweryfikowanych plików. Skanuj ponownie."
 }
