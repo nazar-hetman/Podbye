@@ -2027,5 +2027,7 @@
   "Podbye is already running": "Podbye est déjà ouvert",
   "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye est déjà ouvert pour ce compte Windows. Utilisez cette fenêtre, ou son icône dans la zone de notification.",
   "// summary": "// résumé",
-  "Unknown publisher": "Éditeur inconnu"
+  "Unknown publisher": "Éditeur inconnu",
+  "{n} files stay because they're listed separately.": "{n} fichiers restent en place car ils sont listés séparément.",
+  "{n} files stay because they're listed separately..__one": "{n} fichier reste en place car il est listé séparément."
 }

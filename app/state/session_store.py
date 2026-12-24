@@ -767,7 +767,8 @@ def new_cleanup_record_id() -> str:
 
 def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
                         record_id: str | None = None, follow_up_of: str = "",
-                        cleaned_categories: list[dict] | None = None) -> bool:
+                        cleaned_categories: list[dict] | None = None,
+                        listed_apart_count: int = 0) -> bool:
     """Write a cleanup operation to its own cleanup_{timestamp}_{uuid}.json.
 
     Args:
@@ -781,6 +782,8 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
             its own History entry, but not another cleanup in the totals.
         cleaned_categories: Quick Cleanup's category counts and bytes from
             successful receipts. When supplied, selected items stay in details.
+        listed_apart_count: files that stayed in a selected folder because an
+            unselected row lists them. Such a run cleaned the folder in part.
     """
     ts = int(time.time())
     record_id = record_id or f"{ts}_{uuid.uuid4().hex}"
@@ -808,7 +811,7 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         failed_count=failed_count,
         skipped_count=skipped_count,
     ).state
-    if succeeded_count and skipped_count and result_state == "success":
+    if succeeded_count and (skipped_count or listed_apart_count) and result_state == "success":
         result_state = "partial"
     if getattr(result, "cancelled", False):
         result_state = "partial" if succeeded_count else "cancelled"
@@ -830,6 +833,7 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         "failed_count": failed_count,
         **skip_counts,
         "skipped_count": skipped_count,
+        "listed_apart_count": listed_apart_count,
         "outcomes": outcomes,
         "result_state": result_state,
         "items": items,

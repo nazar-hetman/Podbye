@@ -87,6 +87,37 @@ def excluded_paths(entity: dict) -> list:
     return [p for p in (entity.get("contained_paths") or []) if p and p.strip()]
 
 
+def files_listed_apart(items: list, world: list) -> int:
+    """How many files stay in the folders among *items* because a row that is
+    not among them lists them.
+
+    Counted from the rows of *world*, each file belonging to one: what a folder
+    leaves alone may be ticked as well, and then it does not stay.
+    """
+    from app.models.item_key import item_key
+
+    apart = {_norm(p) for item in items for p in excluded_paths(item)}
+    if not apart:
+        return 0
+
+    def stays(path):
+        path = _norm(path)
+        while path and path not in apart:
+            path = path.rpartition("/")[0]
+        return bool(path)
+
+    ticked = {item_key(item) for item in items}
+    count = 0
+    for row in world:
+        if row.get("entity_type") == "duplicate_group" or item_key(row) in ticked:
+            continue
+        if files := file_paths_of(row):
+            count += sum(map(stays, files))
+        elif stays(row.get("path")):
+            count += int(row.get("file_count", 0) or 0)
+    return count
+
+
 def own_bytes(entity: dict) -> int:
     """What this finding owns — the row, the total, and the deletion scope."""
     return int(entity.get("size_bytes", 0) or 0)

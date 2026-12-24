@@ -1776,5 +1776,7 @@
   "Podbye is already running": "Podbye jest już uruchomiony",
   "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye jest już otwarty na tym koncie Windows. Użyj tamtego okna albo jego ikony w obszarze powiadomień.",
   "// summary": "// podsumowanie",
-  "Unknown publisher": "Nieznany wydawca"
+  "Unknown publisher": "Nieznany wydawca",
+  "{n} files stay because they're listed separately.": "Pliki, które pozostają na miejscu, bo są wymienione osobno: {n}.",
+  "{n} files stay because they're listed separately..__one": "{n} plik pozostaje na miejscu, bo jest wymieniony osobno."
 }

@@ -1767,5 +1767,7 @@
   "Podbye is already running": "Podbye ya se está ejecutando",
   "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye ya está abierto en esta cuenta de Windows. Use esa ventana o su icono en el área de notificación.",
   "// summary": "// resumen",
-  "Unknown publisher": "Editor desconocido"
+  "Unknown publisher": "Editor desconocido",
+  "{n} files stay because they're listed separately.": "{n} archivos se quedan porque aparecen por separado.",
+  "{n} files stay because they're listed separately..__one": "{n} archivo se queda porque aparece por separado."
 }

@@ -100,6 +100,7 @@ from app.services.cleanup_result_classifier import (
     STATE_SKIPPED,
     STATE_SUCCESS,
     assess_cleanup_counts,
+    listed_apart_text,
 )
 from app.themes.theme_manager import rgba as _rgba
 from app.widgets.panels import apply_tactical_label
@@ -514,6 +515,12 @@ def _cleanup_assessment_for_history(record: dict):
             and _cleanup_skipped_count(record) > record.get("skipped_protected_count", 0)):
         assessment = replace(assessment, explanation_text=tr(
             "Nothing was removed from {label}.", label=tr("Cleanup run")))
+    apart = listed_apart_text(int(record.get("listed_apart_count", 0) or 0))
+    if apart and assessment.state == STATE_SUCCESS and stored == STATE_PARTIAL:
+        return replace(assessment, state=stored, explanation_text=apart)
+    if apart:
+        assessment = replace(assessment,
+                             explanation_text=f"{assessment.explanation_text} {apart}")
     if not stored or stored == assessment.state:
         return assessment
 

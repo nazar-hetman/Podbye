@@ -215,6 +215,13 @@ def kept_on_disk_text(refused: dict, sizes: dict, limit: int = 8) -> str:
     return "\n".join(lines)
 
 
+def listed_apart_text(count: int) -> str:
+    """Why part of a selected folder is not cleaned, or ""."""
+    return tr_count("{n} files stay because they're listed separately.", count,
+                    singular="{n} file stays because it's listed separately.",
+                    n=f"{count:,}") if count else ""
+
+
 def assess_cleanup_counts(
     *,
     succeeded_count: int,

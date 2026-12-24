@@ -4563,19 +4563,25 @@ def _enforce_disjoint_sizes(ctx: "_DetectionContext", entities: list, log_fn) ->
     nested below it, and each child is charged to exactly one ancestor. For
     A ⊃ B ⊃ C this yields A−B, B−C, C — which sums back to A.
 
-    Only subtree-backed entities take part. Loose-file buckets, installer and
-    archive groups stand for a filtered set of files rather than a folder, so
-    subtracting a nested folder from them would be meaningless.
+    Only subtree-backed entities can own, but a row that stands for files is
+    charged too: those files come off the nearest folder around them. A folder
+    named "downloads" deep inside another is opened up before the outer one is
+    claimed, so its loose files get rows of their own while the outer folder
+    still measures them. Ticking both counted them twice, and ticking only the
+    folder took files listed, and rated, separately.
     """
     def _norm(p: str) -> str:
         return p.replace("\\", "/").lower()
 
     backed = [(e, _norm(e.path)) for e in entities
               if _norm(e.path) in ctx.subtree_entity_paths]
-    if len(backed) < 2:
+    if not backed:
         return 0
 
-    adjusted = 0
+    adjusted = _charge_files_to_their_own_row(
+        entities, {norm: e for e, norm in backed},
+        lambda wanted: {norm: f.size_bytes for f in ctx.findings if not f.is_dir
+                        and (norm := _norm(f.path)) in wanted})
     for child, c_norm in backed:
         owner, owner_depth = None, -1
         for parent, p_norm in backed:
@@ -4606,6 +4612,80 @@ def _enforce_disjoint_sizes(ctx: "_DetectionContext", entities: list, log_fn) ->
         log_fn(f"[smart] disjoint sizes: {adjusted} nested entit"
                f"{'y' if adjusted == 1 else 'ies'} charged to one owner")
     return adjusted
+
+
+def separate_saved_rows(entities: list) -> int:
+    """_charge_files_to_their_own_row for a scan saved before it existed.
+
+    Without it, a reopened scan would still let a folder take files that are
+    listed, and rated, in a row of their own. A row already told apart is left
+    as it is. The files' own sizes may not have been saved; those of one row
+    lie in one folder, so the row's size is what comes off.
+    """
+    from app.models.deletion_scope import is_folder_backed
+
+    sizes = {}
+    for row in entities:
+        for index, path in enumerate(row.removable_file_paths):
+            sizes[path.replace("\\", "/").lower()] = 0 if index else row.size_bytes
+    if not sizes:
+        return 0
+    return _charge_files_to_their_own_row(
+        entities, {e.path.replace("\\", "/").lower(): e for e in entities
+                   if is_folder_backed(e.to_dict())}, lambda _: sizes)
+
+
+def _charge_files_to_their_own_row(entities: list, folders: dict, sizes_of) -> int:
+    """Take the files other rows stand for out of the folder around them.
+
+    *folders* maps a normalized path to its subtree-backed entity, and
+    *sizes_of* the normalized files to their sizes. Returns how many rows had
+    files inside one of them.
+    """
+    def _norm(p: str) -> str:
+        return p.replace("\\", "/").lower()
+
+    owners: dict = {}                   # file -> the folder entity around it
+    listed: dict = {}                   # folder -> what it already leaves alone
+    charged = 0
+    for row in entities:
+        if not row.removable_file_paths or _norm(row.path) in folders:
+            continue
+        found = False
+        for path in row.removable_file_paths:
+            above = _norm(path).rpartition("/")[0]
+            while above and above not in folders:
+                above = above.rpartition("/")[0]
+            if not above:
+                continue
+            if above not in listed:
+                listed[above] = {_norm(p) for p in folders[above].contained_paths}
+            spot = _norm(path)
+            while len(spot) > len(above) and spot not in listed[above]:
+                spot = spot.rpartition("/")[0]
+            if len(spot) <= len(above):
+                owners[_norm(path)] = (folders[above], path)
+                found = True
+        charged += found
+    if not owners:
+        return 0
+
+    sizes = sizes_of(owners)
+    for norm, (owner, path) in owners.items():
+        size = sizes.get(norm, 0)
+        owner.size_bytes = max(0, owner.size_bytes - size)
+        owner.file_count = max(0, owner.file_count - 1)
+        owner.contained_bytes += size
+        owner.contained_files += 1
+        owner.contained_paths.append(path)
+        owner.refresh_metrics()
+    for owner in {id(o): o for o, _ in owners.values() if o.removable_file_paths}.values():
+        # This one removes a list of files, not its folder, so the list is what
+        # has to let go of them. Never down to nothing: without a list it would
+        # stand for the whole folder.
+        rest = [p for p in owner.removable_file_paths if _norm(p) not in owners]
+        owner.removable_file_paths = rest or owner.removable_file_paths
+    return charged
 
 
 # A folder of projects is not a project. Measured on a real E:/ scan:

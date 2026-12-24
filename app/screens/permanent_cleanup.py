@@ -389,7 +389,10 @@ class PermanentCleanupDialog(QDialog):
                  for path, target in self._targets.items()]
         try:
             saved = save_cleanup_record(self._session_id, items, result, CleanupWorker.MODE_PERMANENT,
-                                        follow_up_of=self._follow_up_of)
+                                        follow_up_of=self._follow_up_of,
+                                        listed_apart_count=sum(
+                                            left.files for left in self._sides.remaining
+                                            if left.reason == permanent_policy.LISTED))
         except Exception:
             saved = False
         self.history_saved = saved

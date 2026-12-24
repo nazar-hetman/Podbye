@@ -190,6 +190,21 @@ def child_entities(entity: dict, everything: list,
     return kept
 
 
+def _survives(row: dict, keep: set) -> bool:
+    """True when *row* is, or stands for files that are all, in *keep*."""
+    files = file_paths_of(row)
+    return (_norm(row.get("path", "")) in keep
+            or bool(files) and all(_norm(p) in keep for p in files))
+
+
+def findings_kept(paths, everything: list) -> int:
+    """How many findings *paths* belong to: a bucket is one, however many
+    files it names."""
+    keep = {_norm(p) for p in paths if p}
+    return len(keep) - sum(len(files) - 1 for row in everything
+                           if len(files := file_paths_of(row)) > 1 and _survives(row, keep))
+
+
 def items_summary(entity: dict, everything: list, exclude=None,
                   restrict_to=None, total_bytes=None,
                   max_depth: int | None = MAX_ITEM_DEPTH) -> Contents:
@@ -215,12 +230,10 @@ def items_summary(entity: dict, everything: list, exclude=None,
         # depth — "6 items · 8.7 GB" above "13 finding(s) … will be kept
         # (12.5 GB)", two numbers for one idea, fifteen pixels apart.
         #
-        # It also stops the section promising to keep something it will not:
-        # a nested *bucket* stands for files inside this folder and goes with
-        # it, so it is not one of the survivors and does not belong in a list
-        # of them.
+        # A nested *bucket* survives by its files: its path is only the folder
+        # they sit in.
         keep = {_norm(p) for p in restrict_to if p}
-        children = [c for c in children if _norm(c.get("path", "")) in keep]
+        children = [c for c in children if _survives(c, keep)]
     if exclude:
         skip = {_norm(p) for p in exclude if p}
         children = [c for c in children if _norm(c.get("path", "")) not in skip]
@@ -238,7 +251,8 @@ def items_summary(entity: dict, everything: list, exclude=None,
     summed = sum(r.size_bytes for r in rows)
     # The rows stop at MAX_ITEM_DEPTH and the total does not, so a project with
     # 132 findings read "1 items · 202 MB" above one row of 94 KB.
-    deeper = len(keep) - len(children) if restrict_to is not None and not exclude else 0
+    deeper = (findings_kept(restrict_to, everything) - len(children)
+              if restrict_to is not None and not exclude else 0)
     if deeper > 0 and total_bytes is not None and total_bytes > summed:
         rows.append(ContentRow(
             label=tr_count("{n} more, deeper inside", deeper,

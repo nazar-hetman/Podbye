@@ -2839,6 +2839,7 @@ class _PreallocDetailPanel(QWidget):
         """
         from app.models.deletion_scope import (
             contained_bytes, excluded_paths, keeps_something_inside)
+        from app.models.entity_contents import findings_kept
 
         lbl = getattr(self, "_scope_lbl", None)
         if lbl is None:
@@ -2852,7 +2853,8 @@ class _PreallocDetailPanel(QWidget):
         lbl.setText(tr(
             "{n} finding(s) inside are listed separately and will be kept "
             "({size}).",
-            n=len(excluded_paths(entity)),
+            n=findings_kept(excluded_paths(entity),
+                            self._entities_cb() if self._entities_cb else []),
             size=_format_size(contained_bytes(entity))))
         lbl.setVisible(True)
 

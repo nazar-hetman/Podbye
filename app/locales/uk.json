@@ -2024,5 +2024,7 @@
   "Podbye is already running": "Podbye вже запущено",
   "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye вже відкрито для цього облікового запису Windows. Скористайтеся тим вікном або його значком в області сповіщень.",
   "// summary": "// підсумок",
-  "Unknown publisher": "Невідомий видавець"
+  "Unknown publisher": "Невідомий видавець",
+  "{n} files stay because they're listed separately.": "Файлів залишається на місці, бо вони показані окремо: {n}.",
+  "{n} files stay because they're listed separately..__one": "{n} файл залишається на місці, бо він показаний окремо."
 }

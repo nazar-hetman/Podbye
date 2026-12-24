@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from app.widgets.controls import ElidedLabel, TacticalCheckBox
 from app.models.finding import _format_size
-from app.models.deletion_scope import deletion_scope_bytes
+from app.models.deletion_scope import deletion_scope_bytes, files_listed_apart
 from app.models.duplicate_copies import inspection_only
 from app.models.risk import (
     is_protected, normalize_risk, risk_fg as _risk_fg, risk_sort_index,
@@ -33,7 +33,7 @@ from app.services.cleanup_engine import (
     SCOPE_REASONS, CleanupWorker, ScopeCaptureWorker, capture_cleanup_scope_inline,
     count_verification_failures)
 from app.services.keep_list import is_kept
-from app.services.cleanup_result_classifier import assess_cleanup_counts
+from app.services.cleanup_result_classifier import assess_cleanup_counts, listed_apart_text
 
 
 # How many target paths the plan lists before it says "and N more". The list
@@ -270,6 +270,9 @@ class CleanupConfirmDialog(QDialog):
         self._cloud = [t for t in all_targets if t.get("cloud_sync_provider")]
         self._cloud_ack = False
 
+        # What a ticked folder leaves because a row that is not ticked lists it.
+        rows = getattr(scan_state, "entities_as_dicts", None)
+        self._apart = files_listed_apart(items, rows() if rows else [])
         self._excludes = {f["path"]: list(f["cleanup_exclude_paths"])
                           for f in all_targets if f.get("cleanup_exclude_paths")}
         # Fingerprinted off the UI thread: a large folder can take a while,
@@ -364,6 +367,13 @@ class CleanupConfirmDialog(QDialog):
         self._sub_lbl.setStyleSheet("font-size: 12px; margin-bottom: 14px;")
         self._sub_lbl.setWordWrap(True)
         root.addWidget(self._sub_lbl)
+
+        if self._apart:
+            apart_lbl = QLabel(listed_apart_text(self._apart))
+            apart_lbl.setStyleSheet("font-size: 12px; margin-bottom: 10px;")
+            apart_lbl.setWordWrap(True)
+            root.addWidget(apart_lbl)
+            self._confirm_only.append(apart_lbl)
 
         self._scope_lbl = QLabel("")
         self._scope_lbl.setObjectName("Dim")
@@ -1124,7 +1134,10 @@ class CleanupConfirmDialog(QDialog):
                       "Podbye, or saved in compact form after a large scan, do "
                       "not include the file checks cleanup needs. Scan again, "
                       "then clean up from the new results.")
-        elif reasons & {"not_checked", "changed"}:
+        elif reasons & {"not_checked", "changed"} or not reasons and any(
+                not os.path.lexists(path) for paths in self._excludes.values() for path in paths):
+            # Or something listed separately inside a folder is gone: then the
+            # folder is not as it was scanned, and none of it is touched.
             # Results that do carry file checks: blaming an earlier version
             # here was wrong. Live caches are the usual case.
             text = tr("None of these files still match the scan, so nothing can be "
@@ -1139,6 +1152,8 @@ class CleanupConfirmDialog(QDialog):
         else:
             text = tr("This selection contains no files. Folders stay in place, "
                       "so there is nothing to move.")
+            if self._apart:
+                text = listed_apart_text(self._apart)
         self.setWindowTitle(tr("Nothing to move"))
         self._header_lbl.setText(tr("Nothing to move"))
         self._sub_lbl.setText(tr("Nothing in this selection can be moved to the Recycle Bin."))
@@ -1340,6 +1355,7 @@ class CleanupConfirmDialog(QDialog):
                 result=result,
                 mode=CleanupWorker.MODE_RECYCLE,
                 record_id=self._record_id,
+                listed_apart_count=self._apart,
             )
         except Exception:
             history_saved = False
@@ -1474,6 +1490,8 @@ class CleanupConfirmDialog(QDialog):
             parts.append(tr("Cleanup stopped. Items already moved remain in the Recycle Bin."))
         else:
             parts.append(assessment.explanation_text)
+        if self._apart and recycled:
+            parts.append(listed_apart_text(self._apart))
         if getattr(result, "retained_folders", ()):
             parts.append(tr("Only files go to the Recycle Bin. Folders stay in place."))
         self._result_notes = parts
