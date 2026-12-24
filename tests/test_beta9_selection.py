@@ -1,4 +1,5 @@
 """Non-destructive checks of selection, consent and verified previews."""
+import os
 
 from PySide6.QtWidgets import QMessageBox
 
@@ -37,6 +38,22 @@ def test_folder_selection_intersects_scan_and_excludes_nested(tmp_path):
     assert file_paths_of(item) == [str(files[1])]
     item["cleanup_selected_paths"] = []
     assert not file_paths_of(item)
+
+
+def test_capacity_forecast_uses_verified_sizes_and_per_drive_budget(monkeypatch):
+    from app.models.detail_actions import recycle_forecast
+    from app.services.cleanup_engine import ScopeCapture, ApprovedFile
+    from app.services.recycle_bin import RecyclePolicy
+    from app.models import detail_actions
+    monkeypatch.setattr(detail_actions, "_policy", lambda p: RecyclePolicy(False, 10))
+    capture = ScopeCapture()
+    for name, sizes in (("folder", [12, 2]), ("a", [7]), ("b", [7]), ("c", [3])):
+        path = os.path.abspath(name)
+        capture.files[path] = tuple(ApprovedFile(os.path.join(path, str(i)), b"s", size)
+                                    for i, size in enumerate(sizes))
+    result = recycle_forecast(capture, list(capture.files))
+    assert (result.count, result.size) == (2, 10)
+    assert [os.path.basename(p) for p in result.left] == ["folder", "b"]
 
 
 def test_select_what_fits_keeps_the_rest_out_of_worker_scope(tmp_path, qapp):

@@ -267,6 +267,7 @@ class ScopeCapture(dict):
         self.files: dict[str, tuple[ApprovedFile, ...]] = {}
         self.omitted: dict[str, tuple[str, ...]] = {}
         self.folders: set[str] = set()
+        self.origins: dict[str, str] = {}  # carved targets still share one folder quota
         self.file_count = self.file_bytes = 0
         self.cloud_roots = {}
         self.cancelled = False
@@ -279,6 +280,7 @@ class ScopeCapture(dict):
         frozen.files = self.files.copy()
         frozen.omitted = self.omitted.copy()
         frozen.folders = self.folders.copy()
+        frozen.origins = self.origins.copy()
         frozen.file_count, frozen.file_bytes = self.file_count, self.file_bytes
         frozen.cloud_roots = self.cloud_roots.copy()
         frozen.cancelled = self.cancelled
@@ -359,6 +361,7 @@ def capture_cleanup_scope(paths: list, exclude_by_path: dict | None = None, *,
                 tokens.reasons[key] = reason
             else:
                 tokens.files[key] = tuple(group)
+                tokens.origins[key] = _scope_key(path)
                 if not group or group[0].path != key:
                     tokens.folders.add(key)
     if observations is not None and not tokens.cancelled:

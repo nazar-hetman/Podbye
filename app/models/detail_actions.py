@@ -195,6 +195,60 @@ def bin_outlook(entity: dict) -> BinOutlook:
     return BinOutlook()
 
 
+@dataclass(frozen=True)
+class RecycleForecast:
+    count: int
+    size: int
+    sizes: dict
+    left: dict
+
+    def headline(self):
+        from app.i18n import tr_count
+        from app.models.finding import _format_size
+        return tr_count("Fits current bin limits · {n} files · {size}", self.count,
+                        singular="Fits current bin limits · {n} file · {size}",
+                        n=self.count, size=_format_size(self.size))
+
+    def warning(self):
+        from app.i18n import tr
+        return tr("Outside current bin limits or unavailable: {n}. "
+                  "Podbye checks again before moving each file.", n=len(self.left))
+
+
+def recycle_forecast(capture, paths):
+    """Estimate in submission order. Execution still checks live policy per file."""
+    members, seen = {}, set()
+    for key, group in capture.files.items():
+        root = capture.origins.get(key, key)
+        bucket = members.setdefault(root, [])
+        for f in group:
+            if f.path not in seen:
+                bucket.append(f)
+                seen.add(f.path)
+    count = total = 0
+    sizes, left, policies, used = {}, {}, {}, {}
+    for path in dict.fromkeys(map(os.path.abspath, paths)):
+        files = members.get(path)
+        if not files:
+            continue
+        size = sizes[path] = sum(f.size for f in files)
+        drive = os.path.splitdrive(path)[0].lower()
+        if drive not in policies:
+            try:
+                policies[drive] = None if _drive_refusal(path) else _policy(path)
+            except Exception:
+                policies[drive] = None
+        policy = policies[drive]
+        proposed = used.get(drive, 0) + size
+        if policy is None or policy.refuses(proposed):
+            left[path] = size
+            continue
+        used[drive] = proposed
+        total += size
+        count += len(files)
+    return RecycleForecast(count, total, sizes, left)
+
+
 def together_outlook(items: list) -> BinOutlook:
     """Whether *items* fit their Recycle Bins when they go one after another.
 

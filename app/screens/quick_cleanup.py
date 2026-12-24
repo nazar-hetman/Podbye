@@ -1392,7 +1392,9 @@ class QuickCleanupScreen(QWidget):
             self._progress_lbl.setText(tr("It was not verified before the cleanup was confirmed. Scan again and retry."))
             self._progress_lbl.setVisible(True)
             return
-        if (store is None or store.get("confirm_risky_cleanup", True)
+        from app.models.detail_actions import recycle_forecast
+        forecast = recycle_forecast(approved_scope, all_paths)
+        if (store is None or store.get("confirm_risky_cleanup", True) or forecast.left
                 or (verified_scan and (approved_scope.folders or approved_scope.reasons))):
             dialog = QMessageBox(self)
             dialog.setWindowTitle(tr("Confirm Cleanup"))
@@ -1400,7 +1402,7 @@ class QuickCleanupScreen(QWidget):
             target_count = approved_scope.file_count if verified_scan else len(all_paths)
             target_size = (approved_scope.file_bytes if verified_scan
                            else sum(cat.size_bytes for _, cat in plan))
-            dialog.setText(tr_count(
+            dialog.setText(forecast.headline() if forecast.left else tr_count(
                 "{n} items · {size} will be sent to the Recycle Bin", target_count,
                 singular="{n} item · {size} will be sent to the Recycle Bin",
                 n=target_count, size=_format_size(target_size)))
@@ -1422,10 +1424,14 @@ class QuickCleanupScreen(QWidget):
                     "{n} item(s) could not be verified and will be left in place. "
                     "Each is listed with its reason after the cleanup.",
                     len(approved_scope.reasons), n=len(approved_scope.reasons))
+            if forecast.left:
+                info += "\n\n" + forecast.warning()
             if note := _capacity_note(self._item_sizes):
                 info += "\n\n" + note
             dialog.setInformativeText(info)
-            dialog.setDetailedText("\n".join(all_paths))
+            dialog.setDetailedText("\n".join(
+                f"{path} · {tr('Does not fit')}" if os.path.abspath(path) in forecast.left else path
+                for path in all_paths))
             move = dialog.addButton(tr("Move to Recycle Bin"), QMessageBox.AcceptRole)
             move.setMinimumWidth(180)
             cancel = dialog.addButton(QMessageBox.Cancel)

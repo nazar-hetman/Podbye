@@ -40,10 +40,10 @@ _NAMED = 4      # items whose reason to keep is spelled out before "+n more"
 def _advice(targets: dict, items: list) -> str:
     """Which of *targets* Podbye advises keeping and why, or ""."""
     from app.models.bottom_line import keep_advice
-    from app.models.deletion_scope import covers
+    from app.models.deletion_scope import coverage
     chosen, keep = 0, {}
     for index, item in enumerate(items):
-        paths = [path for path in targets if covers(item, path)]
+        paths = list(filter(coverage(item), targets))
         chosen += bool(paths)
         why = next(filter(None, (keep_advice(item, path) for path in paths)), "")
         if why:

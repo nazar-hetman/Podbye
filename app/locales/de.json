@@ -1727,5 +1727,9 @@
   "No verified files. Scan again.": "Keine geprüften Dateien. Erneut scannen.",
   "Select by risk…": "Nach Risiko wählen…",
   "Review selection…": "Auswahl prüfen…",
-  "Add {n} matching items rated {risk}? Check the selection before cleanup.": "{n} passende Elemente der Stufe „{risk}“ hinzufügen? Prüfen Sie die Auswahl vor der Bereinigung."
+  "Add {n} matching items rated {risk}? Check the selection before cleanup.": "{n} passende Elemente der Stufe „{risk}“ hinzufügen? Prüfen Sie die Auswahl vor der Bereinigung.",
+  "Move the files in {path} ({size}) to the Recycle Bin? The folder stays.": "Dateien aus {path} ({size}) in den Papierkorb verschieben? Der Ordner bleibt erhalten.",
+  "Fits current bin limits · {n} files · {size}": "Passt in den Papierkorb · Dateien: {n} · {size}",
+  "Outside current bin limits or unavailable: {n}. Podbye checks again before moving each file.": "Zu groß oder nicht verfügbar: {n}. Podbye prüft jede Datei vor dem Verschieben erneut.",
+  "Does not fit": "Passt nicht"
 }

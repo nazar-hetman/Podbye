@@ -3065,7 +3065,7 @@ class _PreallocDetailPanel(QWidget):
 
         if destructive == "folder":
             does = finding_case.folder_removal_note(entity) + " " + tr(
-                "Podbye asks first, then moves the folder to the Recycle Bin.")
+                "Only files go to the Recycle Bin, and each is checked first. Folders stay in place.")
         elif entity.get("_folder_members") and self._checked_files:
             does = tr("Only these files are removed — the folder they are in stays.") + " " + in_bin
         elif finding_case.is_store_data(entity):
@@ -5992,7 +5992,7 @@ class CategoryDetailView(QFrame):
         """Name the folder, its size and what removing it does not undo."""
         return QMessageBox.question(
             self, tr("Remove program folder"),
-            tr("Move the folder {path} ({size}) to the Recycle Bin?",
+            tr("Move the files in {path} ({size}) to the Recycle Bin? The folder stays.",
                path=os.path.normpath(entity.get("path", "")),
                size=_format_size(deletion_scope_bytes(entity)))
             + "\n\n" + finding_case.folder_removal_note(entity),

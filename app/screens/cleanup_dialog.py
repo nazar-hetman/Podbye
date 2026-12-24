@@ -490,6 +490,7 @@ class CleanupConfirmDialog(QDialog):
         # items showed four counts and a partial list. Reported as: it is
         # unclear what exactly he is deleting. Every path that will be touched
         # is here, riskiest first.
+        self._preview_rows = []
         preview = sorted(
             self._armed_targets(),
             key=lambda t: (-risk_sort_index(normalize_risk(t.get("risk"))),
@@ -528,6 +529,8 @@ class CleanupConfirmDialog(QDialog):
                     f"{tr(normalize_risk(f.get('risk')))}   {path}"
                     f"   ·   {_preview_size([f], lambda items: items[0].get('size_bytes', 0))}"
                 )
+                if self._observations is not None:
+                    row_line = f"{tr(normalize_risk(f.get('risk')))}   {path}"
                 row_lbl = ElidedLabel(row_line, mode=Qt.ElideMiddle)
                 # Stated explicitly, so it is there whether or not the line was
                 # cut. Elsewhere a label offers its text on hover only when it
@@ -536,6 +539,7 @@ class CleanupConfirmDialog(QDialog):
                 # from, and being able to check the exact path of every row the
                 # same way, without judging first whether it looks truncated,
                 # is worth the redundancy.
+                self._preview_rows.append((f, row_lbl))
                 row_lbl.setToolTip(row_line)
                 row_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 10px;")
                 c_layout.addWidget(row_lbl)
@@ -947,6 +951,9 @@ class CleanupConfirmDialog(QDialog):
         # folder takes the nested rows subtracted from it as well. This screen
         # is the last thing shown before anything is destroyed, so it states
         # the scope, and counts a nested selection once rather than twice.
+        if self._observations is not None and self._approved_scope is None:
+            self._sub_lbl.setText(tr("Checking what will be removed…"))
+            return
         if not armed:
             self._sub_lbl.setText(tr("Nothing to remove."))
             return
@@ -994,7 +1001,21 @@ class CleanupConfirmDialog(QDialog):
             self._show_nothing_eligible(capture)
             return
         if self._observations is not None:
-            self._sub_lbl.setText(tr_count(
+            from app.models.detail_actions import recycle_forecast
+            forecast = recycle_forecast(capture, [t["path"] for t in self._armed_targets()])
+            for target, label in self._preview_rows:
+                key = os.path.abspath(target["path"])
+                size = (_format_size(forecast.sizes[key]) if key in forecast.sizes
+                        else tr("Size unknown"))
+                if key in forecast.left:
+                    size += " · " + tr("Does not fit")
+                line = f"{tr(normalize_risk(target.get('risk')))}   {target['path']}   ·   {size}"
+                label.setText(line)
+                label.setToolTip(line)
+            if forecast.left:
+                self._capacity_lbl.setText((forecast.warning() + " " + self._capacity_note).strip())
+                self._capacity_lbl.show()
+            self._sub_lbl.setText(forecast.headline() if forecast.left else tr_count(
                 "{n} items · {size} will be sent to the Recycle Bin", capture.file_count,
                 singular="{n} item · {size} will be sent to the Recycle Bin",
                 n=capture.file_count, size=_format_size(capture.file_bytes)))
