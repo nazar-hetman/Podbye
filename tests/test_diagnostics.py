@@ -128,7 +128,9 @@ def test_a_normal_exit_marks_the_log_for_removal(logdir):
     diagnostics.uninstall()
     assert path.read_text(encoding="utf-8").rstrip().endswith("=== exited normally")
     diagnostics.install(logdir)
-    assert path not in _logs(logdir)
+    # By content, not name: a new log made in the same millisecond has the old one's.
+    [left] = _logs(logdir)
+    assert "exited normally" not in left.read_text(encoding="utf-8")
 
 
 def test_an_unusable_folder_never_stops_the_app(tmp_path):
