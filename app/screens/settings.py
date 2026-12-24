@@ -1201,7 +1201,7 @@ class SettingsScreen(QWidget):
         self._close_behavior_combo.addItem(tr("Ask me each time"), "ask")
         self._close_behavior_combo.addItem(tr("Keep running in background"), "background")
         self._close_behavior_combo.addItem(tr("Quit and stop the work"), "quit")
-        self._close_behavior_combo.setFixedWidth(220)
+        self._close_behavior_combo.setFixedWidth(300)      # the longest choice, in Spanish
         self._apply_combo_style(self._close_behavior_combo)
         self._close_behavior_combo.currentIndexChanged.connect(
             lambda _: self._save_value(
@@ -1379,7 +1379,7 @@ class SettingsScreen(QWidget):
         self._btn_refresh_models = QPushButton(tr("Refresh"))
         self._btn_refresh_models.setObjectName("Ghost")
         self._btn_refresh_models.setCursor(Qt.PointingHandCursor)
-        self._btn_refresh_models.setFixedWidth(_ACTION_COL_WIDTH)
+        self._btn_refresh_models.setMinimumWidth(_ACTION_COL_WIDTH)
         self._btn_refresh_models.setMinimumHeight(_ACTION_HEIGHT)
         self._btn_refresh_models.clicked.connect(self._test_connection)
         lib_h.addWidget(self._btn_refresh_models)

@@ -1284,7 +1284,8 @@ class QuickCleanupScreen(QWidget):
         else:
             self._info_rows["duration"].setText("—")
 
-        self._wc_sub.setText(tr("// scanning") if self._state == _SCANNING else "// summary")
+        self._wc_sub.setText(tr("// scanning") if self._state == _SCANNING
+                             else tr("// summary"))
 
         from app.services import bin_emptier
         if bin_emptier.is_emptying() and self._state == _READY:

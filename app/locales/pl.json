@@ -1774,5 +1774,7 @@
   "Listed as a separate item": "Pokazano jako osobny element",
   "Some files in {name} fit on their own. Choose which ones to move; everything else stays.": "Niektóre pliki w {name} mieszczą się osobno. Wybierz, które przenieść; reszta pozostanie.",
   "Podbye is already running": "Podbye jest już uruchomiony",
-  "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye jest już otwarty na tym koncie Windows. Użyj tamtego okna albo jego ikony w obszarze powiadomień."
+  "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye jest już otwarty na tym koncie Windows. Użyj tamtego okna albo jego ikony w obszarze powiadomień.",
+  "// summary": "// podsumowanie",
+  "Unknown publisher": "Nieznany wydawca"
 }

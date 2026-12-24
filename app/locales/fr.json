@@ -2025,5 +2025,7 @@
   "Listed as a separate item": "Affiché comme élément distinct",
   "Some files in {name} fit on their own. Choose which ones to move; everything else stays.": "Certains fichiers de {name} tiennent séparément. Choisissez ceux à déplacer ; le reste est conservé.",
   "Podbye is already running": "Podbye est déjà ouvert",
-  "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye est déjà ouvert pour ce compte Windows. Utilisez cette fenêtre, ou son icône dans la zone de notification."
+  "Podbye is already open for this Windows account. Use that window, or its icon in the notification area.": "Podbye est déjà ouvert pour ce compte Windows. Utilisez cette fenêtre, ou son icône dans la zone de notification.",
+  "// summary": "// résumé",
+  "Unknown publisher": "Éditeur inconnu"
 }

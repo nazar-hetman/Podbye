@@ -1057,7 +1057,7 @@ class HistoryScreen(QWidget):
         t._row_hover_filter = _RowHoverFilter(t, hover_color)
         # Widths below are chosen against the English headings; this widens
         # any column a translated heading would not fit in.
-        install_header_fit(t)
+        install_header_fit(t, cells=True)
         return t
 
     def _cap_table_height(self, table: QTableWidget):

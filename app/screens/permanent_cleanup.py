@@ -257,7 +257,7 @@ class PermanentCleanupDialog(QDialog):
             "\n" + tr("{n} selected item(s) are left out: they changed since the scan "
                       "or may not be deleted.", n=left_out) if left_out else ""))
         self._warning.setStyleSheet(f"color: {get_palette().get('risk', '#d68a78')};")
-        self._paths.setPlainText("\n".join(self._targets))
+        self._paths.setPlainText("\n".join(map(os.path.normpath, self._targets)))
         if self._sides.remaining:
             self._show_both_sides()
         if advice := permanent_policy.advice(self._targets, self._items, self._sides.personal):

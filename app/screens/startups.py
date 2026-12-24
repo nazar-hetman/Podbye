@@ -672,7 +672,7 @@ class StartupListRow(QFrame):
         self._state_dot.set_on(entry.enabled)
         self._risk_badge.set_badge(_startup_risk_label(entry.risk),
                                    _RISK_VARIANT.get(entry.risk, "info"))
-        parts = [entry.publisher_display, _startup_source_text(entry.source_label), tr(entry.impact)]
+        parts = [tr(entry.publisher_display), _startup_source_text(entry.source_label), tr(entry.impact)]
         # Only while it is actually doing something. "AI disabled" on every row
         # is noise; the inspector states per-entry AI state and offers the
         # action. It goes on the prose line with everything else the row says,
@@ -1240,7 +1240,7 @@ class StartupInspectorPanel(QFrame):
         # Where it is registered, who made it and how old the binary is, on one
         # quiet line, the way Findings states size, count and last-updated.
         # In the order of what must survive when the line is cut.
-        meta = [_startup_source_text(entry.source_label), entry.publisher_display]
+        meta = [_startup_source_text(entry.source_label), tr(entry.publisher_display)]
         if entry.target_modified_display:
             meta.append(tr("updated {date}", date=entry.target_modified_display))
         self._meta_lbl.setText(" · ".join(m for m in meta if m))
@@ -1795,7 +1795,7 @@ class StartupsScreen(QWidget):
         if self._status_filter == "Disabled" and entry.enabled:
             return False
         if self._search:
-            haystack = f"{entry.name} {entry.publisher_display} {entry.path} {entry.source_label} {entry.command}".lower()
+            haystack = f"{entry.name} {tr(entry.publisher_display)} {entry.path} {entry.source_label} {entry.command}".lower()
             if self._search.lower() not in haystack:
                 return False
         return True

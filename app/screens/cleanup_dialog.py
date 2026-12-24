@@ -525,7 +525,7 @@ class CleanupConfirmDialog(QDialog):
             c_layout.setSpacing(2)
 
             for f in preview[:_PREVIEW_ROWS]:
-                path = f.get("path", "")
+                path = os.path.normpath(f.get("path", "") or "—")
                 # The PATH, not just the name. This dialog is the last thing
                 # between the user and a deletion, and "Adobe Photoshop 2024"
                 # does not say which copy or where it lives. Elided in the
@@ -1023,7 +1023,7 @@ class CleanupConfirmDialog(QDialog):
                         else tr("Size unknown"))
                 if key in forecast.left:
                     size += " · " + tr("Does not fit")
-                line = f"{tr(normalize_risk(target.get('risk')))}   {target['path']}   ·   {size}"
+                line = f"{tr(normalize_risk(target.get('risk')))}   {os.path.normpath(target['path'])}   ·   {size}"
                 label.setText(line)
                 label.setToolTip(line)
             self._nothing_fits = forecast.nothing_fits

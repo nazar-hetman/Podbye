@@ -1309,7 +1309,7 @@ class AnalyzeScreen(QWidget):
         else:
             self._reset_scan_button()
         _set_determinate(self._scan_bar, 0, "#8a9b8f")
-        self._scan_prog_lbl.setText("stopped")
+        self._scan_prog_lbl.setText(tr("Stopped"))
         self._show_duplicate_bar()
         self._refresh_idle_telemetry()
         self._refresh_header_meta()

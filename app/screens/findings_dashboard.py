@@ -6507,7 +6507,8 @@ class CategoryDetailView(QFrame):
             solo = parts[0] if len(parts) == 1 else None
             if solo is not None:
                 key = f"row:{rows[0]}"
-                name = solo.get("name", "")
+                name = (_duplicate_title(solo) if solo.get("entity_type") == "duplicate_group"
+                        else solo.get("name", ""))
                 meta = _entity_contains_text(solo)
                 risk = normalize_risk(solo.get("risk", "Review"))
                 size_bytes = int(solo.get("size_bytes", 0) or 0)

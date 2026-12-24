@@ -446,7 +446,7 @@ class AnswerBox(QWidget):
         elif answered:
             language = (state.get("language") or "").strip()
             caption = " · ".join(filter(None, (
-                tr("AI answer · {lang}").format(lang=language) if language
+                tr("AI answer · {lang}").format(lang=tr(language)) if language
                 else tr("AI answer · original language unknown"),
                 "" if not self._deep else tr("from what is on the disk") if detailed
                 else tr("from the name, place and size"))))
