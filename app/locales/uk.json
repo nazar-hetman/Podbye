@@ -2012,5 +2012,12 @@
   "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup..__one": "Вибрати зайві копії в {n} групі? Найновіша копія залишиться. Перевірте вибір перед очищенням.",
   "Groups rated {risk}: {n}. Their copies may belong to different programs.": "Груп з оцінкою «{risk}»: {n}. Їхні копії можуть належати різним програмам.",
   "None of these files can go to the Recycle Bin right now.": "Жоден із цих файлів зараз не можна перемістити до кошика.",
-  "Items that can only be deleted permanently: {n}.": "Елементів, які можна лише видалити назавжди: {n}."
+  "Items that can only be deleted permanently: {n}.": "Елементів, які можна лише видалити назавжди: {n}.",
+  "Will be permanently deleted:": "Буде видалено назавжди:",
+  "Will stay on disk:": "Залишиться на диску:",
+  "{n} files · {size}": "файлів: {n} · {size}",
+  "at least {n} files · {size}": "файлів: щонайменше {n} · {size}",
+  "You excluded it from cleanup": "Ви виключили це з очищення",
+  "Listed as a separate item": "Показано окремим елементом",
+  "Some files in {name} fit on their own. Choose which ones to move; everything else stays.": "Деякі файли в {name} вміщуються окремо. Виберіть, які перемістити; решта залишиться."
 }

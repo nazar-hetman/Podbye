@@ -2015,5 +2015,12 @@
   "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup..__one": "Sélectionner les copies en trop de {n} groupe ? La copie la plus récente reste. Vérifiez la sélection avant le nettoyage.",
   "Groups rated {risk}: {n}. Their copies may belong to different programs.": "Groupes de niveau « {risk} » : {n}. Leurs copies peuvent appartenir à des programmes différents.",
   "None of these files can go to the Recycle Bin right now.": "Aucun de ces fichiers ne peut aller dans la Corbeille pour le moment.",
-  "Items that can only be deleted permanently: {n}.": "Éléments qui ne peuvent être que supprimés définitivement : {n}."
+  "Items that can only be deleted permanently: {n}.": "Éléments qui ne peuvent être que supprimés définitivement : {n}.",
+  "Will be permanently deleted:": "Sera supprimé définitivement :",
+  "Will stay on disk:": "Restera sur le disque :",
+  "{n} files · {size}": "fichiers : {n} · {size}",
+  "at least {n} files · {size}": "fichiers : au moins {n} · {size}",
+  "You excluded it from cleanup": "Vous l'avez exclu du nettoyage",
+  "Listed as a separate item": "Affiché comme élément distinct",
+  "Some files in {name} fit on their own. Choose which ones to move; everything else stays.": "Certains fichiers de {name} tiennent séparément. Choisissez ceux à déplacer ; le reste est conservé."
 }

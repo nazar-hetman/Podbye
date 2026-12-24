@@ -6099,10 +6099,14 @@ class CategoryDetailView(QFrame):
             self._show_toast(tr("Windows Settings did not open."))
 
     def _choose_folder_files(self):
+        self._pick_files(self._inspected_key)
+
+    def _pick_files(self, key: str, *, fit=False):
+        """Choose files of one folder: a listed row, or the one drilled into."""
         from app.screens.folder_files import FolderFileDialog
         from app.models.deletion_scope import is_folder_backed
         context = self._session_context
-        key = self._inspected_key
+        inspected = self._inspected_key
         row = self._model.row_for_key(key)
         # Drilling into another category has no bulk row. The inspector
         # owns that file selection until the user opens a different item.
@@ -6113,10 +6117,10 @@ class CategoryDetailView(QFrame):
                 or not finding_case.can_tick(item)):
             return
         previous = self._model.file_selection(row) if row >= 0 else panel._checked_files
-        dialog = FolderFileDialog(item, self._scan_state.findings or (), previous, self)
+        dialog = FolderFileDialog(item, self._scan_state.findings or (), previous, self, fit=fit)
         try:
             if (dialog.exec() and dialog.files and context == self._scan_state.session_context
-                    and self._inspected_key == key and finding_case.can_tick(item)
+                    and self._inspected_key == inspected and finding_case.can_tick(item)
                     and not self._cleanup_blocked_reason()):
                 # Only selected members travel to the model. The folder itself
                 # remains a folder for a later, explicit whole-row selection.
@@ -6211,6 +6215,13 @@ class CategoryDetailView(QFrame):
             parent=self,
         )
         dlg.exec()
+        # Only after it has closed: each way on is a question of its own.
+        if self._scan_state.session_context == context:
+            if dlg.pick_files is not None:
+                self._pick_files(item_key(items[dlg.pick_files]), fit=True)
+                return False
+            if dlg.for_good:
+                return self._delete_for_good([items[i] for i in dlg.for_good], context)
         return self._show_cleaned(dlg.cleanup_result(), context)
 
     def _delete_for_good(self, items: list[dict], context) -> bool:

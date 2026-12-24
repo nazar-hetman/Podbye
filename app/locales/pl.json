@@ -1764,5 +1764,12 @@
   "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup..__one": "Wybrać zbędne kopie w {n} grupie? Najnowsza kopia zostanie. Sprawdź wybór przed czyszczeniem.",
   "Groups rated {risk}: {n}. Their copies may belong to different programs.": "Grupy z oceną „{risk}”: {n}. Ich kopie mogą należeć do różnych programów.",
   "None of these files can go to the Recycle Bin right now.": "Żadnego z tych plików nie można teraz przenieść do Kosza.",
-  "Items that can only be deleted permanently: {n}.": "Elementy, które można tylko trwale usunąć: {n}."
+  "Items that can only be deleted permanently: {n}.": "Elementy, które można tylko trwale usunąć: {n}.",
+  "Will be permanently deleted:": "Zostanie trwale usunięte:",
+  "Will stay on disk:": "Pozostanie na dysku:",
+  "{n} files · {size}": "plików: {n} · {size}",
+  "at least {n} files · {size}": "plików: co najmniej {n} · {size}",
+  "You excluded it from cleanup": "Wykluczono przez Ciebie z czyszczenia",
+  "Listed as a separate item": "Pokazano jako osobny element",
+  "Some files in {name} fit on their own. Choose which ones to move; everything else stays.": "Niektóre pliki w {name} mieszczą się osobno. Wybierz, które przenieść; reszta pozostanie."
 }

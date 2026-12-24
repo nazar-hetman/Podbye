@@ -66,6 +66,17 @@ MANUAL_REVIEW_REASONS = {
 }
 
 
+def protected_by_name(path: str) -> bool:
+    """Whether *path* lies in a protected place, judged by its name alone.
+
+    For lists of thousands of files; nothing on disk is read. _protection_reason
+    still decides before anything is removed.
+    """
+    from app.services.entity_detector import _is_protected_path
+    norm = os.path.normpath(path).replace("\\", "/").lower()
+    return _is_protected_path(norm) or not _PROTECTED_SEGMENTS.isdisjoint(norm.split("/"))
+
+
 def _is_protected_for_delete(path: str) -> bool:
     """Double-check path protection at delete time."""
     return bool(_protection_reason(path))
@@ -1630,4 +1641,8 @@ class CleanupWorker(QThread):
             parts.append(f"{len(result.skipped_cloud)} cloud skipped")
         self.log_line.emit(f"[cleanup] done: {', '.join(parts)}")
 
+        self._conclude(result)
         self.finished.emit(result)
+
+    def _conclude(self, result):
+        """For a subclass with more to find out before *result* is reported."""

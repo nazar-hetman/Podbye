@@ -11,8 +11,10 @@ to be so, with the reason, and needs a tick before the button works.
 from __future__ import annotations
 
 import os
+import stat
 import time
 from copy import deepcopy
+from dataclasses import dataclass
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
@@ -20,7 +22,10 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPus
 from app.i18n import tr, tr_count
 from app.models.finding import _format_size
 from app.services import bin_emptier
-from app.services.cleanup_engine import CleanupWorker, ScopeCapture, capture_cleanup_scope
+from app.services.cleanup_engine import (
+    SCOPE_REASONS, CleanupWorker, ScopeCapture, capture_cleanup_scope)
+from app.services.keep_list import kept_inside
+from app.services.path_safety import is_link_or_junction
 from app.themes.theme_manager import get_palette
 from app.widgets.controls import TacticalCheckBox
 from app.widgets.detail import style_button
@@ -37,12 +42,119 @@ def permanent_result_summary(result):
 
 
 _NAMED = 4      # items whose reason to keep is spelled out before "+n more"
+_SHOWN = 10     # paths named of what goes, and of what stays
+KEPT = "You excluded it from cleanup"          # English source text, as SCOPE_REASONS
+LISTED = "Listed as a separate item"
 
 
-def _advice(targets: dict, items: list) -> str:
-    """Which of *targets* Podbye advises keeping and why, or ""."""
-    from app.models.bottom_line import keep_advice
+@dataclass(frozen=True)
+class Remaining:
+    """Something under a selected folder that would not be deleted."""
+    path: str
+    files: int
+    size: int
+    known: bool = True      # False when part of it could not be measured
+    reason: str = ""        # English source text
+
+
+def _key(path: str) -> str:
+    return os.path.abspath(path).replace("\\", "/").rstrip("/").lower()
+
+
+def _measure(path: str, should_stop) -> tuple[int, int, bool]:
+    """(files, bytes, whether all of it could be read). Follows no link."""
+    if is_link_or_junction(path):
+        return 0, 0, True
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return 0, 0, False
+    if not stat.S_ISDIR(info.st_mode):
+        return 1, info.st_size, True
+    files = size = 0
+    errors = []
+    for root, _dirs, names in os.walk(path, onerror=errors.append):
+        if should_stop():
+            break
+        for name in names:
+            try:
+                size += os.lstat(os.path.join(root, name)).st_size
+                files += 1
+            except OSError as error:
+                errors.append(error)
+    return files, size, not errors
+
+
+def remaining(roots, going, reasons: dict, should_stop=lambda: False) -> list[Remaining]:
+    """What stays on disk under *roots* once *going* has been deleted.
+
+    Read from the disk as everything *going* does not cover, rather than put
+    together from the reasons to keep something: what was forgotten there would
+    be missing here, on the page that promises it stays. Empty unless part of a
+    root goes and part of it stays.
+    """
+    gone = {_key(path) for path in going}
+    reasons = {_key(path): why for path, why in reasons.items()}
+    above, cut = set(), set()       # folders that hold something that goes, or either
+    for found, keys in ((above, gone), (cut, gone | set(reasons))):
+        for key in keys:
+            while (key := key.rpartition("/")[0]) and key not in found:
+                found.add(key)
+    if not any(key not in gone and key in above for key in map(_key, roots)):
+        return []
+    stays = {}
+
+    def visit(path):
+        key = _key(path)
+        if key in gone or key in stays or should_stop():
+            return
+        if key in cut and key not in reasons and not is_link_or_junction(path):
+            try:
+                children = os.listdir(path)
+            except OSError:
+                children = None
+            if children is not None:
+                for name in children:
+                    visit(os.path.join(path, name))
+                return
+        why = reasons.get(key) or (SCOPE_REASONS["link"] if is_link_or_junction(path) else "")
+        stays[key] = Remaining(os.path.normpath(path), *_measure(path, should_stop), why)
+
+    for root in roots:
+        visit(root)
+    return sorted(stays.values(), key=lambda left: (-left.size, left.path))
+
+
+def _first(paths: list) -> list:
+    """The first few of *paths*, and how many more there are."""
+    more = len(paths) - _SHOWN
+    return paths[:_SHOWN] + ([tr("+{n} more", n=f"{more:,}")] if more > 0 else [])
+
+
+def _files_and_size(files: int, size: int, known: bool = True) -> str:
+    values = dict(n=f"{files:,}", size=_format_size(size))
+    if not known:
+        return tr("at least {n} files · {size}", **values)
+    return tr_count("{n} files · {size}", files, singular="{n} file · {size}", **values)
+
+
+def _advice(targets: dict, items: list, personal: dict | None = None) -> str:
+    """Which of *targets* Podbye advises keeping and why, or "".
+
+    *personal* names, for a target that is part of a folder, one file of the
+    user's own in it. The folder's rating says nothing about that file.
+    """
+    from app.models import bottom_line
     from app.models.deletion_scope import covered_paths
+    from app.models.detail_actions import _GENERATED_TYPES
+
+    def keep_advice(item, path):
+        why = bottom_line.keep_advice(item, path)
+        mine = (personal or {}).get(path)
+        if why or not mine or item.get("entity_type") in _GENERATED_TYPES:
+            return why
+        return bottom_line.keep_advice({**item, "is_dir": False}, mine)
+
     chosen, keep = 0, {}
     for index, (item, paths) in enumerate(zip(items, covered_paths(items, targets))):
         chosen += bool(paths)
@@ -94,12 +206,49 @@ class PlanWorker(CleanupWorker):
             session_is_current=session_is_current, plan_only=True, parent=parent,
             temp_paths=temp_paths, temp_scan_scope=temp_scan_scope)
         self._observations = observations
+        self.remaining: list[Remaining] = []    # what stays of folders that go in part
+        self.personal: dict[str, str] = {}      # part of such a folder -> a personal file in it
 
     def run(self):
+        self._roots = list(self._paths)
         self._approved_scope = capture_cleanup_scope(
             self._paths, self._exclude_by_path, should_stop=lambda: self._cancel,
             observations=self._observations).snapshot()
         super().run()
+
+    def _conclude(self, result):
+        """Find out what stays, for the question to say. Here because it reads the disk."""
+        if self._cancel or result.session_changed or not result.permanent_candidates:
+            return
+        from app.models.finding import _DB_EXTS, _DOC_EXTS, _MEDIA_EXTS
+        scope = self._approved_scope
+        reasons = {}
+        for path in self._paths:
+            if path in result.permanent_candidates:
+                continue
+            why = result.errors_by_path.get(path, "")
+            if path in result.skipped_cloud:
+                why = "Cloud-synced"
+            elif path in result.skipped_kept:
+                why = KEPT
+            elif missing := scope.omitted.get(os.path.abspath(path)):
+                why = why or SCOPE_REASONS[scope.reasons[missing[0]]]
+            reasons[path] = why
+        for root in self._roots:
+            reasons.update(dict.fromkeys(self._exclude_by_path.get(root) or (),
+                                         LISTED))
+            reasons.update(dict.fromkeys(kept_inside(root), KEPT))
+        self.remaining = remaining(self._roots, result.permanent_candidates, reasons,
+                                   lambda: self._cancel)
+        if self.remaining:
+            mine = _DB_EXTS | _DOC_EXTS | _MEDIA_EXTS
+            for path in result.permanent_candidates:
+                for member in scope.files.get(os.path.abspath(path), ()):
+                    if os.path.splitext(member.path)[1].lower() in mine:
+                        self.personal[path] = member.path
+                        break
+        if self._cancel:
+            result.cancelled = True     # closed while this was being read
 
 
 class PermanentCleanupDialog(QDialog):
@@ -109,6 +258,8 @@ class PermanentCleanupDialog(QDialog):
         none after a refused recycle: it offers only what Podbye rates Safe."""
         super().__init__(parent)
         self._items = list(items)
+        self._remaining: list[Remaining] = []
+        self._personal: dict = {}
         self._understood = None
         self._targets = dict(candidates)
         self._session_id = session_id
@@ -130,6 +281,16 @@ class PermanentCleanupDialog(QDialog):
         self._estimate.setWordWrap(True)
         self._estimate.setStyleSheet("font-size: 15px; font-weight: 600;")
         layout.addWidget(self._estimate)
+        self._stays = QLabel("")
+        self._stays.setWordWrap(True)
+        self._stays.setStyleSheet("font-size: 15px; font-weight: 600;")
+        self._stays.hide()
+        layout.addWidget(self._stays)
+        self._stay_paths = QPlainTextEdit()
+        self._stay_paths.setReadOnly(True)
+        self._stay_paths.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self._stay_paths.hide()
+        layout.addWidget(self._stay_paths)
         self._advice = QLabel("")
         self._advice.setTextFormat(Qt.PlainText)
         self._advice.setWordWrap(True)
@@ -198,9 +359,43 @@ class PermanentCleanupDialog(QDialog):
                       "or may not be deleted.", n=left_out) if left_out else ""))
         self._warning.setStyleSheet(f"color: {get_palette().get('risk', '#d68a78')};")
         self._paths.setPlainText("\n".join(self._targets))
-        if advice := _advice(self._targets, self._items):
+        if self._remaining:
+            self._show_both_sides()
+        if advice := _advice(self._targets, self._items, self._personal):
             self._advise_against(advice)
         self._allow_delete()
+
+    def _show_both_sides(self):
+        """A folder goes in part: what of it is deleted, and what is not."""
+        targets, left = self._targets, self._remaining
+        self._estimate.setText(tr("Will be permanently deleted:") + " " + _files_and_size(
+            sum(t.files for t in targets.values()),
+            sum(t.estimated_bytes for t in targets.values())))
+        self._stays.setText(tr("Will stay on disk:") + " " + _files_and_size(
+            sum(r.files for r in left), sum(r.size for r in left), all(r.known for r in left)))
+        self._stays.show()
+        self._stay_paths.show()
+        self.layout().insertWidget(1, self._paths)      # each list under its own total
+        going = sorted(targets, key=lambda p: (-targets[p].estimated_bytes, p))
+        self._paths.setPlainText("\n".join(_first([
+            f"{_format_size(targets[p].estimated_bytes)}  ·  {os.path.normpath(p)}"
+            for p in going])))
+        self._stay_paths.setPlainText("\n".join(_first([
+            f"{_format_size(r.size)}  ·  {r.path}" + (f"  —  {tr(r.reason)}" if r.reason else "")
+            for r in left])))
+        for paths in (self._paths, self._stay_paths):
+            paths.setMinimumHeight(100)
+        self.layout().setStretchFactor(self._paths, 2)
+        self.layout().setStretchFactor(self._stay_paths, 1)
+        self._make_room(560)
+
+    def _make_room(self, height=0):
+        """The text above the list is read in full."""
+        for label in (self._estimate, self._stays, self._advice, self._why, self._warning):
+            label.ensurePolished()
+        self.layout().activate()
+        self.resize(self.width(), max(
+            self.height(), height, self.layout().totalHeightForWidth(self.width())))
 
     def _advise_against(self, advice: str):
         self._advice.setText(advice)
@@ -211,11 +406,7 @@ class PermanentCleanupDialog(QDialog):
         self._understood.toggled.connect(self._allow_delete)
         self.layout().insertWidget(self.layout().indexOf(self._actions), self._understood)
         # The advice is read in full or the tick means nothing.
-        for label in (self._estimate, self._advice, self._why, self._warning):
-            label.ensurePolished()
-        self.layout().activate()
-        self.resize(self.width(), max(
-            self.height(), self.layout().totalHeightForWidth(self.width())))
+        self._make_room()
 
     def _allow_delete(self):
         self._delete.setEnabled(bool(self._targets) and (
@@ -223,6 +414,7 @@ class PermanentCleanupDialog(QDialog):
 
     def _planned(self, result):
         self._plan.wait()
+        self._remaining, self._personal = self._plan.remaining, self._plan.personal
         self._plan = None
         if result.cancelled or result.session_changed:
             super().reject()
@@ -255,6 +447,8 @@ class PermanentCleanupDialog(QDialog):
             return
         self._delete.setEnabled(False)
         self._why.hide()
+        self._stays.hide()
+        self._stay_paths.hide()
         self._advice.hide()
         self._warning.setText(tr("Permanently deleting verified items…") + "\n"
                               + tr("Cancel stops after the file being deleted now. "

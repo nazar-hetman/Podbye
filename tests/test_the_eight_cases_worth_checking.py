@@ -139,7 +139,8 @@ def test_8_what_was_not_confirmed_stays_listed_and_uncounted(
     result.bytes_by_path, result.total_bytes_freed = {files[0]: 100}, 100
     asked = []
     monkeypatch.setattr(fd, "CleanupConfirmDialog", lambda **k: asked.append(k["items"])
-                        or SimpleNamespace(exec=lambda: 0, cleanup_result=lambda: result))
+                        or SimpleNamespace(exec=lambda: 0, cleanup_result=lambda: result,
+                                           for_good=(), pick_files=None))
     monkeypatch.setattr("app.state.result_freshness.cleanup_gate", lambda _s: "")
     toasts = []
     monkeypatch.setattr(view, "_show_toast", lambda text, *a: toasts.append(text))

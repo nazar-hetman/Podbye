@@ -12,7 +12,7 @@ this only stops the panel promising something the engine would refuse.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.models.deletion_scope import deletion_scope_bytes, file_paths_of
 from app.models.finding_case import PROGRAM_TYPES
@@ -201,6 +201,9 @@ class RecycleForecast:
     size: int
     sizes: dict
     left: dict
+    why: dict = field(default_factory=dict)     # path -> why its bin refuses it, now or ever
+    room: dict = field(default_factory=dict)    # folder too large as a whole -> the bin's
+                                                # limit, when a file in it is within that
 
     @property
     def nothing_fits(self) -> bool:
@@ -232,8 +235,10 @@ def recycle_forecast(capture, paths):
             if f.path not in seen:
                 bucket.append(f)
                 seen.add(f.path)
+    from app.services.cleanup_engine import protected_by_name
     count = total = 0
     sizes, left, policies, used = {}, {}, {}, {}
+    why, room = {}, {}
     for path in dict.fromkeys(map(os.path.abspath, paths)):
         files = members.get(path)
         if not files:
@@ -242,18 +247,24 @@ def recycle_forecast(capture, paths):
         drive = os.path.splitdrive(path)[0].lower()
         if drive not in policies:
             try:
-                policies[drive] = None if _drive_refusal(path) else _policy(path)
+                refusal = _drive_refusal(path)
+                policies[drive] = refusal or _policy(path)
             except Exception:
-                policies[drive] = None
+                policies[drive] = "policy_unknown"
         policy = policies[drive]
         proposed = used.get(drive, 0) + size
-        if policy is None or policy.refuses(proposed):
+        if isinstance(policy, str) or policy.refuses(proposed):
             left[path] = size
+            why[path] = policy if isinstance(policy, str) else policy.refuses(size) or "bin_full"
+            if why[path] == "too_large" and any(
+                    f.path != path and not policy.refuses(f.size)
+                    and not protected_by_name(f.path) for f in files):
+                room[path] = int(policy.max_bytes or 0)
             continue
         used[drive] = proposed
         total += size
         count += len(files)
-    return RecycleForecast(count, total, sizes, left)
+    return RecycleForecast(count, total, sizes, left, why, room)
 
 
 def together_outlook(items: list) -> BinOutlook:
@@ -293,6 +304,31 @@ def only_permanently(items: list) -> bool:
     from app.models.finding_case import can_tick
     return bool(items) and all(
         can_tick(item) and bin_outlook(item).fit in ONLY_PERMANENT for item in items)
+
+
+def only_permanent_now(items: list, forecast) -> list[int]:
+    """Which of *items* (by index) only permanent deletion could remove.
+
+    only_permanently() for items the check before a cleanup has measured. That
+    one cannot tell for a folder with something kept inside, whose size on the
+    row includes what stays. Nothing in a cloud folder: it is never deleted for
+    good, so the question would lead nowhere.
+    """
+    from app.models.finding_case import can_tick
+    from app.services.cleanup_engine import NEVER_FITS
+    found = []
+    for index, item in enumerate(items):
+        if item.get("cloud_sync_provider") or not can_tick(item):
+            continue
+        paths = (item.get("removable_duplicate_paths") or []
+                 if item.get("entity_type") == "duplicate_group" else
+                 file_paths_of(item) if "cleanup_selected_paths" in item else
+                 file_paths_of(item) or [item.get("path", "")])
+        why = [forecast.why[key] for key in map(os.path.abspath, filter(None, paths))
+               if key in forecast.why]
+        if why and all(reason in NEVER_FITS for reason in why):
+            found.append(index)
+    return found
 
 
 def permanent_text(outlook: BinOutlook) -> str:

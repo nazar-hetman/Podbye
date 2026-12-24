@@ -114,6 +114,8 @@ def dialogs(monkeypatch):
     from app.screens import findings_dashboard as fd
 
     class _Dialog:
+        for_good, pick_files = (), None
+
         def __init__(self, **kw):
             opened.append(kw)
 

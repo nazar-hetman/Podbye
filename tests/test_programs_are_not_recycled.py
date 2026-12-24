@@ -296,6 +296,8 @@ def planned(qapp, monkeypatch, tmp_path):
     seen, context = [], ("s", 1)
 
     class Recorder:
+        for_good, pick_files = (), None
+
         def __init__(self, items, **_kw):
             seen.append([e["path"] for e in items])
 

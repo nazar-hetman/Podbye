@@ -89,7 +89,8 @@ class Run:
         def ask(dialog):
             _until(qapp, lambda: dialog._plan is None)
             self.asked = dict(
-                paths=dialog._paths.toPlainText().splitlines(), why=dialog._why.text(),
+                paths=dialog._paths.toPlainText().splitlines(),
+                left=dialog._stay_paths.toPlainText().splitlines(), why=dialog._why.text(),
                 size=dialog._estimate.text(), warning=dialog._warning.text(),
                 cancel=dialog._cancel.isDefault(), can=dialog._delete.isEnabled(),
                 hidden=dialog._delete.isHidden())
@@ -275,7 +276,8 @@ def test_another_rows_folder_inside_stays_where_it_is(
     run = Run(qapp, monkeypatch, found([outer]),
               found([inner], key="other", label="Other"), unchecked=unchecked)
     own = os.path.join(outer, "data")
-    assert [os.path.normpath(p) for p in run.asked["paths"]] == [own]
+    assert run.asked["paths"] == [f"100 B  ·  {own}"]
+    assert run.asked["left"] == [f"100 B  ·  {inner}  —  Listed as a separate item"]
     assert [os.path.normpath(p) for p in bin_off] == [own]
     if not unchecked:
         assert run.screen._last_result.unattempted == [inner]   # and it says so

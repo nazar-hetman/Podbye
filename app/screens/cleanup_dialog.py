@@ -278,6 +278,11 @@ class CleanupConfirmDialog(QDialog):
         self._scope_worker = None
         self._confirm_pending = False
         self._nothing_fits = False
+        # The way on when no bin would take anything, as indexes into *items*,
+        # for the screen that opened this once it has closed.
+        self.for_good: list[int] = []
+        self.pick_files: int | None = None
+        self._way_on: list[int] = []
         self._build_ui()
         self._start_scope_capture([f["path"] for f in all_targets])
 
@@ -682,6 +687,14 @@ class CleanupConfirmDialog(QDialog):
         btn_row.setSpacing(10)
         btn_row.addStretch()
 
+        # For a folder too large as a whole, with files in it that are not.
+        self._btn_fit = QPushButton(tr("Select what fits"))
+        self._btn_fit.setObjectName("Subtle")
+        self._btn_fit.setAutoDefault(False)
+        self._btn_fit.hide()
+        self._btn_fit.clicked.connect(self._select_what_fits)
+        btn_row.addWidget(self._btn_fit)
+
         # For what the Recycle Bin could not take. Asks again, separately.
         self._btn_permanent = QPushButton(tr("Delete permanently…"))
         self._btn_permanent.setObjectName("Subtle")
@@ -1048,6 +1061,7 @@ class CleanupConfirmDialog(QDialog):
             self._header_lbl.setText(tr("Nothing to move"))
             self._progress_frame.setVisible(False)
             self._btn_confirm.setVisible(True)
+            self._offer_a_way_on(forecast)
         # Capture replaces a short progress label with several wrapped notices.
         # Fit them at the current dialog width before enabling confirmation.
         self.layout().invalidate()
@@ -1057,6 +1071,43 @@ class CleanupConfirmDialog(QDialog):
         if self._confirm_pending:
             self._confirm_pending = False
             self._on_confirm()
+
+    def _offer_a_way_on(self, forecast):
+        """No bin would take any of it: choose files that fit, or delete for good.
+
+        What fits comes first, and permanent deletion only where nothing does.
+        It is offered for what passes the gate Findings has for it; the planner
+        behind the question then checks each item again.
+        """
+        from app.models.deletion_scope import is_folder_backed
+        from app.models.detail_actions import only_permanent_now
+        from app.models.finding_case import can_tick
+        roomy = next((i for i, item in enumerate(self._items)
+                      if os.path.abspath(item.get("path") or ".") in forecast.room
+                      and is_folder_backed(item) and can_tick(item)), None)
+        note = ""
+        if roomy is not None:
+            self._way_on = [roomy]
+            self._btn_fit.show()
+            note = tr("Some files in {name} fit on their own. Choose which ones to move; "
+                      "everything else stays.", name=self._items[roomy].get("name") or
+                      os.path.basename(self._items[roomy]["path"]))
+        elif self._scan_state is not None:
+            self._way_on = only_permanent_now(self._items, forecast)
+            if self._way_on:
+                self._btn_permanent.show()
+                note = (tr("Items that can only be deleted permanently: {n}.",
+                           n=f"{len(self._way_on):,}") + " "
+                        + tr("Podbye asks first. A permanent deletion can't be undone."))
+        # Not the note about moving in turns: nothing here moves at all.
+        self._capacity_lbl.setText("\n".join(filter(None, (forecast.warning(), note))))
+        self._btn_cancel.setDefault(True)
+        self._btn_cancel.setFocus()
+
+    def _select_what_fits(self):
+        if self._way_on and self._is_session_current():
+            self.pick_files = self._way_on[0]
+        self.reject()
 
     def _show_nothing_eligible(self, capture):
         """The check approved no file: say why, and offer nothing to start.
@@ -1438,6 +1489,12 @@ class CleanupConfirmDialog(QDialog):
         from app.screens.permanent_cleanup import PermanentCleanupDialog, permanent_result_summary
         from app.services import bin_emptier
 
+        if self._nothing_fits and self._result is None:
+            # Nothing was moved, so there is no result to follow up on.
+            if self._way_on and self._is_session_current() and not bin_emptier.is_emptying():
+                self.for_good = list(self._way_on)
+                self.reject()
+            return
         if (not self._result or not self._result.permanent_candidates
                 or not self._is_session_current() or bin_emptier.is_emptying()):
             return

@@ -297,6 +297,8 @@ def real_run(qapp, monkeypatch):
     v.opened, v.told, v.notes = [], [], []
 
     class Dialog:
+        for_good, pick_files = (), None
+
         def __init__(self, items, **kw):
             v.opened.append(items)
             v.notes.append(kw.get("capacity_note", ""))

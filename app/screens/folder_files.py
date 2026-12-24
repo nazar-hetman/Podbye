@@ -8,7 +8,7 @@ from app.i18n import tr
 from app.models.deletion_scope import excluded_paths, folder_members
 from app.models.detail_actions import _drive_refusal, _policy
 from app.models.finding import _format_size
-from app.services.cleanup_engine import ScopeCaptureWorker
+from app.services.cleanup_engine import ScopeCaptureWorker, protected_by_name
 from app.themes.theme_manager import get_palette
 
 
@@ -67,8 +67,10 @@ class FileChoices(QAbstractListModel):
 
 
 class FolderFileDialog(QDialog):
-    def __init__(self, item, observations, checked, parent):
+    def __init__(self, item, observations, checked, parent, *, fit=False):
+        """*fit* starts with what fits the Recycle Bin already ticked."""
         super().__init__(parent)
+        self.start_with_fit = fit
         self.item = item
         self.previous = checked
         self.files = None
@@ -126,7 +128,9 @@ class FolderFileDialog(QDialog):
     def _ready(self, capture):
         if capture.cancelled:
             return
-        sizes = folder_members(self.item, (f for group in capture.files.values() for f in group))
+        sizes = folder_members(self.item, (
+            f for group in capture.files.values() for f in group
+            if not protected_by_name(f.path)))
         if not sizes:
             self.summary.setText(tr("No verified files. Scan again."))
             return
@@ -143,7 +147,10 @@ class FolderFileDialog(QDialog):
                 self.limit = policy.max_bytes
         except OSError:
             pass
-        self.fit.setVisible(bool(self.limit and min(sizes.values()) <= self.limit))
+        fits = bool(self.limit and min(sizes.values()) <= self.limit)
+        self.fit.setVisible(fits)
+        if fits and self.start_with_fit:
+            self._fit()
         self._update()
 
     def _fit(self):

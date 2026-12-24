@@ -263,6 +263,8 @@ def cleaned_view(monkeypatch, category, entities, findings, succeeded, choose):
                            total_bytes_freed=sum(findings[p] for p in succeeded))
 
     class Dialog:
+        for_good, pick_files = (), None
+
         def __init__(self, **kwargs):
             pass
 
