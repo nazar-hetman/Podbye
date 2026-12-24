@@ -305,6 +305,45 @@ def test_ci_cannot_drop_the_destructive_tests_unnoticed():
     assert "PODBYE_DISPOSABLE_TESTS:" not in _read(".woodpecker.yaml")
 
 
+def test_the_run_says_how_each_destructive_test_ended(tmp_path):
+    """All passed, or all left out, read the same in the log of a green job."""
+    (tmp_path / "test_some.py").write_text("""
+import os, pytest
+pytestmark = pytest.mark.destructive
+def test_good(): pass
+def test_bad(): assert False
+def test_left_out(): pytest.skip("no such drive")
+@pytest.fixture
+def broken(): raise OSError
+def test_no_setup(broken): pass
+@pytest.fixture
+def messy():
+    yield
+    raise OSError
+def test_no_teardown(messy): pass
+def test_crash(): os._exit(3)
+""", encoding="utf-8")
+    (tmp_path / "test_plain.py").write_text("def test_other(): pass", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = destructive", encoding="utf-8")
+    tools, counts = os.path.join(ROOT, "tools"), tmp_path / "counts.jsonl"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "-p", "count_destructive", str(tmp_path)], cwd=tmp_path, capture_output=True, timeout=60,
+        env={**os.environ, "PYTHONPATH": tools, "PODBYE_DESTRUCTIVE_COUNTS": str(counts)})
+    said = subprocess.run(
+        [sys.executable, "-c", "import sys, count_destructive as c; print(c.summary(*sys.argv[1:]))",
+         str(counts), "qt"], cwd=tools, capture_output=True, text=True, timeout=60).stdout
+
+    lines = said.splitlines()
+    assert lines[0] == ("Destructive tests (qt): 6 selected, 1 passed, 3 failed, "
+                        "1 skipped, 1 not finished")
+    assert [line.split("::")[1] for line in lines[1:]] == [
+        "test_bad", "test_crash", "test_left_out (Skipped: no such drive)",
+        "test_no_setup", "test_no_teardown"]
+    runner = _read("tools/run_tests.py")
+    assert '"-p", "count_destructive"' in runner and "count_destructive.summary(" in runner
+
+
 # ── Qt Network: shipped for the local single-instance pipe only ──────────
 
 def _workflow_qt_allowlist() -> set[str]:
