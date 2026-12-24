@@ -463,3 +463,48 @@ def test_quick_cleanup_offers_no_move_when_nothing_fits(
     assert seen[0] == (("Fits current bin limits · 1 file · 8 B", True) if movable
                        else (NOTHING, False))
     screen.deleteLater()
+
+
+# ── the advice before a permanent deletion ────────────────────────
+
+def test_advice_reads_every_kind_of_finding_as_coverage_does():
+    """One pass over the targets must match asking each finding about each path."""
+    from app.models.deletion_scope import coverage, covered_paths
+    items = [
+        dict(path="C:/root", entity_type="cache_folder", contained_paths=["C:/root/own"]),
+        dict(path="c:\\Root\\own\\", entity_type="media_collection"),
+        dict(path="C:/root", entity_type="loose_files",
+             removable_file_paths=["C:/root/a", "C:/root/own/b"]),
+        dict(path="C:/keep", entity_type="duplicate_group",
+             removable_duplicate_paths=["C:/root/a", "D:/x/copy", "D:/x/copy"]),
+        dict(path="C:/pick", entity_type="media_collection", cleanup_selected_paths=["C:/pick/1"],
+             _folder_members={"C:/pick/1": 1, "C:/pick/2": 1}),
+        dict(path="C:/pick", entity_type="media_collection", cleanup_selected_paths=[]),
+        dict(path="//server/share/films", entity_type="media_collection"),
+        dict(path="D:/", entity_type="unknown_folder"),
+        dict(path="", entity_type="unknown_folder"),
+    ]
+    paths = ["C:/root", "C:/ROOT/a", "C:\\root\\own", "C:/root/own/b", "C:/root/owner/c",
+             "C:/rooted/a", "C:/keep", "D:/x/copy", "D:/", "C:/pick", "C:/pick/1", "C:/pick/2",
+             "//server/share/films/a", "//server/share/other", ""]
+    expected = [list(filter(coverage(item), paths)) for item in items]
+    assert covered_paths(items, paths) == expected
+    assert sum(map(bool, expected)) == 7
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_advice_for_two_thousand_findings_is_quick(listed):
+    """It runs on the GUI thread and took 7.7 s: every finding asked about every path."""
+    from time import perf_counter
+    from app.screens.permanent_cleanup import _advice
+    paths = [f"C:/films/{i // 50}/{i}" for i in range(2000)]
+    items = [dict(path=p, name=f"film {i}", entity_type="media_collection", risk="Review",
+                  **({"removable_file_paths": [p]} if listed else {}))
+             for i, p in enumerate(paths)]
+    targets = dict.fromkeys(paths)
+    start = perf_counter()
+    text = _advice(targets, items)
+    took = perf_counter() - start
+    assert text.startswith("Podbye advises keeping all of these.\n• film 0: ")
+    assert text.endswith("+1996 more")
+    assert took < 1.0, f"{took:.2f} s"

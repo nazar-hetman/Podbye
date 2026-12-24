@@ -200,6 +200,43 @@ def coverage(entity: dict):
     return inside
 
 
+def covered_paths(items: list, paths) -> list[list]:
+    """For each of *items*, the *paths* it removes, in their order.
+
+    What ``filter(coverage(item), paths)`` gives for each, without asking every
+    item about every path: a path is only put to the items that name it or that
+    are one of the folders above it, and coverage() decides.
+    """
+    def key(path):
+        return _norm(os.path.abspath(path)) if path else ""
+
+    folders: dict[str, list[int]] = {}
+    files: dict[str, list[int]] = {}
+    for index, item in enumerate(items):
+        if is_folder_backed(item):
+            folders.setdefault(key(item.get("path")), []).append(index)
+            continue
+        named = (item.get("removable_duplicate_paths") or []
+                 if item.get("entity_type") == "duplicate_group" else file_paths_of(item))
+        for spot in {key(p) for p in named if p}:
+            files.setdefault(spot, []).append(index)
+
+    checks: dict = {}
+    found: list[list] = [[] for _ in items]
+    for path in paths:
+        spot = key(path)
+        near = list(files.get(spot, ()))
+        while spot:
+            near += folders.get(spot, ())
+            spot = spot.rpartition("/")[0]
+        for index in near:
+            if index not in checks:
+                checks[index] = coverage(items[index])
+            if checks[index](path):
+                found[index].append(path)
+    return found
+
+
 def folder_members(entity, observations):
     """Only individually observed files belonging to this folder."""
     from app.models.finding_case import can_tick
