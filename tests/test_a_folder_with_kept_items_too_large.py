@@ -7,7 +7,6 @@ Findings already has. Real files, all made here; the deletion itself is
 recorded instead of made, except where a test is marked destructive.
 """
 import os
-import stat
 import time
 from types import SimpleNamespace
 
@@ -15,6 +14,7 @@ import pytest
 from PySide6.QtWidgets import QMessageBox
 
 from app.models import detail_actions as da
+from app.models.permanent_policy import advice, remaining
 from app.models.smart_entity import SmartEntity
 from app.screens import folder_files
 from app.screens import permanent_cleanup as pc
@@ -23,6 +23,7 @@ from app.screens.findings_dashboard import CategoryDetailView
 from app.screens.folder_files import FolderFileDialog
 from app.services import cleanup_engine as engine
 from app.services.keep_list import keep
+from app.services.recycle_api import BatchReceipt
 from app.services.recycle_bin import RecyclePolicy
 from app.services.scanner import ScanWorker
 from app.state.scan_state import ScanState
@@ -82,23 +83,26 @@ class Run:
 
     def __init__(self, qapp, monkeypatch, root, *, press, risk="Review", kind="media_collection",
                  contained=(), choose=None, confirm=True, before_delete=lambda: None,
-                 after_scan=lambda: None):
+                 after_scan=lambda: None, beside=()):
         from app.services.entity_detector import CLASSIFIER_VERSION
         seen = []
-        scan = ScanWorker(str(root))
-        scan.batch_ready.connect(seen.extend)
-        scan.run()
+        for folder in (root, *beside):
+            scan = ScanWorker(str(folder))
+            scan.batch_ready.connect(seen.extend)
+            scan.run()
         after_scan()
         state = self.state = ScanState()
         state._session_id, state._scan_mode = "s", "smart"
         state._classifier_version = CLASSIFIER_VERSION
         state.add_findings(seen)
-        files = [f for f in seen if not f.is_dir]
-        state._entities = [SmartEntity(
-            path=str(root), name=root.name, entity_type=kind, risk=risk,
-            size_bytes=sum(f.size_bytes for f in files), file_count=len(files),
-            contained_paths=list(map(str, contained)))]
-        self.box = self.asked = self.picked = None
+        for folder in (root, *beside):
+            files = [f for f in seen if not f.is_dir and f.path.replace("\\", "/").startswith(
+                folder.as_posix() + "/")]
+            state._entities.append(SmartEntity(
+                path=str(folder), name=folder.name, entity_type=kind, risk=risk,
+                size_bytes=sum(f.size_bytes for f in files), file_count=len(files),
+                contained_paths=list(map(str, contained if folder is root else ()))))
+        self.box = self.asked = self.picked = self.result = None
 
         def confirm_dialog(dialog):
             _until(qapp, lambda: dialog._approved_scope is not None)
@@ -106,6 +110,14 @@ class Run:
                 move=dialog._btn_confirm.isEnabled(), text=dialog._capacity_lbl.text(),
                 fit=not dialog._btn_fit.isHidden(), delete=not dialog._btn_permanent.isHidden(),
                 cancel=dialog._btn_cancel.isDefault())
+            if press == "move":
+                dialog._btn_confirm.click()
+                _until(qapp, lambda: dialog._result is not None)
+                self.moved = dialog._result
+                if not dialog._btn_permanent.isHidden():
+                    dialog._btn_permanent.click()
+                dialog.reject()
+                return 0
             {"fit": dialog._btn_fit, "delete": dialog._btn_permanent,
              "cancel": dialog._btn_cancel}[press].click()
             return 0
@@ -141,7 +153,7 @@ class Run:
         view.set_scan_state(state)
         view.set_category("Media", [e.to_dict() for e in state._entities])
         if choose is None:
-            view._model.set_checked_rows([0], True)
+            view._model.set_checked_rows(range(1 + len(beside)), True)
         else:
             view._model.set_file_selection(0, list(choose), folder_sizes=choose)
         try:
@@ -212,10 +224,22 @@ def test_protected_nested_and_changed_content_stays_and_is_named(
               after_scan=lambda: (root / "changed" / "c").write_bytes(b"y" * 41))
     assert set(deleted) == paths(root, "big")
     why = dict(line.split("  ·  ")[1].split("  —  ") for line in run.asked.left)
-    assert set(why) == paths(root, "home", "changed", "listed", "kept")
+    assert set(why) == paths(root, "home", "changed/c", "listed", "kept")
     assert why[str(root / "listed")] == "Listed as a separate item"
-    assert "changed" in why[str(root / "changed")].lower()
+    assert "changed" in why[str(root / "changed" / "c")].lower()
     assert run.asked.stays == "Will stay on disk: 5 files · 206 B"
+
+
+def test_a_part_with_one_changed_file_stays_whole_and_says_why(
+        qapp, monkeypatch, tmp_path, deleted):
+    root = tree(tmp_path / "films", {"big": 50, "sub/kept": 5, "sub/part/same": 20,
+                                     "sub/part/changed": 30})
+    keep(str(root / "sub" / "kept"))
+    run = Run(qapp, monkeypatch, root, press="delete",
+              after_scan=lambda: (root / "sub/part/changed").write_bytes(b"y" * 31))
+    assert set(deleted) == paths(root, "big")
+    line, _ = run.asked.left
+    assert line.startswith(f"51 B  ·  {root / 'sub' / 'part'}  —  ") and "changed" in line.lower()
 
 
 def test_a_part_kept_while_the_question_is_open_is_left(qapp, monkeypatch, tmp_path, deleted):
@@ -300,6 +324,78 @@ def test_a_protected_or_kept_file_is_not_what_fits(qapp, monkeypatch, tmp_path, 
     assert run.picked == (paths(root, "big", "small"), paths(root, "small"))
 
 
+# ── after a move that took the rest of the selection ──────────────
+
+@pytest.fixture
+def recycled(deleted, monkeypatch):
+    """As *deleted*, with a bin that takes what fits. Recorded, not moved."""
+    taken = []
+    monkeypatch.setattr(engine, "recycle_batch", lambda sent, *_: (
+        taken.extend(sent) or BatchReceipt(tuple(sent))))
+    return taken
+
+
+def test_a_mixed_selection_shows_both_sides_too(
+        qapp, monkeypatch, tmp_path, deleted, recycled):
+    root = tree(tmp_path / "films", {"big": 50, "deep/kept/k": 5, "deep/new": 40,
+                                     "home/.ssh/id": 30})
+    fits = tree(tmp_path / "other", {"small": 6})
+    keep(str(root / "deep" / "kept"))
+    run = Run(qapp, monkeypatch, root, press="move", beside=[fits])
+    assert run.box.move and recycled == [str(fits / "small")]
+    ask = run.asked
+    assert ask.goes == "Will be permanently deleted: 2 files · 90 B"
+    assert ask.paths == [f"50 B  ·  {root / 'big'}", f"40 B  ·  {root / 'deep' / 'new'}"]
+    # Of the folder it takes part of. What was moved has been reported already.
+    assert ask.stays == "Will stay on disk: 2 files · 35 B"
+    assert [line.split("  —  ")[0] for line in ask.left] == [
+        f"30 B  ·  {root / 'home'}", f"5 B  ·  {root / 'deep' / 'kept'}"]
+    assert ask.tick and not ask.can and ask.cancel
+    assert set(deleted) == paths(root, "big", "deep/new")
+    assert [r["mode"] for r in load_cleanup_records()] == ["permanent", "recycle_bin"]
+
+
+@pytest.mark.parametrize("kind, name, tick", [
+    ("archive_group", "holiday.jpg", True), ("archive_group", "app.sqlite", True),
+    ("archive_group", "data.zip", False), ("node_modules", "readme.md", False)])
+def test_the_tick_after_a_mixed_selection(
+        qapp, monkeypatch, tmp_path, deleted, recycled, kind, name, tick):
+    # A personal file that was moved, or stays, says nothing about what goes.
+    root = tree(tmp_path / "things", {name: 50, "kept.pdf": 5})
+    fits = tree(tmp_path / "other", {"letter.docx": 6})
+    keep(str(root / "kept.pdf"))
+    run = Run(qapp, monkeypatch, root, press="move", beside=[fits], risk="Optional",
+              kind=kind, confirm=False)
+    assert run.asked.tick is tick and run.asked.can is not tick and run.asked.left
+    assert not deleted
+
+
+# ── a folder that goes whole ──────────────────────────────────────
+
+@pytest.mark.parametrize("risk, kind, name, tick", [
+    ("Review", "archive_group", "data.zip", True),
+    ("Optional", "archive_group", "sub/letter.docx", True),
+    ("Optional", "archive_group", "clip.mp4", True),
+    ("Optional", "archive_group", "app.sqlite", True),
+    ("Optional", "archive_group", "data.zip", False),
+    ("Optional", "node_modules", "readme.md", False),
+    ("Safe", "cache_folder", "thumb.png", False),
+])
+def test_a_whole_folder_needs_the_same_tick(
+        qapp, monkeypatch, tmp_path, deleted, risk, kind, name, tick):
+    root = tree(tmp_path / "things", {name: 50, "more.bin": 5})
+    run = Run(qapp, monkeypatch, root, press="delete", risk=risk, kind=kind, confirm=False)
+    assert run.asked.tick is tick and run.asked.can is not tick
+    assert run.asked.stays == "" and run.asked.paths == [str(root)]
+
+
+def test_the_extra_copy_of_a_document_needs_no_tick():
+    """One copy stays, whatever is in it."""
+    item = dict(path="T:/a.pdf", entity_type="duplicate_group", risk="Optional",
+                removable_duplicate_paths=["T:/b.pdf"])
+    assert advice({"T:/b.pdf": None}, [item], {"T:/b.pdf": "T:/b.pdf"}) == ""
+
+
 # ── the gate ──────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("change, why, offered", [
@@ -328,10 +424,10 @@ def test_a_kept_folder_is_never_offered(tmp_path):
 def test_what_stays_is_read_from_the_disk(tmp_path):
     """Also what nothing gave a reason for, such as a file made since."""
     root = tree(tmp_path / "films", {"go": 9, "a/b/go": 9, "a/b/new": 4, "a/c/d": 5})
-    left = pc.remaining([str(root)], [str(root / "go"), str(root / "a/b/go")], {})
+    left = remaining([str(root)], [str(root / "go"), str(root / "a/b/go")], {})
     assert [(r.path, r.files, r.size) for r in left] == [
         (str(root / "a" / "c"), 1, 5), (str(root / "a" / "b" / "new"), 1, 4)]
-    assert pc.remaining([str(root)], [str(root)], {}) == []
+    assert remaining([str(root)], [str(root)], {}) == []
 
 
 @pytest.mark.parametrize("language", ["English", "Ukrainian", "German",

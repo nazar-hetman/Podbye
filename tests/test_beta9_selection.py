@@ -498,7 +498,7 @@ def test_advice_reads_every_kind_of_finding_as_coverage_does():
 def test_advice_for_two_thousand_findings_is_quick(listed):
     """It runs on the GUI thread and took 7.7 s: every finding asked about every path."""
     from time import perf_counter
-    from app.screens.permanent_cleanup import _advice
+    from app.models.permanent_policy import advice as _advice
     paths = [f"C:/films/{i // 50}/{i}" for i in range(2000)]
     items = [dict(path=p, name=f"film {i}", entity_type="media_collection", risk="Review",
                   **({"removable_file_paths": [p]} if listed else {}))

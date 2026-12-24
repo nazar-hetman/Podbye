@@ -1492,6 +1492,18 @@ class QuickCleanupScreen(QWidget):
         self._worker.finished.connect(self._on_cleanup_done)
         self._worker.start()
 
+    @staticmethod
+    def _as_item(cat, path) -> dict:
+        """*path* of *cat* as Findings would describe it."""
+        from app.services.entity_detector import _is_protected_path
+        norm = os.path.abspath(path).replace("\\", "/").rstrip("/").lower()
+        return {
+            "path": path, "name": os.path.basename(path) or path,
+            "category": cat.label, "is_dir": os.path.isdir(path),
+            "entity_type": "temp_folder" if cat.key == "user_temp" else "cache_folder",
+            "risk": "Protected" if _is_protected_path(norm) else cat.risk,
+        }
+
     def _only_permanently(self, plan, scope, forecast) -> list[dict]:
         """The items of *plan* that Findings would offer to delete for good.
 
@@ -1501,7 +1513,6 @@ class QuickCleanupScreen(QWidget):
         planner then checks each one again, as it does for Findings.
         """
         from app.models.detail_actions import only_permanently
-        from app.services.entity_detector import _is_protected_path
 
         def norm(path):
             return os.path.abspath(path).replace("\\", "/").rstrip("/").lower()
@@ -1524,11 +1535,7 @@ class QuickCleanupScreen(QWidget):
                 if key not in forecast.left or key in changed or path in items:
                     continue
                 item = {
-                    "path": path, "name": os.path.basename(path) or path,
-                    "category": cat.label, "is_dir": os.path.isdir(path),
-                    "entity_type": "temp_folder" if cat.key == "user_temp" else "cache_folder",
-                    "risk": "Protected" if _is_protected_path(norm(path)) else cat.risk,
-                    "size_bytes": forecast.sizes[key],
+                    **self._as_item(cat, path), "size_bytes": forecast.sizes[key],
                     "contained_paths": inside.get(norm(path), []),
                 }
                 if only_permanently([item]):
@@ -1793,7 +1800,9 @@ class QuickCleanupScreen(QWidget):
             self._worker.wait()
         dialog = PermanentCleanupDialog(
             self._permanent_candidates, session_id="quick_cleanup", parent=self,
-            follow_up_of=getattr(self, "_record_id", ""),
+            follow_up_of=getattr(self, "_record_id", ""), found=self._last_result,
+            items=[self._as_item(cat, path) for _, cat in self._cleaning_plan
+                   for path in cat.paths],
         )
         dialog.exec()
         retry = dialog.result
