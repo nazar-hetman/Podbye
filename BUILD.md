@@ -4,6 +4,7 @@
 Tests that move, replace or delete fixtures must carry the `destructive` marker.
 Only on a disposable machine or ephemeral CI runner, set `PODBYE_DISPOSABLE_TESTS=1`
 for the test process to include those tests. A local pass is incomplete release evidence.
+With `CI=true`, the batch runner fails if that variable is missing.
 
 
 ```

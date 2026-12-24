@@ -5,8 +5,11 @@ and the problem only surfaces as a licensing complaint or a user installing
 something labelled with the wrong version. These are cheap to check and
 expensive to notice any other way.
 """
+import os
 import pathlib
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -288,3 +291,14 @@ def test_the_release_workflow_checks_licence_compliance():
     assert "dependency-sources/*.tar.xz" in workflow
     assert "DEPENDENCY-SOURCES.md" in workflow
     assert "opengl32sw.dll" in workflow
+
+def test_ci_cannot_drop_the_destructive_tests_unnoticed():
+    """Without the variable run_tests.py left them out and still passed."""
+    env = {k: v for k, v in os.environ.items() if k != "PODBYE_DISPOSABLE_TESTS"}
+    ran = subprocess.run(
+        [sys.executable, os.path.join("tools", "run_tests.py"), "--selection", "qt"],
+        cwd=ROOT, env={**env, "CI": "true"}, capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 2 and "PODBYE_DISPOSABLE_TESTS=1" in ran.stderr
+    assert "Testing" not in ran.stdout
+    for name in (".github/workflows/tests.yml", ".woodpecker.yaml"):
+        assert 'PODBYE_DISPOSABLE_TESTS: "1"' in _read(name), name

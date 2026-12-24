@@ -234,6 +234,7 @@ def _unplug(world):
     os.rename(world.f, world.f + "-gone")
 
 
+@pytest.mark.destructive
 @pytest.mark.parametrize("when", ["sampling", "reading", "after the last read"])
 def test_an_unplugged_drive_ends_it_without_half_results(world, monkeypatch, when):
     for name in ("c/a", "c/b", "f/a"):
@@ -256,6 +257,7 @@ def test_an_unplugged_drive_ends_it_without_half_results(world, monkeypatch, whe
     assert world.paths(result) == ([] if when == "sampling" else [["c/p", "c/q"]])
 
 
+@pytest.mark.destructive
 def test_losing_the_drive_leaves_the_earlier_groups(world, qapp):
     for name in ("c/a", "c/b", "f/a"):
         world.put(name)
@@ -269,6 +271,7 @@ def test_losing_the_drive_leaves_the_earlier_groups(world, qapp):
     assert state.entities == before and len(before) == 1
 
 
+@pytest.mark.destructive
 def test_asking_for_a_drive_that_is_not_there(world):
     world.put("c/a")
     world.put("f/a")

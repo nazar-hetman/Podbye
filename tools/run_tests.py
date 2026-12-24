@@ -19,6 +19,11 @@ def main() -> int:
     args = parser.parse_args()
     selection = args.selection
     if os.environ.get("PODBYE_DISPOSABLE_TESTS") != "1":
+        if os.environ.get("CI", "").lower() == "true":
+            # Dropping them here would leave a green build that never ran them.
+            print("CI must set PODBYE_DISPOSABLE_TESTS=1: without it the destructive "
+                  "tests do not run.", file=sys.stderr, flush=True)
+            return 2
         print("Local safety mode: excluding destructive tests.", flush=True)
         selection = f"({selection}) and not destructive"
     nodes = sorted(_collect("-m", selection))
