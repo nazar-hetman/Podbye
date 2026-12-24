@@ -5172,8 +5172,8 @@ class CategoryDetailView(QFrame):
 
         sel_bar.addStretch()
 
-        # Bulk select — shown only for disposable-data categories (see
-        # _BULK_SELECT_CATEGORIES). Selects every item passing the current
+        # Bulk select, both buttons — shown only for disposable-data categories
+        # (see _BULK_SELECT_CATEGORIES). They select items passing the current
         # filters, skipping anything Protected.
         self._btn_select_all = QPushButton(tr("Select all"))
         self._btn_select_all.setObjectName("Subtle")
@@ -5194,7 +5194,20 @@ class CategoryDetailView(QFrame):
             self._risk_actions[risk] = action
         menu.aboutToShow.connect(self._refresh_select_all_label)
         self._select_by_risk.setMenu(menu)
+        self._select_by_risk.setVisible(False)
         sel_bar.addWidget(self._select_by_risk)
+
+        # Duplicates only, where a tick means the extra copies of a group.
+        self._btn_keep_one = QPushButton(tr("Keep one copy, select the rest"))
+        self._btn_keep_one.setObjectName("Subtle")
+        self._btn_keep_one.setStyleSheet("font-size: 10px; padding: 2px 8px;")
+        self._btn_keep_one.setCursor(Qt.PointingHandCursor)
+        self._btn_keep_one.setToolTip(tr(
+            "Selects the extra copies of every listed group and leaves the newest. "
+            "Groups with a copy marked Keep are left out."))
+        self._btn_keep_one.clicked.connect(self._select_extra_copies)
+        self._btn_keep_one.setVisible(False)
+        sel_bar.addWidget(self._btn_keep_one)
 
         self._btn_clear_sel = QPushButton(tr("Clear"))
         self._btn_clear_sel.setObjectName("Subtle")
@@ -5405,6 +5418,7 @@ class CategoryDetailView(QFrame):
         self._update_selection_display()
         self._clear_detail_sidebar()
         self._btn_select_all.setVisible(category in _BULK_SELECT_CATEGORIES)
+        self._btn_keep_one.setVisible(category == "Duplicates")
 
         self._title_lbl.setText(tr(category).upper())
         self._apply_title_color()
@@ -5515,20 +5529,65 @@ class CategoryDetailView(QFrame):
         return self._session_context, tuple(item_key(self._model.get_entity(i)) for i in sorted(rows))
 
     def _select_risk(self, risk: str):
+        if self.category not in _BULK_SELECT_CATEGORIES:
+            return              # no menu leads here
         rows = self._eligible_rows(risk)
+        if rows and (risk == "Safe" or self._agreed(
+                tr("Select by risk…"),
+                tr("Add {n} matching items rated {risk}? Check the selection before cleanup.",
+                   n=len(rows), risk=tr(risk)),
+                rows, lambda: self._eligible_rows(risk))):
+            self._model.set_checked_rows(rows, True)
+
+    def _agreed(self, title: str, text: str, rows: set, again) -> bool:
+        """Ask before *rows* are ticked. False too when, by the time of the
+        answer, they are not the rows that were asked about."""
+        identity = self._selection_identity(rows)
+        return (QMessageBox.question(
+                    self, title, text,
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+                and rows == again() and identity == self._selection_identity(rows))
+
+    def _extra_copy_rows(self):
+        """Yield the listed groups whose extra copies may be ticked together.
+
+        A tick on a group never covers the copy that stays: can_tick() refuses
+        one whose rows do not establish which copy that is. A group holding a
+        copy the user keeps is left to be ticked by hand.
+        """
+        for proxy_row in range(self._proxy.rowCount()):
+            src = self._proxy.mapToSource(self._proxy.index(proxy_row, COL_NAME)).row()
+            entity = self._model.get_entity(src) or {}
+            extras = [p for p in entity.get("removable_duplicate_paths") or [] if p]
+            if (extras and entity.get("entity_type") == "duplicate_group"
+                    and not self._model.is_checked(src)
+                    and finding_case.can_tick(entity)
+                    and not any(map(is_kept, extras))):
+                yield src
+
+    def _refresh_keep_one_button(self):
+        if self.category == "Duplicates":
+            self._btn_keep_one.setEnabled(next(self._extra_copy_rows(), None) is not None)
+
+    def _select_extra_copies(self):
+        if self.category != "Duplicates":
+            return              # no button leads here
+        rows = set(self._extra_copy_rows())
         if not rows:
             return
-        if risk != "Safe":
-            identity = self._selection_identity(rows)
-            if QMessageBox.question(
-                    self, tr("Select by risk…"),
-                    tr("Add {n} matching items rated {risk}? Check the selection before cleanup.",
-                       n=len(rows), risk=tr(risk)),
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                return
-            if rows != self._eligible_rows(risk) or identity != self._selection_identity(rows):
-                return
-        self._model.set_checked_rows(rows, True)
+        text = tr_count(
+            "Select the extra copies in {n} groups? The newest copy in each stays. "
+            "Check the selection before cleanup.", len(rows),
+            singular="Select the extra copies in {n} group? The newest copy stays. "
+                     "Check the selection before cleanup.", n=len(rows))
+        review = sum(normalize_risk(self._model.get_entity(src).get("risk", "Review")) == "Review"
+                     for src in rows)
+        if review:
+            text += "\n\n" + tr("Groups rated {risk}: {n}. Their copies may belong to "
+                                "different programs.", risk=tr("Review"), n=review)
+        if self._agreed(tr("Keep one copy, select the rest"), text, rows,
+                        lambda: set(self._extra_copy_rows())):
+            self._model.set_checked_rows(rows, True)
 
     def _eligible_rows(self, risk="Safe") -> set:
         """Keep one-click selection Safe. Never widen a hand-picked subset."""
@@ -5571,7 +5630,9 @@ class CategoryDetailView(QFrame):
             count = counts[risk]
             action.setText(f"{tr(risk)} ({count:,})")
             action.setEnabled(bool(count))
-        self._select_by_risk.setVisible(self._proxy.rowCount() > 0)
+        self._select_by_risk.setVisible(
+            self.category in _BULK_SELECT_CATEGORIES and self._proxy.rowCount() > 0)
+        self._refresh_keep_one_button()
         n = counts["Safe"]
         self._btn_select_all.setText(
             tr_count("Select {n:,} safe items", n, singular="Select {n} safe item", n=n)
@@ -5949,6 +6010,7 @@ class CategoryDetailView(QFrame):
     # ── Selection & cleanup ───────────────────────────────────────
 
     def _update_selection_display(self):
+        self._refresh_keep_one_button()
         checked = self._model.checked_entities()
         count = sum(len(e["cleanup_selected_paths"])
                     if "cleanup_selected_paths" in e else 1 for e in checked)

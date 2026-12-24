@@ -1,6 +1,7 @@
 """Non-destructive checks of selection, consent and verified previews."""
 import os
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
 from app.models.deletion_scope import file_paths_of
@@ -142,3 +143,98 @@ def test_drilled_folder_uses_only_the_selected_file(qapp, tmp_path, monkeypatch)
     finally:
         view.stop_background_work()
         view.deleteLater()
+
+
+# ── bulk selection by category ────────────────────────────────────
+
+def group(tmp_path, name, risk="Optional", copies=3):
+    from app.models.smart_entity import SmartEntity
+    paths = [str(tmp_path / f"{name}{i}.bin") for i in range(copies)]
+    volume = os.path.splitdrive(paths[0])[0]
+    return SmartEntity(
+        path=paths[0], name=name, entity_type="duplicate_group", risk=risk,
+        size_bytes=10 * copies, file_count=copies, dup_reclaimable=10 * (copies - 1),
+        duplicate_locations=[dict(path=p, volume=volume, size_bytes=10) for p in paths],
+        removable_duplicate_paths=paths[1:]).to_dict()
+
+
+def armed_paths(view):
+    from app.screens.cleanup_dialog import _cleanup_targets_for_item
+    return {t["path"] for e in view._model.checked_entities()
+            for t in _cleanup_targets_for_item(e)}
+
+
+def test_select_by_risk_follows_the_bulk_selection_rule(qapp, monkeypatch):
+    from app.screens.findings_dashboard import _BULK_SELECT_CATEGORIES
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    for category in ("Archives", "Duplicates", "Media", "Images", "Documents",
+                     "Downloads", "Applications"):
+        view = CategoryDetailView()
+        view.set_category(category, [
+            dict(path=f"E:/test/{risk}", name=risk, entity_type="archive_group", risk=risk,
+                 size_bytes=1) for risk in ("Safe", "Optional", "Review")])
+        offered = category in _BULK_SELECT_CATEGORIES
+        assert view._select_by_risk.isHidden() is not offered
+        assert view._btn_keep_one.isHidden() is (category != "Duplicates")
+        for risk in ("Safe", "Optional", "Review"):
+            view._select_risk(risk)
+        assert len(view._model.checked_entities()) == (3 if offered else 0), category
+        view.close()
+
+
+def test_keep_one_copy_selects_the_rest_and_never_a_whole_group(qapp, monkeypatch, tmp_path):
+    asked = []
+    answer = [QMessageBox.No]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a) or answer[0])
+    groups = [group(tmp_path, "a"), group(tmp_path, "b", "Review", copies=2)]
+    whole = group(tmp_path, "whole")          # names its own keeper as an extra
+    whole["removable_duplicate_paths"].append(whole["path"])
+    system = group(tmp_path, "system", "Protected")
+    view = CategoryDetailView()
+    view.set_category("Duplicates", groups + [whole, system])
+    view._btn_keep_one.click()
+    assert not armed_paths(view) and asked[0][-1] == QMessageBox.No
+    assert "2 groups" in asked[0][2] and "Review: 1" in asked[0][2]
+
+    answer[0] = QMessageBox.Yes
+    view._btn_keep_one.click()
+    assert armed_paths(view) == {p for g in groups for p in g["removable_duplicate_paths"]}
+    for g in groups:
+        assert g["path"] not in armed_paths(view)
+    assert not view._btn_keep_one.isEnabled()
+    view._clear_selection_state()
+    assert view._btn_keep_one.isEnabled()
+    view.close()
+
+
+def test_keep_one_copy_leaves_out_kept_copies_and_filtered_groups(qapp, monkeypatch, tmp_path):
+    from app.services.keep_list import keep
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    free, keeper, extra, hidden = (group(tmp_path, n) for n in (
+        "free", "keeper", "extra", "hidden"))
+    assert keep(keeper["path"]) and keep(extra["removable_duplicate_paths"][1])
+    view = CategoryDetailView()
+    view.set_category("Duplicates", [free, keeper, extra, hidden])
+    view._select_extra_copies()
+    assert armed_paths(view) == set(free["removable_duplicate_paths"]
+                                    + hidden["removable_duplicate_paths"])
+    view._clear_selection_state()
+    view._search.setText("free")
+    view._apply_search_now()
+    view._select_extra_copies()
+    assert armed_paths(view) == set(free["removable_duplicate_paths"])
+    view.close()
+
+
+def test_keep_one_copy_drops_an_answer_to_an_older_list(qapp, monkeypatch, tmp_path):
+    view = CategoryDetailView()
+    view.set_category("Duplicates", [group(tmp_path, "a"), group(tmp_path, "b")])
+
+    def change(*_):
+        view._model.setData(view._model.index(0, 0), Qt.Checked, Qt.CheckStateRole)
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", change)
+    view._select_extra_copies()
+    assert len(view._model.checked_entities()) == 1
+    view.close()

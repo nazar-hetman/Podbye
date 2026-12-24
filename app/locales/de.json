@@ -1733,5 +1733,10 @@
   "Outside current bin limits or unavailable: {n}. Podbye checks again before moving each file.": "Zu groß oder nicht verfügbar: {n}. Podbye prüft jede Datei vor dem Verschieben erneut.",
   "Does not fit": "Passt nicht",
   "{count:,} duplicate groups.__one": "{count:,} Duplikatgruppe",
-  "Actions": "Aktionen"
+  "Actions": "Aktionen",
+  "Keep one copy, select the rest": "Eine Kopie behalten, Rest wählen",
+  "Selects the extra copies of every listed group and leaves the newest. Groups with a copy marked Keep are left out.": "Wählt die zusätzlichen Kopien jeder angezeigten Gruppe und lässt die neueste stehen. Gruppen mit einer von der Bereinigung ausgeschlossenen Kopie werden ausgelassen.",
+  "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup.": "Zusätzliche Kopien in {n} Gruppen auswählen? Die neueste Kopie bleibt jeweils erhalten. Prüfen Sie die Auswahl vor der Bereinigung.",
+  "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup..__one": "Zusätzliche Kopien in {n} Gruppe auswählen? Die neueste Kopie bleibt erhalten. Prüfen Sie die Auswahl vor der Bereinigung.",
+  "Groups rated {risk}: {n}. Their copies may belong to different programs.": "Gruppen der Stufe „{risk}“: {n}. Ihre Kopien können zu verschiedenen Programmen gehören."
 }

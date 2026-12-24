@@ -49,6 +49,8 @@ Podbye includes four visual themes (Forest, Amber, Black and Paper) and six inte
 and **Choose files…** to select individual verified files. **Select what fits**
 chooses a subset when the folder exceeds the bin limit. **Select by risk…**
 works within the current filters and asks before adding Optional or Review items.
+It is offered only for disposable categories such as caches, logs and archives.
+In Duplicates, **Keep one copy, select the rest** selects the extra copies.
 **Review selection…** shows the cleanup plan. Permanent deletion always has a
 separate confirmation. Fixed exFAT, FAT, FAT32 and ReFS
 volumes use Windows' recorded path and size plus the volume and recycled size.

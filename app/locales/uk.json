@@ -2005,5 +2005,10 @@
   "Outside current bin limits or unavailable: {n}. Podbye checks again before moving each file.": "Поза лімітами кошика або недоступні: {n}. Podbye повторно перевіряє кожен файл перед переміщенням.",
   "Does not fit": "Не вміщується",
   "{count:,} duplicate groups.__one": "Груп дублікатів: {count:,}",
-  "Actions": "Дії"
+  "Actions": "Дії",
+  "Keep one copy, select the rest": "Залишити одну копію, вибрати решту",
+  "Selects the extra copies of every listed group and leaves the newest. Groups with a copy marked Keep are left out.": "Вибирає зайві копії в кожній показаній групі й залишає найновішу. Групи з копією, виключеною з очищення, пропускаються.",
+  "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup.": "Вибрати зайві копії в групах ({n})? Найновіша копія в кожній залишиться. Перевірте вибір перед очищенням.",
+  "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup..__one": "Вибрати зайві копії в {n} групі? Найновіша копія залишиться. Перевірте вибір перед очищенням.",
+  "Groups rated {risk}: {n}. Their copies may belong to different programs.": "Груп з оцінкою «{risk}»: {n}. Їхні копії можуть належати різним програмам."
 }
