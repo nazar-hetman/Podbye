@@ -1428,6 +1428,13 @@ class QuickCleanupScreen(QWidget):
                 info += "\n\n" + forecast.warning()
             if note := _capacity_note(self._item_sizes):
                 info += "\n\n" + note
+            for_good = (self._only_permanently(plan, approved_scope, forecast)
+                        if forecast.nothing_fits else [])
+            if for_good:
+                info += "\n\n" + tr(
+                    "Items that can only be deleted permanently: {n}.",
+                    n=f"{len(for_good):,}") + " " + tr(
+                    "Podbye asks first. A permanent deletion can't be undone.")
             dialog.setInformativeText(info)
             dialog.setDetailedText("\n".join(
                 f"{path} · {tr('Does not fit')}" if os.path.abspath(path) in forecast.left else path
@@ -1435,14 +1442,22 @@ class QuickCleanupScreen(QWidget):
             move = dialog.addButton(tr("Move to Recycle Bin"), QMessageBox.AcceptRole)
             move.setMinimumWidth(180)
             move.setEnabled(not forecast.nothing_fits)
+            delete = None
+            if for_good:
+                delete = dialog.addButton(tr("Delete permanently…"), QMessageBox.ActionRole)
+                delete.setAutoDefault(False)
             cancel = dialog.addButton(QMessageBox.Cancel)
             dialog.setDefaultButton(cancel)
             dialog.setEscapeButton(cancel)
             dialog.exec()
-            if dialog.clickedButton() is not move:
+            chosen = dialog.clickedButton()
+            if chosen is None or chosen not in (move, delete):
                 return
             if (self._state != _READY or bin_emptier.is_emptying()
                     or any(row not in self._rows for row, _ in plan)):
+                return
+            if chosen is delete:
+                self._delete_for_good(plan, for_good, temp_paths, temp_scan_scope)
                 return
 
         self._state = _CLEANING
@@ -1476,6 +1491,77 @@ class QuickCleanupScreen(QWidget):
         self._worker.progress.connect(self._on_cleanup_progress)
         self._worker.finished.connect(self._on_cleanup_done)
         self._worker.start()
+
+    def _only_permanently(self, plan, scope, forecast) -> list[dict]:
+        """The items of *plan* that Findings would offer to delete for good.
+
+        That the bin cannot take an item is not enough. It must pass the gate
+        Findings uses (not kept, not Protected), and be wholly as the scan found
+        it. What another row lists inside it is named, so that it stays. The
+        planner then checks each one again, as it does for Findings.
+        """
+        from app.models.detail_actions import only_permanently
+        from app.services.entity_detector import _is_protected_path
+
+        def norm(path):
+            return os.path.abspath(path).replace("\\", "/").rstrip("/").lower()
+
+        listed = {norm(p): p for row in self._rows for p in row.category.paths}
+        inside: dict[str, list] = {}
+        for key, path in listed.items():
+            above = key.rpartition("/")[0]
+            while above:
+                if above in listed:
+                    inside.setdefault(above, []).append(path)
+                above = above.rpartition("/")[0]
+        changed = {scope.origins.get(key, key) for key in scope.omitted}
+        items = {}
+        for _, cat in plan:
+            if cat.scan_files is None:
+                continue            # nothing to match its files against
+            for path in cat.paths:
+                key = os.path.abspath(path)
+                if key not in forecast.left or key in changed or path in items:
+                    continue
+                item = {
+                    "path": path, "name": os.path.basename(path) or path,
+                    "category": cat.label, "is_dir": os.path.isdir(path),
+                    "entity_type": "temp_folder" if cat.key == "user_temp" else "cache_folder",
+                    "risk": "Protected" if _is_protected_path(norm(path)) else cat.risk,
+                    "size_bytes": forecast.sizes[key],
+                    "contained_paths": inside.get(norm(path), []),
+                }
+                if only_permanently([item]):
+                    items[path] = item
+        return list(items.values())
+
+    def _delete_for_good(self, plan, items, temp_paths, temp_scan_scope):
+        """Ask about, and then delete, what no Recycle Bin can take."""
+        from app.screens.permanent_cleanup import PermanentCleanupDialog
+        from app.services.cleanup_engine import merge_permanent_followup
+        dialog = PermanentCleanupDialog.for_findings(
+            items, session_id="quick_cleanup", parent=self,
+            observations=tuple(f for _, cat in plan for f in cat.scan_files or ()),
+            temp_paths=temp_paths, temp_scan_scope=temp_scan_scope)
+        dialog.exec()
+        result, planned = dialog.result, dialog.planned
+        history_saved, self._cleanup_elapsed = dialog.history_saved, dialog.elapsed
+        dialog.deleteLater()
+        if result is None:
+            return
+        self._state = _DONE
+        self._cleaning_plan = plan
+        self._record_id = ""
+        for row in self._rows:
+            row.set_interactive(False)
+        self._update_replacement_note()
+        self._last_result = merge_permanent_followup(planned, result)
+        # What was selected and not offered is still there, not "already clean".
+        offered = {item["path"] for item in items}
+        self._last_result.unattempted += [
+            path for path in dict.fromkeys(p for _, cat in plan for p in cat.paths)
+            if path not in offered]
+        self._show_permanent_result(result, history_saved)
 
     def _on_cleanup_progress(self, done: int, total: int, path: str):
         if path:
@@ -1698,7 +1784,7 @@ class QuickCleanupScreen(QWidget):
             self._subtitle_lbl.setText(overall.explanation_text)
 
     def _review_permanent(self):
-        from app.screens.permanent_cleanup import PermanentCleanupDialog, permanent_result_summary
+        from app.screens.permanent_cleanup import PermanentCleanupDialog
         from app.services import bin_emptier
 
         if self._state != _DONE or not self._permanent_candidates or bin_emptier.is_emptying():
@@ -1719,6 +1805,11 @@ class QuickCleanupScreen(QWidget):
         self._btn_permanent.hide()
         from app.services.cleanup_engine import merge_permanent_followup
         self._last_result = merge_permanent_followup(self._last_result, retry)
+        self._show_permanent_result(retry, history_saved)
+
+    def _show_permanent_result(self, retry, history_saved):
+        """Show the merged result, and say what the permanent deletion did."""
+        from app.screens.permanent_cleanup import permanent_result_summary
         self._render_result(self._last_result)
         self.refresh_recycle_bin()
         notes = [self._progress_lbl.full_text()] if self._progress_lbl.isVisible() else []

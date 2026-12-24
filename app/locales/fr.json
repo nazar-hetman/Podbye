@@ -2014,5 +2014,6 @@
   "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup.": "Sélectionner les copies en trop de {n} groupes ? La copie la plus récente de chacun reste. Vérifiez la sélection avant le nettoyage.",
   "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup..__one": "Sélectionner les copies en trop de {n} groupe ? La copie la plus récente reste. Vérifiez la sélection avant le nettoyage.",
   "Groups rated {risk}: {n}. Their copies may belong to different programs.": "Groupes de niveau « {risk} » : {n}. Leurs copies peuvent appartenir à des programmes différents.",
-  "None of these files can go to the Recycle Bin right now.": "Aucun de ces fichiers ne peut aller dans la Corbeille pour le moment."
+  "None of these files can go to the Recycle Bin right now.": "Aucun de ces fichiers ne peut aller dans la Corbeille pour le moment.",
+  "Items that can only be deleted permanently: {n}.": "Éléments qui ne peuvent être que supprimés définitivement : {n}."
 }

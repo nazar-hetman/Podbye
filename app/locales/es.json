@@ -1754,5 +1754,6 @@
   "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup.": "¿Elegir las copias sobrantes de {n} grupos? En cada uno queda la copia más reciente. Revisa la selección antes de limpiar.",
   "Select the extra copies in {n} groups? The newest copy in each stays. Check the selection before cleanup..__one": "¿Elegir las copias sobrantes de {n} grupo? Queda la copia más reciente. Revisa la selección antes de limpiar.",
   "Groups rated {risk}: {n}. Their copies may belong to different programs.": "Grupos de nivel «{risk}»: {n}. Sus copias pueden pertenecer a programas distintos.",
-  "None of these files can go to the Recycle Bin right now.": "Ninguno de estos archivos puede ir ahora a la Papelera."
+  "None of these files can go to the Recycle Bin right now.": "Ninguno de estos archivos puede ir ahora a la Papelera.",
+  "Items that can only be deleted permanently: {n}.": "Elementos que solo se pueden eliminar permanentemente: {n}."
 }

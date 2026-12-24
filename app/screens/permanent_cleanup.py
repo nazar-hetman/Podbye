@@ -1,7 +1,8 @@
 """Permanent deletion: one question of its own, for what no Recycle Bin can take.
 
 Reached from a refused recycle (Quick Cleanup, the cleanup dialog) or directly
-from Findings, where the plan is made first. Either way it lists concrete
+from Findings and from Quick Cleanup when no bin would take anything, where the
+plan is made first. Either way it lists concrete
 targets the engine has checked, says why they cannot be recycled, and starts
 nothing unless the button is pressed. Cancel is the default, and there is
 deliberately no way to stop it from asking. What Podbye advises keeping is said
@@ -10,6 +11,7 @@ to be so, with the reason, and needs a tick before the button works.
 from __future__ import annotations
 
 import os
+import time
 from copy import deepcopy
 
 from PySide6.QtCore import Qt
@@ -78,7 +80,8 @@ class PlanWorker(CleanupWorker):
     """Checks findings as cleanup would and reports what only permanent
     deletion could remove. Removes nothing."""
 
-    def __init__(self, items: list, *, observations=None, session_is_current=None, parent=None):
+    def __init__(self, items: list, *, observations=None, session_is_current=None, parent=None,
+                 temp_paths=(), temp_scan_scope=None):
         from app.screens.cleanup_dialog import _cleanup_targets_for_item
         items = deepcopy(items)
         targets = [target for item in items
@@ -88,7 +91,8 @@ class PlanWorker(CleanupWorker):
             exclude_by_path={target["path"]: list(target["cleanup_exclude_paths"])
                              for target in targets if target.get("cleanup_exclude_paths")},
             approved_scope=ScopeCapture(), selection_scopes=items,
-            session_is_current=session_is_current, plan_only=True, parent=parent)
+            session_is_current=session_is_current, plan_only=True, parent=parent,
+            temp_paths=temp_paths, temp_scan_scope=temp_scan_scope)
         self._observations = observations
 
     def run(self):
@@ -102,7 +106,7 @@ class PermanentCleanupDialog(QDialog):
     def __init__(self, candidates, *, session_id, session_is_current=None, parent=None,
                  follow_up_of: str = "", plan: PlanWorker | None = None, items=()):
         """*items* are the findings the candidates came from. Quick Cleanup has
-        none: it offers only what Podbye rates Safe."""
+        none after a refused recycle: it offers only what Podbye rates Safe."""
         super().__init__(parent)
         self._items = list(items)
         self._understood = None
@@ -113,6 +117,8 @@ class PermanentCleanupDialog(QDialog):
         self._worker = None
         self._plan = plan
         self.result = None
+        self.planned = None     # what the check found, when it was made here
+        self.elapsed = 0.0      # seconds the deletion itself took
         self.history_saved = None
         self.setWindowTitle(tr("Delete permanently?"))
         self.resize(640, 370)
@@ -167,11 +173,15 @@ class PermanentCleanupDialog(QDialog):
 
     @classmethod
     def for_findings(cls, items: list, *, session_id, observations=None,
-                     session_is_current=None, parent=None):
+                     session_is_current=None, parent=None,
+                     temp_paths=(), temp_scan_scope=None):
+        """*temp_paths* and *temp_scan_scope* are Quick Cleanup's Temp items, which
+        must still be a week old and as they were found."""
         return cls({}, session_id=session_id, session_is_current=session_is_current,
                    parent=parent, items=items, plan=PlanWorker(
                        items, observations=observations,
-                       session_is_current=session_is_current))
+                       session_is_current=session_is_current,
+                       temp_paths=temp_paths, temp_scan_scope=temp_scan_scope))
 
     def _ask(self, left_out: int = 0):
         """Say what would go, why it cannot be recycled, and that it is final."""
@@ -217,6 +227,7 @@ class PermanentCleanupDialog(QDialog):
         if result.cancelled or result.session_changed:
             super().reject()
             return
+        self.planned = result
         self._targets = dict(result.permanent_candidates)
         left_out = len(set(result.failed) | set(result.skipped_kept) | set(result.skipped_cloud)
                        | set(result.skipped_protected)
@@ -252,6 +263,7 @@ class PermanentCleanupDialog(QDialog):
             self._targets, session_is_current=self._session_is_current, parent=self,
         )
         self._worker.finished.connect(self._finished)
+        self.elapsed = -time.monotonic()
         self._worker.start()
 
     def reject(self):
@@ -272,6 +284,7 @@ class PermanentCleanupDialog(QDialog):
 
     def _finished(self, result):
         self._worker.wait()
+        self.elapsed += time.monotonic()
         self.result = result
         from app.state.session_store import save_cleanup_record
 
