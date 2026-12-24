@@ -17,7 +17,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--selection", choices=["qt", "not qt"], required=True)
     args = parser.parse_args()
-    nodes = sorted(_collect("-m", args.selection))
+    selection = args.selection
+    if os.environ.get("PODBYE_DISPOSABLE_TESTS") != "1":
+        print("Local safety mode: excluding destructive tests.", flush=True)
+        selection = f"({selection}) and not destructive"
+    nodes = sorted(_collect("-m", selection))
     size = 50 if args.selection == "qt" else max(1, len(nodes))
     failed = False
     for offset in range(0, len(nodes), size):
@@ -25,7 +29,7 @@ def main() -> int:
         print(f"Testing {offset + 1}-{offset + len(batch)} of {len(nodes)} ({args.selection})", flush=True)
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-             *(["-m", args.selection] if args.selection == "not qt" else batch)],
+             *(["-m", selection] if args.selection == "not qt" else batch)],
             cwd=ROOT, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
         )
         if result.returncode:

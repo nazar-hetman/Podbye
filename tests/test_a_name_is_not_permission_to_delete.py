@@ -225,6 +225,9 @@ def test_a_row_never_says_keep_this_data_beside_a_delete_button(monkeypatch):
     monkeypatch.setattr(app_presence, "presence",
                         lambda name, strong_only=False: (app_presence.PRESENT, "Start Menu"))
 
+    # The classifier recognises drive:/Users/name, independent of the
+    # test runner's own temporary home directory depth.
+    monkeypatch.setenv("USERPROFILE", "C:/Users/PodbyeTest")
     ent = _Ent(f"{_home()}/.vscode", "dev_artifacts", "Safe")
     ed._enrich_support_folders([ent])
 

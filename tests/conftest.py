@@ -428,7 +428,25 @@ def _module_can_build_widgets(path: str) -> bool:
     return cached
 
 
+# These modules move, rename or delete fixtures, exercise permanent cleanup,
+# or intentionally change files during a cleanup. Keep even targeted pytest
+# invocations safe. Mark new destructive tests with @pytest.mark.destructive.
+_DISPOSABLE_MODULES = frozenset("""
+test_a_fixed_drive_has_its_bin test_a_refused_file_stays test_bound_cleanup
+test_cleanup_beta_safeguards test_cleanup_settings_integrity test_deletion_scope
+test_duplicate_comparison test_file_recycling test_partial_cleanup_size
+test_permanent_cancel test_permanent_retry test_recycle_never_escalates
+test_recycle_verification test_resume_frontier test_scan_cleanup_identity
+test_walkthrough_selection_safety test_what_is_no_longer_there
+""".split())
+
+
 def pytest_collection_modifyitems(items):
     for item in items:
+        if item.path.stem in _DISPOSABLE_MODULES:
+            item.add_marker(pytest.mark.destructive)
+        if (item.get_closest_marker("destructive") is not None
+                and os.environ.get("PODBYE_DISPOSABLE_TESTS") != "1"):
+            item.add_marker(pytest.mark.skip(reason="Requires a disposable test environment"))
         if _module_can_build_widgets(str(item.path)):
             item.add_marker(pytest.mark.qt)

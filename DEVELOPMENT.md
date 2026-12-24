@@ -1,5 +1,11 @@
 # Development guide
 
+**Test safety.** Local runs of both pytest and the batch runner exclude destructive tests.
+Tests that move, replace or delete fixtures must carry the `destructive` marker.
+Only on a disposable machine or ephemeral CI runner, set `PODBYE_DISPOSABLE_TESTS=1`
+for the test process to include those tests. A local pass is incomplete release evidence.
+
+
 Podbye is a Windows desktop application built with Python and PySide6. It
 analyzes local storage, presents results for review, and keeps cleanup actions
 explicit and reversible by default.

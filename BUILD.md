@@ -1,5 +1,11 @@
 # Building Podbye
 
+**Test safety.** Local runs of both pytest and the batch runner exclude destructive tests.
+Tests that move, replace or delete fixtures must carry the `destructive` marker.
+Only on a disposable machine or ephemeral CI runner, set `PODBYE_DISPOSABLE_TESTS=1`
+for the test process to include those tests. A local pass is incomplete release evidence.
+
+
 ```
 .venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller==6.21.0
 .venv\Scripts\python.exe -m PyInstaller --noconfirm podbye.spec
