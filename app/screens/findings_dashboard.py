@@ -6235,9 +6235,15 @@ class CategoryDetailView(QFrame):
         if result and result.succeeded and self._scan_state.session_context == context:
             # Remove the cleaned rows from THIS category view immediately so the
             # user can't re-click cleanup on items that are already gone.
-            self._model.remove_cleaned(result.succeeded, bytes_by_path=result.bytes_by_path)
+            self._found -= self._model.remove_cleaned(
+                result.succeeded, bytes_by_path=result.bytes_by_path)
+            self._sync_shrunk_rows(result.succeeded)
+            self.entities = [self._model.get_entity(row)
+                             for row in range(self._model.rowCount())]
+            self._show_total()
             self._rebuild_entity_rows()
             self._update_footer()
+            self._update_selection_display()
             self._clear_detail_sidebar()
             permanently_deleted = set(getattr(result, "not_recycled", ()))
             recycled = [path for path in result.succeeded if path not in permanently_deleted]
@@ -6258,6 +6264,43 @@ class CategoryDetailView(QFrame):
                     count=n, freed=freed))
             return True
         return False
+
+    def _sync_shrunk_rows(self, succeeded):
+        """Rows that lost files but stay take their size and count from the scan.
+
+        The scan has already taken the recycled files out. Without this a folder
+        kept showing them, ticked, until its category was opened again.
+        """
+        from app.models.item_key import AMBIGUOUS, index_by_key
+
+        def norm(path):
+            return (path or "").replace("\\", "/").rstrip("/").lower()
+
+        gone = set(map(norm, succeeded))
+        touched = set(gone)
+        for path in gone:
+            while (path := path.rpartition("/")[0]) and path not in touched:
+                touched.add(path)
+        live = index_by_key(getattr(self._scan_state, "entities", None) or ())
+        as_shown = getattr(self._scan_state, "as_shown", None)
+        changed = {}
+        for row in range(self._model.rowCount()):
+            entity = self._model.get_entity(row)
+            if (norm(entity.get("path")) not in touched and gone.isdisjoint(
+                    map(norm, entity.get("removable_duplicate_paths") or ()))):
+                continue
+            item = live.get(item_key(entity))
+            if item is None or item is AMBIGUOUS:
+                continue
+            shown = dict(as_shown(item) if callable(as_shown) else item.to_dict(),
+                         _session_context=self._session_context)
+            changed[item_key(entity)] = finding_case.prepare(shown)
+        rows = self._model.replace_entities(changed)
+        for row in rows:
+            self._model.forget_recycled(row, gone)
+        self._model.reset_rows([row for row in rows if not finding_case.can_tick(
+            self._model.get_entity(row))])
+        self._proxy.invalidate()
 
     def _handle_deep_uninstall(self, entity: dict):
         # As Windows lists it: that is what the uninstaller removes, and it is

@@ -173,7 +173,8 @@ class FindingsTableModel(QAbstractTableModel):
         """Drop or shrink rows whose files were just recycled.
 
         An entity is removed when its own path was cleaned, or when every file
-        it represented (``removable_file_paths``) is gone. A bucket that was
+        it represented (``removable_file_paths``, or the extra copies of a
+        duplicate, whose own path is the copy that stays) is gone. A bucket that was
         only *partially* cleaned keeps its survivors but drops the recycled
         files (and updates ``file_count``) so the already-deleted files don't
         reappear when it is reopened. Returns the count of fully-removed rows.
@@ -188,7 +189,10 @@ class FindingsTableModel(QAbstractTableModel):
         changed = False
         for e in self._entities:
             ep = (e.get("path", "") or "").replace("\\", "/").lower().rstrip("/")
-            if ep in norm:
+            copies = ([p for p in e.get("removable_duplicate_paths") or [] if p]
+                      if e.get("entity_type") == "duplicate_group" else [])
+            if ep in norm or (copies and all(
+                    p.replace("\\", "/").lower() in full for p in copies)):
                 changed = True
                 continue
             rfp = [p for p in (e.get("removable_file_paths") or []) if p]
@@ -379,6 +383,26 @@ class FindingsTableModel(QAbstractTableModel):
                 self._untick(row, RESET)
                 index = self.index(row, COL_CHECK)
                 self.dataChanged.emit(index, index, [Qt.CheckStateRole])
+
+    def forget_recycled(self, row: int, gone: set):
+        """Take the files in *gone* out of what is ticked on *row*.
+
+        *gone* holds lower-case paths with forward slashes. A tick with no file
+        left behind it goes as well.
+        """
+        chosen = self._file_selections.get(row)
+        if chosen is None:
+            if not self._entities[row].get("file_count"):
+                self.reset_rows([row])
+            return
+        left = [p for p in chosen if p.replace("\\", "/").lower() not in gone]
+        if not left:
+            self.reset_rows([row])
+        elif len(left) != len(chosen):
+            self._file_selections[row] = (
+                {p: chosen[p] for p in left} if isinstance(chosen, dict) else left)
+            index = self.index(row, COL_CHECK)
+            self.dataChanged.emit(index, index, [Qt.CheckStateRole])
 
     def choice_state(self, rows) -> str:
         """NEVER_CHOSEN, CHOSEN, CLEARED or RESET for a set of rows."""

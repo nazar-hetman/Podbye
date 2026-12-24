@@ -1,6 +1,7 @@
 """Non-destructive checks of selection, consent and verified previews."""
 import os
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
@@ -237,4 +238,127 @@ def test_keep_one_copy_drops_an_answer_to_an_older_list(qapp, monkeypatch, tmp_p
     monkeypatch.setattr(QMessageBox, "question", change)
     view._select_extra_copies()
     assert len(view._model.checked_entities()) == 1
+    view.close()
+
+
+# ── rows after a partial cleanup ──────────────────────────────────
+
+def cleaned_view(monkeypatch, category, entities, findings, succeeded, choose):
+    """Open *category*, let *choose* tick, then recycle *succeeded* in pretence."""
+    from app.models.finding import Finding
+    from app.screens import findings_dashboard as fd
+    from app.models.detail_actions import BinOutlook
+    from app.services.cleanup_engine import CleanupResult
+    from app.services.entity_detector import CLASSIFIER_VERSION
+    from app.state.scan_state import ScanState
+    state = ScanState()
+    state._scan_mode = "smart"
+    state._classifier_version = CLASSIFIER_VERSION
+    state.add_findings([Finding(
+        path=path, name=os.path.basename(path), is_dir=False, size_bytes=size, extension="",
+        modified=0, accessed=0, parent=os.path.dirname(path)) for path, size in findings.items()])
+    state._entities = entities
+    result = CleanupResult(succeeded=list(succeeded),
+                           bytes_by_path={p: findings[p] for p in succeeded},
+                           total_bytes_freed=sum(findings[p] for p in succeeded))
+
+    class Dialog:
+        def __init__(self, **kwargs):
+            pass
+
+        def exec(self):
+            state.remove_entities_by_path(set(succeeded), bytes_by_path=result.bytes_by_path)
+
+        def cleanup_result(self):
+            return result
+
+    monkeypatch.setattr(fd, "CleanupConfirmDialog", Dialog)
+    monkeypatch.setattr(fd, "together_outlook", lambda items: BinOutlook())
+    for box in ("information", "question"):         # unexpected here: fail, do not wait
+        monkeypatch.setattr(QMessageBox, box, lambda *a: pytest.fail(str(a[1:3])))
+    view = CategoryDetailView()
+    view.set_scan_state(state)
+    view.set_category(category, [e.to_dict() for e in entities])
+    choose(view)
+    return view
+
+
+def folder(path, sizes, kind="media_collection"):
+    from app.models.smart_entity import SmartEntity
+    return SmartEntity(path=path, name=os.path.basename(path), entity_type=kind,
+                       size_bytes=sum(sizes), file_count=len(sizes), risk="Review")
+
+
+def test_a_folder_row_shrinks_and_drops_the_recycled_ticks(qapp, monkeypatch):
+    files = {"T:/films/a": 100, "T:/films/b": 80, "T:/films/c": 120, "T:/other/d": 7}
+    chosen = {"T:/films/a": 100, "T:/films/b": 80}
+
+    def choose(view):
+        view._model.set_file_selection(0, list(chosen), folder_sizes=chosen)
+        view._model.set_checked_rows([1], True)
+        assert view._sel_count_lbl.text() == "3 selected"
+
+    view = cleaned_view(
+        monkeypatch, "Media",
+        [folder("T:/films", [100, 80, 120]), folder("T:/other", [7])], files,
+        ["T:/films/a"], choose)
+    view._show_selected_cleanup(view._model.cleanup_entity(0))
+    row = view._model.get_entity(0)
+    assert (row["size_bytes"], row["file_count"], row["size"]) == (200, 2, "200 B")
+    assert view._model.file_selection(0) == ["T:/films/b"]      # it was not recycled
+    assert view._model.is_checked(1)                            # nor was this
+    assert view._sel_count_lbl.text() == "2 selected"
+    assert "207 B" in view._stats_lbl.text()
+    shown = {r._thing["name"]: r._thing["size_bytes"] for r in view._row_pool
+             if not r.isHidden()}
+    assert shown == {"films": 200, "other": 7}
+    view.close()
+
+
+def test_a_folder_row_with_nothing_ticked_left_is_unticked(qapp, monkeypatch):
+    files = {"T:/films/a": 100, "T:/films/b": 80}
+    view = cleaned_view(
+        monkeypatch, "Media", [folder("T:/films", [100, 80])], files, ["T:/films/a"],
+        lambda v: v._model.set_file_selection(
+            0, ["T:/films/a"], folder_sizes={"T:/films/a": 100}))
+    view._show_selected_cleanup(view._model.cleanup_entity(0))
+    assert view._model.get_entity(0)["size_bytes"] == 80
+    assert not view._model.is_checked(0) and view._model.file_selection(0) is None
+    assert view._sel_count_lbl.text() == "0 selected" and not view._btn_clean.isEnabled()
+    view.close()
+
+
+def test_an_emptied_folder_row_is_unticked(qapp, monkeypatch):
+    files = {"T:/films/a": 100}
+    view = cleaned_view(monkeypatch, "Media", [folder("T:/films", [100])], files,
+                        ["T:/films/a"], lambda v: v._model.set_checked_rows([0], True))
+    view._show_selected_cleanup(view._model.get_entity(0))
+    row = view._model.get_entity(0)
+    assert (row["size_bytes"], row["file_count"]) == (0, 0)
+    assert not view._model.is_checked(0)
+    view.close()
+
+
+def test_duplicate_rows_follow_the_copies_that_are_left(qapp, monkeypatch):
+    from app.models.smart_entity import SmartEntity
+
+    def copies(name, n):
+        paths = [f"T:/{name}/{i}.bin" for i in range(n)]
+        return SmartEntity(
+            path=paths[0], name=f"{name} · {n} copies", entity_type="duplicate_group",
+            risk="Optional", size_bytes=10 * n, file_count=n, dup_reclaimable=10 * (n - 1),
+            duplicate_locations=[dict(path=p, volume="T:", size_bytes=10) for p in paths],
+            removable_duplicate_paths=paths[1:])
+
+    groups = [copies("whole", 2), copies("part", 3)]
+    files = {row["path"]: 10 for g in groups for row in g.duplicate_locations}
+    view = cleaned_view(monkeypatch, "Duplicates", groups, files,
+                        ["T:/whole/1.bin", "T:/part/1.bin"],
+                        lambda v: v._model.set_checked_rows([0, 1], True))
+    view._show_cleanup()
+    assert view._model.rowCount() == 1
+    row = view._model.get_entity(0)
+    assert (row["name"], row["file_count"]) == ("part · 2 copies", 2)
+    assert row["removable_duplicate_paths"] == ["T:/part/2.bin"]
+    assert view._model.checked_entities() == []
     view.close()
