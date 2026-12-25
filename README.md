@@ -160,6 +160,8 @@ Podbye is free software: you can redistribute it and/or modify it under the term
 
 This applies from 1.0.0-beta.9 on. Earlier releases were published under the PolyForm Noncommercial License 1.0.0.
 
+An [additional permission](THIRD-PARTY-NOTICES.md#additional-permission-for-microsofts-runtime-libraries) under section 7 of the GPL allows sharing Podbye together with Microsoft's Visual C++ runtime and MFC libraries, which come with it.
+
 Bundled dependencies have their own licenses. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [DEPENDENCY-SOURCES.md](DEPENDENCY-SOURCES.md).
 
 Copyright (c) 2026 Nazar Hetman.
