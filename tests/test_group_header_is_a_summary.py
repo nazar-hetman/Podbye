@@ -96,8 +96,8 @@ def test_a_group_outside_windows_containers_claims_no_location():
 
 def test_the_left_pane_row_says_where(view):
     view.set_category("Application Data", SPLIT_APP)
-    meta = _thing(view, "Contoso")["meta"]
-    assert "Roaming" in meta and "Local" in meta, meta
+    more = _thing(view, "Contoso")["more"]      # on hover; the line itself is short
+    assert "Roaming" in more and "Local" in more, more
 
 
 def test_a_lone_row_under_appdata_says_where_too():

@@ -699,6 +699,37 @@ def _entity_contains_text(entity: dict) -> str:
     return " · ".join(parts) if parts else tr("Contents not summarized")
 
 
+def _row_meta_text(entity: dict) -> str:
+    """The line under a name in the list: files, folders, and what they are.
+
+    Nothing else. The rating has a column of its own, and places, savings and
+    the kinds in a list of files took the room these three need. They are in
+    the row's tooltip and in the panel.
+    """
+    if entity.get("gone"):
+        return _gone_lines(entity)[0]
+    from app.models.file_grouping import kind_of
+    files = int(entity.get("file_count", 0) or 0)
+    folders = int(entity.get("folder_count", 0) or 0)
+    listed = [p for p in (entity.get("removable_file_paths") or []) if p]
+    if entity.get("entity_type") == "duplicate_group":
+        copies = [loc["path"] for loc in _duplicate_locations(entity)]
+        files = _duplicate_copy_count(entity)
+        folders = len({os.path.dirname(_norm_path(path)).lower() for path in copies})
+        kinds = {kind_of(path) for path in copies}
+    elif listed:
+        files = files or len(listed)
+        kinds = {kind_of(path) for path in listed}
+    else:
+        kinds = {entity.get("kind_label") or entity.get("entity_type_label")
+                 or entity.get("semantic_label") or ""}
+    # Files of several kinds: the type label calls such a list a folder.
+    kind = kinds.pop() if len(kinds) == 1 else entity.get("category", "")
+    parts = [_files_text(files) if files else "", _folders_text(folders) if folders else "",
+             tr(kind) if kind else ""]
+    return " · ".join(part for part in parts if part) or tr("Contents not summarized")
+
+
 def _entity_context_text(entity: dict) -> str:
     entity_type = entity.get("entity_type", "")
     if entity_type == "duplicate_group":
@@ -4494,8 +4525,10 @@ class ThingRow(QFrame):
         self._check.clicked.connect(self._on_ticked)
         outer.addWidget(self._check, alignment=Qt.AlignVCenter)
 
-        center = QVBoxLayout()
-        center.setSpacing(3)
+        # Two lines. The name shares the first with the rating and the size,
+        # each in a column of its own; what is under it has the second.
+        lines = QVBoxLayout()
+        lines.setSpacing(3)
 
         title_row = QHBoxLayout()
         title_row.setSpacing(6)
@@ -4513,28 +4546,29 @@ class ThingRow(QFrame):
         self._lock_lbl.setFixedWidth(14)
         title_row.addWidget(self._lock_lbl, alignment=Qt.AlignVCenter)
         self._risk_badge = Badge(tr("Review"), "review")
-        center.addLayout(title_row)
+        # As wide as its word, like the badges in Startups. The column is as
+        # wide as the list's widest, see set_badge_width().
+        self._badge_col = QWidget()
+        badge_lay = QHBoxLayout(self._badge_col)
+        badge_lay.setContentsMargins(4, 0, 0, 0)
+        badge_lay.addWidget(self._risk_badge)
+        badge_lay.addStretch()
+        title_row.addWidget(self._badge_col, alignment=Qt.AlignVCenter)
+        self._size_lbl = QLabel("")
+        self._size_lbl.setStyleSheet(
+            "font-family: 'JetBrains Mono'; font-size: 12px; font-weight: 600;")
+        self._size_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._size_lbl.setMinimumWidth(66)
+        title_row.addWidget(self._size_lbl)
+        lines.addLayout(title_row)
 
         self._meta_lbl = ElidedLabel("")
         self._meta_lbl.setObjectName("Muted")
         self._meta_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 10px;")
         details = QHBoxLayout()
-        details.setSpacing(5)
-        details.addWidget(self._risk_badge, alignment=Qt.AlignVCenter)
+        details.setSpacing(8)
         details.addWidget(self._meta_lbl, stretch=1)
-        center.addLayout(details)
-        outer.addLayout(center, stretch=1)
-
-        right = QVBoxLayout()
-        right.setSpacing(2)
-        right.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
-        self._size_lbl = QLabel("")
-        self._size_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 12px; font-weight: 600;")
-        self._size_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self._size_lbl.setMinimumWidth(58)
-        right.addWidget(self._size_lbl)
 
         # The armed count. Never hidden once anything in the thing is armed —
         # a thing that is partly selected has to say so on its own row.
@@ -4542,11 +4576,15 @@ class ThingRow(QFrame):
         self._armed_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 10px;")
         self._armed_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self._armed_lbl.setMinimumWidth(78)
-        right.addWidget(self._armed_lbl)
-        outer.addLayout(right)
+        details.addWidget(self._armed_lbl)
+        lines.addLayout(details)
+        outer.addLayout(lines, stretch=1)
 
         self.bind(thing)
+
+    def set_badge_width(self, width: int):
+        """Every row of a list gives the ratings the same room."""
+        self._badge_col.setFixedWidth(width + 4)
 
     # ── binding ───────────────────────────────────────────────────
 
@@ -4562,6 +4600,7 @@ class ThingRow(QFrame):
             self._risk_badge.set_badge(tr(risk), _status_variant(risk))
             self._risk_badge.setToolTip(verdict_help(risk))
         self._meta_lbl.setText(thing.get("meta", ""))
+        self._meta_lbl.setToolTip(thing.get("more") or thing.get("meta", ""))
         self._size_lbl.setText(_format_size(thing.get("size_bytes", 0)))
         self.refresh_armed()
         self._apply_style()
@@ -5021,6 +5060,11 @@ class FolderTreeView(QFrame):
             self.entity_activated.emit(node.entity)
 
 
+# The list beside the panel: the least it gets, and what it leaves the panel.
+_LIST_MIN_WIDTH = 300
+_PANEL_NEEDS = 430
+
+
 class CategoryDetailView(QFrame):
     """Category drill-down using a calmer list with right-side inspection."""
 
@@ -5263,7 +5307,12 @@ class CategoryDetailView(QFrame):
         self._list_panel = QFrame()
         self._list_panel.setObjectName("PanelAlt")
         self._list_panel.setMinimumHeight(320)
-        self._list_panel.setMinimumWidth(300)
+        self._list_panel.setMinimumWidth(_LIST_MIN_WIDTH)
+        # A name keeps its room beside the rating in a small window too. The
+        # words for the ratings are up to twice as long in some languages.
+        self._list_wanted = _LIST_MIN_WIDTH + 4 + max(
+            Badge(tr(risk)).sizeHint().width()
+            for risk in ("Safe", "Optional", "Review", "Protected"))
         self._list_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         list_outer = QVBoxLayout(self._list_panel)
         list_outer.setContentsMargins(0, 0, 0, 0)
@@ -5403,6 +5452,13 @@ class CategoryDetailView(QFrame):
         self._stats_lbl.setText(tr_count(
             "// {n:,} items · {size}", n, singular="// {n} item · {size}",
             n=n, size=_format_size(total_size)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # As much as the ratings ask for, while the panel keeps what it needs.
+        spare = self._results_shell.width() - 12 - _PANEL_NEEDS
+        self._list_panel.setMinimumWidth(
+            max(_LIST_MIN_WIDTH, min(self._list_wanted, spare)))
 
     def set_category(self, category: str, entities: list, total: int = 0):
         """Set the category and entities to display."""
@@ -6511,14 +6567,14 @@ class CategoryDetailView(QFrame):
                 key = f"row:{rows[0]}"
                 name = (_duplicate_title(solo) if solo.get("entity_type") == "duplicate_group"
                         else solo.get("name", ""))
-                meta = _entity_contains_text(solo)
+                meta, more = _row_meta_text(solo), _entity_contains_text(solo)
                 risk = normalize_risk(solo.get("risk", "Review"))
                 size_bytes = int(solo.get("size_bytes", 0) or 0)
             else:
                 key = "group:" + (group.get("owner") or "").lower()
                 header = self._group_header_entity(group, len(parts))
                 name = header["name"]
-                meta = _entity_contains_text(header)
+                meta, more = _row_meta_text(header), _entity_contains_text(header)
                 risk = header["risk"]
                 size_bytes = header["size_bytes"]
             kept = [is_kept(e.get("path", "")) for e in parts]
@@ -6526,6 +6582,7 @@ class CategoryDetailView(QFrame):
                 "key": key,
                 "name": name,
                 "meta": meta,
+                "more": more,
                 "risk": risk,
                 "size_bytes": size_bytes,
                 "parts": parts,
@@ -6582,6 +6639,7 @@ class CategoryDetailView(QFrame):
             "entity_type": main_type,
             # The count first: the row is narrow and cuts from the end.
             "entity_type_label": f"{count} · {tr(kind_label)}" if kind_label else count,
+            "kind_label": kind_label,
             "group_parts": members,
             # Whether the folder is itself one of the findings, which is what
             # an AI answer needs to be kept with.
@@ -6683,6 +6741,10 @@ class CategoryDetailView(QFrame):
             row.set_selected(thing["key"] == self._selected_thing_key)
         for j in range(len(things), len(self._row_pool)):
             self._row_pool[j].setVisible(False)
+        shown = self._row_pool[:len(things)]
+        width = max((row._risk_badge.sizeHint().width() for row in shown), default=0)
+        for row in shown:
+            row.set_badge_width(width)
 
     def _select_thing(self, key: str):
         """Open a thing in the right pane."""
