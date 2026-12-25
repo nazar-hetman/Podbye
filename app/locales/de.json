@@ -1768,5 +1768,7 @@
   "// summary": "// Übersicht",
   "Unknown publisher": "Unbekannter Herausgeber",
   "{n} files stay because they're listed separately.": "{n} Dateien bleiben, weil sie separat aufgeführt sind.",
-  "{n} files stay because they're listed separately..__one": "{n} Datei bleibt, weil sie separat aufgeführt ist."
+  "{n} files stay because they're listed separately..__one": "{n} Datei bleibt, weil sie separat aufgeführt ist.",
+  "×{n:,} copies in {folder}": "×{n:,} Kopien in {folder}",
+  "×{n:,} files in {folder}": "×{n:,} Dateien in {folder}"
 }

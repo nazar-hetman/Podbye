@@ -2040,5 +2040,7 @@
   "// summary": "// підсумок",
   "Unknown publisher": "Невідомий видавець",
   "{n} files stay because they're listed separately.": "Файлів залишається на місці, бо вони показані окремо: {n}.",
-  "{n} files stay because they're listed separately..__one": "{n} файл залишається на місці, бо він показаний окремо."
+  "{n} files stay because they're listed separately..__one": "{n} файл залишається на місці, бо він показаний окремо.",
+  "×{n:,} copies in {folder}": "×{n:,}, копії у {folder}",
+  "×{n:,} files in {folder}": "×{n:,}, файли у {folder}"
 }

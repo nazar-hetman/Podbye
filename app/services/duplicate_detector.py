@@ -309,6 +309,7 @@ class DuplicateDetector(QThread):
     finished_with = Signal(object)
     progress = Signal(object)
     log_line = Signal(str)
+    log_instead = Signal(str, str)          # a line said before, and its new text
 
     DEFAULT_THRESHOLD_MB = 10
 
@@ -340,7 +341,7 @@ class DuplicateDetector(QThread):
         self._serials: dict[str, object] = {}
         self._paused_for = 0.0
         self._reported = 0.0
-        self._log = ComparisonLog(self.log_line.emit)
+        self._log = ComparisonLog(self.log_line.emit, self.log_instead.emit)
 
     # ── control, from the UI thread ───────────────────────────────
 

@@ -1792,5 +1792,7 @@
   "// summary": "// podsumowanie",
   "Unknown publisher": "Nieznany wydawca",
   "{n} files stay because they're listed separately.": "Pliki, które pozostają na miejscu, bo są wymienione osobno: {n}.",
-  "{n} files stay because they're listed separately..__one": "{n} plik pozostaje na miejscu, bo jest wymieniony osobno."
+  "{n} files stay because they're listed separately..__one": "{n} plik pozostaje na miejscu, bo jest wymieniony osobno.",
+  "×{n:,} copies in {folder}": "×{n:,}, kopie w {folder}",
+  "×{n:,} files in {folder}": "×{n:,}, pliki w {folder}"
 }

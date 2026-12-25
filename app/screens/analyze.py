@@ -2032,6 +2032,7 @@ class AnalyzeScreen(QWidget):
         self._dup_context = context
         self._dup_progress = None
         self._dup_worker.log_line.connect(self._feed.add_line)
+        self._dup_worker.log_instead.connect(self._feed.replace_line)
         self._dup_worker.finished_with.connect(self._on_dup_result)
         self._dup_worker.progress.connect(self._on_dup_progress)
         self._dup_worker.finished.connect(self._on_dup_finished)
