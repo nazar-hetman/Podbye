@@ -1,24 +1,19 @@
-"""What the duplicate comparison is reading, and how to stop it.
+"""What a finished duplicate comparison left out, and how to go on with it.
 
-It can run for minutes and used to show only a count in the sidebar. A USB
-drive was read for hours without Podbye naming the drive. On Analyze this sits
-under the stage it belongs to; on the other screens it is a strip on top while
-files are being read. Afterwards it says which drives were left out.
+While it runs, Analyze shows how far it is and the operator feed what it reads.
+Afterwards this says which drives were not compared and offers to read them: on
+Analyze under the stage it belongs to, on Findings as a strip on top.
 """
 from __future__ import annotations
 
-import os
-
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QProgressBar, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QVBoxLayout
 
 from app.i18n import tr, tr_count
 from app.models.finding import _format_size
 from app.services.duplicate_detector import (
     DONE, DRIVE_LOST, FAILED, READING, Progress, Result)
-from app.themes.theme_manager import get_palette, theme_signaller
-from app.widgets.controls import ElidedLabel
+from app.themes.theme_manager import theme_signaller
 from app.widgets.detail import WrapLabel, style_button, text_qss
 
 # Where a finished comparison still has something to say.
@@ -38,31 +33,6 @@ def _is_a(kind: str) -> str:
         "removable": tr("It is a removable drive."),
         "optical": tr("It is an optical disc."),
     }.get(kind, tr("Windows does not say how it is connected."))
-
-
-def time_left(seconds: int | None) -> str:
-    if seconds is None:
-        return ""
-    if seconds < 60:
-        return tr("less than a minute left")
-    minutes = round(seconds / 60)
-    if minutes < 90:
-        return tr("about {n} min left", n=minutes)
-    return tr("about {n} h left", n=round(minutes / 60))
-
-
-def progress_line(progress: Progress | None) -> str:
-    if progress is None:
-        return tr("Looking for files of the same size")
-    if progress.phase != READING:
-        return tr("Step 1 of 2 · comparing the ends of files of the same size · "
-                  "{done:,} of {total:,}",
-                  done=progress.files, total=progress.total_files)
-    line = tr("Step 2 of 2 · reading likely copies in full · {done} of {total}",
-              done=_format_size(progress.bytes_read),
-              total=_format_size(progress.total_bytes))
-    left = time_left(progress.seconds_left)
-    return f"{line} · {left}" if left else line
 
 
 def stage_figure(progress: Progress | None) -> str:
@@ -116,33 +86,21 @@ class DuplicateStrip(QFrame):
         self._dismissed = None        # the result that was closed on Findings
         self._offers: list[QPushButton] = []
         self.setObjectName("PanelAlt")
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        body = QWidget()
-        row = QHBoxLayout(body)
+        row = QHBoxLayout(self)
         row.setContentsMargins(*((12, 8, 12, 8) if stage else (22, 8, 22, 8)))
         row.setSpacing(8)
         words = QVBoxLayout()
         words.setSpacing(2)
         self.title = WrapLabel()
         self.line = WrapLabel()
-        self.where = ElidedLabel("")
-        for label in (self.title, self.line, self.where):
+        for label in (self.title, self.line):
             words.addWidget(label)
         row.addLayout(words, stretch=1)
         self._buttons = QHBoxLayout()
         self._buttons.setSpacing(8)
         row.addLayout(self._buttons)
-        self.btn_pause = self._button(tr("Pause"), self._on_pause)
-        self.btn_stop = self._button(tr("Stop"), lambda: self._analyze.stop_duplicates())
         self.btn_again = self._button(tr("Continue"), lambda: self._analyze.compare_again())
         self.btn_close = self._button(tr("Close"), self._on_close)
-        outer.addWidget(body)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        outer.addWidget(self.bar)
         self.hide()
         theme_signaller().theme_changed.connect(self._restyle)
         self._restyle()
@@ -155,17 +113,10 @@ class DuplicateStrip(QFrame):
         return button
 
     def _restyle(self, *_):
-        palette = get_palette()
         self.title.setStyleSheet(text_qss("reason"))
         self.line.setStyleSheet(text_qss("advice"))
-        self.where.setStyleSheet(text_qss("path", "text_dim"))
-        for button in (self.btn_pause, self.btn_stop, self.btn_again, self.btn_close,
-                       *self._offers):
+        for button in (self.btn_again, self.btn_close, *self._offers):
             style_button(button, "small")
-        self.bar.setStyleSheet(
-            f"QProgressBar {{ border: none; background: {palette.get('bg_deep', '#080d0a')}; "
-            f"height: 3px; min-height: 3px; max-height: 3px; }}"
-            f"QProgressBar::chunk {{ background: {palette.get('accent', '#7cc596')}; }}")
 
     # ── what to show ──────────────────────────────────────────────
 
@@ -174,35 +125,11 @@ class DuplicateStrip(QFrame):
         self.refresh()
 
     def refresh(self):
-        if self._screen == "Analyze" and not self._stage:
-            self.hide()               # the pipeline there has its own
-        elif self._analyze.duplicate_activity():
-            self._show_running()
+        on_top_of_analyze = self._screen == "Analyze" and not self._stage
+        if on_top_of_analyze or self._analyze.duplicate_activity():
+            self.hide()               # the pipeline there shows both
         else:
             self._show_result()
-
-    def _show_running(self):
-        worker, progress = self._analyze.duplicate_work()
-        stopping, paused = worker.cancel_requested, worker.is_paused
-        self.title.setText(
-            tr("Stopping duplicate comparison…") if stopping
-            else tr("Duplicate comparison paused") if paused
-            else tr("Comparing duplicates"))
-        self.line.setText(progress_line(progress))
-        path = progress.path if progress else ""
-        self.where.setText(
-            "" if stopping or not path
-            else tr("Nothing is being read.") if paused
-            else tr("Reading {path}", path=path.replace("/", os.sep)))
-        self.where.setVisible(bool(self.where.full_text()))
-        self.line.show()
-        self.btn_pause.setText(tr("Resume") if paused else tr("Pause"))
-        self.btn_pause.setEnabled(not stopping)
-        self.btn_stop.setEnabled(not stopping)
-        self._only(self.btn_pause, self.btn_stop)
-        self.bar.setValue(int(1000 * share(progress)))
-        self.bar.show()
-        self.show()
 
     def _show_result(self):
         result, asked, added = self._analyze.duplicate_result()
@@ -214,8 +141,6 @@ class DuplicateStrip(QFrame):
             return
         self.title.setText(tr("Duplicate comparison"))
         self.line.setText(text)
-        self.where.hide()
-        self.bar.hide()
         if [b.property("drive") for b in self._offers] != sorted(result.held):
             for button in self._offers:
                 self._buttons.removeWidget(button)
@@ -243,12 +168,8 @@ class DuplicateStrip(QFrame):
         self.show()
 
     def _only(self, *shown):
-        for button in (self.btn_pause, self.btn_stop, *self._offers, self.btn_again,
-                       self.btn_close):
+        for button in (*self._offers, self.btn_again, self.btn_close):
             button.setVisible(button in shown)
-
-    def _on_pause(self):
-        self._analyze.pause_duplicates(not self._analyze.duplicate_work()[0].is_paused)
 
     def _on_close(self):
         self._dismissed = self._analyze.duplicate_result()[0]

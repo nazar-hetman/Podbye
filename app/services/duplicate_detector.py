@@ -38,6 +38,7 @@ from PySide6.QtCore import QThread, Signal
 from app.models.finding import _format_size
 from app.models.smart_entity import SmartEntity
 from app.services.drives import slow_kind, volume_root
+from app.services.duplicate_log import ComparisonLog
 from app.services.scanner import _CLOUD_PLACEHOLDER_MASK
 
 _CHUNK = 1 << 20           # small enough that Pause and Stop feel immediate
@@ -334,6 +335,7 @@ class DuplicateDetector(QThread):
         self._serials: dict[str, object] = {}
         self._paused_for = 0.0
         self._reported = 0.0
+        self._log = ComparisonLog(self.log_line.emit)
 
     # ── control, from the UI thread ───────────────────────────────
 
@@ -405,6 +407,8 @@ class DuplicateDetector(QThread):
             logging.exception("[dedup] comparison failed")
             result.outcome = FAILED
         self._finish(result, settled)
+        if result.outcome == DONE:
+            self._log.finished(result.groups)
         self.log_line.emit(
             f"[dedup] {result.outcome} · {len(result.groups)} duplicate groups · "
             f"{_format_size(result.bytes_read)} read · "
@@ -489,6 +493,7 @@ class DuplicateDetector(QThread):
         if not total:
             return
         self.log_line.emit(f"[dedup] {total} files share a size with another")
+        self._log.started(total)
         state = Progress(total_files=total)
         self._emit(state, force=True)
 
@@ -502,6 +507,7 @@ class DuplicateDetector(QThread):
             self._checkpoint()
             state.drive, state.path = drive, path
             self._emit(state)
+            self._log.reading(state)
             found = self._stat(path, drive, size)
             state.files += 1
             if found is None:
@@ -528,6 +534,7 @@ class DuplicateDetector(QThread):
             if len(files) > 1:
                 by_size[size].append(files)
         result.sizes = set(compare) - set(by_size)
+        self._log.ends_compared([files for sets in by_size.values() for files in sets])
         self._read_whole(result, settled, by_size, left_out, names, total)
 
     def _read_whole(self, result, settled, by_size, left_out, names, sampled):
@@ -557,8 +564,11 @@ class DuplicateDetector(QThread):
                             waiting, spent, ff.drive, state.bytes_read - before,
                             self._clock() - clock)
                         self._emit(state)
+                        self._log.reading(state)
 
                     self._emit(state)
+                    if not known:
+                        self._log.reading(state)
                     digest = self._remember(
                         ff, 1, lambda: _hash_file(ff.path, self._halted, on_read))
                     if self._halt_flag:

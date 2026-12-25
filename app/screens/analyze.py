@@ -515,6 +515,18 @@ class AnalyzeScreen(QWidget):
         self._scan_active = False  # tracks whether we are currently scanning
         self._resuming = False     # set True by resume_scan to skip clear()
         self._scan_offset = 0     # restored finding count for resume counter display
+        # Only while duplicates are compared. As wide as the longer of its two
+        # words, so that Stop beside it stays where it is.
+        self._btn_pause = QPushButton(tr("Resume"))
+        self._btn_pause.setCursor(Qt.PointingHandCursor)
+        self._btn_pause.setMinimumHeight(32)
+        self._btn_pause.ensurePolished()
+        width = self._btn_pause.sizeHint().width()
+        self._btn_pause.setText(tr("Pause"))
+        self._btn_pause.setFixedWidth(max(width, self._btn_pause.sizeHint().width()))
+        self._btn_pause.clicked.connect(self._on_pause_btn)
+        self._btn_pause.hide()
+        header.addWidget(self._btn_pause, alignment=Qt.AlignVCenter)
         header.addWidget(self._btn_scan, alignment=Qt.AlignVCenter)
 
         layout.addLayout(header)
@@ -673,13 +685,14 @@ class AnalyzeScreen(QWidget):
 
         pipe_lay.addLayout(self._metrics_grid)
 
-        # Under its stage: what is being read, Pause and Stop, and afterwards
-        # which drives were left out. Other screens show the same strip on top.
+        # Under its stage: which drives a finished comparison left out, and
+        # how to go on. Findings shows the same strip on top.
         from app.widgets.duplicate_strip import DuplicateStrip
         self._duplicate_stage = DuplicateStrip(self, stage=True)
         self.duplicate_activity_changed.connect(self._duplicate_stage.refresh)
         self.duplicate_activity_changed.connect(self._show_duplicate_chip)
         self.duplicate_activity_changed.connect(self._show_duplicate_bar)
+        self.duplicate_activity_changed.connect(self._show_duplicate_buttons)
         pipe_lay.addWidget(self._duplicate_stage)
         self._pipeline_content = content
         content.installEventFilter(self)
@@ -1107,8 +1120,28 @@ class AnalyzeScreen(QWidget):
         """Toggle between Start and Stop."""
         if self._scan_active:
             self._stop_scan()
+        elif self.duplicate_activity():
+            self.stop_duplicates()      # one asked for after the scan
         else:
             self._start_scan()
+
+    def _on_pause_btn(self):
+        if self.duplicate_activity():
+            self.pause_duplicates(not self._dup_worker.is_paused)
+
+    def _show_duplicate_buttons(self):
+        """Pause while duplicates are compared, and a Stop that ends it."""
+        busy = bool(self.duplicate_activity())
+        self._btn_pause.setVisible(busy)
+        if not busy:
+            return
+        stopping = self._dup_worker.cancel_requested
+        self._btn_pause.setText(tr("Resume") if self._dup_worker.is_paused else tr("Pause"))
+        self._btn_pause.setEnabled(not stopping)
+        if stopping:
+            self._set_scan_button_stopping()
+        elif not self._scan_active and self._btn_scan.text() != tr("Stop"):
+            self._update_scan_button_state(tr("Stop"))
 
     def _start_scan(self):
         if not self._selected_folder or not self._scan_state:
@@ -1318,9 +1351,9 @@ class AnalyzeScreen(QWidget):
         """Update the status badge in place without changing layout."""
         self._refresh_header_meta()
 
-    def _update_scan_button_state(self):
+    def _update_scan_button_state(self, text: str = ""):
         """Set button to Stop state (red) during active scan."""
-        self._btn_scan.setText(tr("Stop scan"))
+        self._btn_scan.setText(text or tr("Stop scan"))
         self._btn_scan.setObjectName("Danger")
         self._btn_scan.setStyleSheet("")
         self._btn_scan.setEnabled(True)
@@ -1358,7 +1391,8 @@ class AnalyzeScreen(QWidget):
         self._btn_scan.setText(tr("Start scan"))
         self._btn_scan.setObjectName("Primary")
         self._btn_scan.setStyleSheet("")  # Reset to theme default
-        self._btn_scan.setEnabled(not self.duplicate_activity())
+        self._btn_scan.setEnabled(True)
+        self._show_duplicate_buttons()      # a comparison can outlast the AI
         self._refresh_idle_telemetry()
         self._refresh_header_meta()
 
@@ -1539,7 +1573,7 @@ class AnalyzeScreen(QWidget):
         return tr("Duplicate comparison · {done:,}/{total:,}",
                   done=progress.files, total=progress.total_files)
 
-    # What the strip above the screens shows, and what its buttons do.
+    # What the strip shows, and what its buttons and those above do.
 
     def duplicate_work(self) -> tuple:
         return self._dup_worker, self._dup_progress
@@ -1933,8 +1967,6 @@ class AnalyzeScreen(QWidget):
         self._dup_worker.progress.connect(self._on_dup_progress)
         self._dup_worker.finished.connect(self._on_dup_finished)
         self._dup_worker.start()
-        if not self._scan_active:
-            self._btn_scan.setEnabled(False)
         self.duplicate_activity_changed.emit()
 
     def _on_dup_result(self, result):
@@ -1971,6 +2003,7 @@ class AnalyzeScreen(QWidget):
         if self._pipeline_state == "comparing_duplicates" and not closing:
             self._duplicate_stage_over()
         if not self._scan_active and not closing:
+            self._reset_scan_button()
             self._btn_scan.setEnabled(bool(self._selected_folder))
         self.duplicate_activity_changed.emit()
 

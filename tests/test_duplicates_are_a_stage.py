@@ -1,9 +1,8 @@
 """Duplicate comparison is a stage of the run, before the AI explanations.
 
 It used to start next to the AI queue after the run had said it was complete,
-and was visible only as a strip above the screens. Now the AI waits for it, it
-has its own figure, Pause and Stop in the pipeline, and stopping it moves the
-run on instead of ending it.
+and was visible only as a strip above the screens. Now the AI waits for it and it
+has its own figure in the pipeline, with Pause beside Stop scan.
 """
 import time
 from types import SimpleNamespace
@@ -61,6 +60,7 @@ def run(qapp, monkeypatch):
     screen = AnalyzeScreen()
     screen.set_scan_state(state)
     screen._scan_active, screen._pipeline_state = True, "grouping_entities"
+    screen._update_scan_button_state()
     screen._selected_folder = "T:/"
     screen._grouping_context = state.session_context
     state.entities_ready.connect(screen._on_entities_ready)
@@ -89,7 +89,8 @@ def run(qapp, monkeypatch):
 
 
 def _wait_for_test(self):
-    while not self.cancel_requested and not getattr(self, "let_go", False):
+    while (not self.cancel_requested and not getattr(self, "let_go", False)
+           or getattr(self, "hold", False)):
         time.sleep(.002)
     self.finished_with.emit(getattr(self, "says", None) or dd.Result(
         outcome=dd.DONE if not self.cancel_requested else "stopped"))
@@ -108,14 +109,13 @@ def test_the_ai_waits_for_the_comparison(run):
     assert run.chip("ai")._state == "active" and run.chip("duplicates")._state == "done"
 
 
-def test_stopping_the_comparison_moves_on_to_the_ai(run):
+def test_a_comparison_that_loses_its_drive_moves_on_to_the_ai(run):
     run.group()
-    stage = run.screen._duplicate_stage
-    assert not stage.isHidden()
-    stage.btn_pause.click()
+    run.screen._btn_pause.click()
     assert run.chip("duplicates")._metric.text().strip() == "Paused"
     assert not run.ai.is_running, "paused is not finished"
-    stage.btn_stop.click()
+    run.screen._dup_worker.says = dd.Result(outcome=dd.DRIVE_LOST, lost="F:\\")
+    run.screen._dup_worker.let_go = True
     run.settle(lambda: run.screen._dup_worker is None)
     assert run.chip("duplicates")._metric.text().strip() == "Stopped"
     assert run.ai.is_running and run.screen._pipeline_state == "ai_classifying"
@@ -135,8 +135,13 @@ def test_without_the_ai_the_run_is_complete_only_after_the_comparison(run):
 
 def test_stopping_the_scan_here_keeps_a_whole_result(run):
     run.group()
-    run.screen._stop_scan()
+    worker = run.screen._dup_worker
+    worker.hold = True                          # still reading when Stop comes
+    run.screen._btn_scan.click()
+    assert _buttons(run) == ("Pause", False, "Stopping…", False)
+    worker.hold = False
     run.settle(lambda: run.screen._dup_worker is None)
+    assert _buttons(run) == (None, None, "Start scan", True)
     assert run.state.current_phase == "complete" and run.state.entity_count == 2
     assert run.saved == ["so far", "completed"] and not run.ai.queued
     assert run.chip("ai")._metric.text().strip() == "Not run"
@@ -158,20 +163,62 @@ def test_other_results_opened_meanwhile_are_not_touched(run):
     assert run.state.current_phase == "idle" and not run.ai.queued
 
 
-def test_the_stage_shows_what_is_read_and_the_top_strip_leaves_analyze_alone(run):
-    from app.widgets.duplicate_strip import DuplicateStrip
+def _buttons(run):
+    pause, stop = run.screen._btn_pause, run.screen._btn_scan
+    shown = (None, None) if pause.isHidden() else (pause.text(), pause.isEnabled())
+    return *shown, stop.text(), stop.isEnabled()
+
+
+def test_pause_stands_beside_stop_only_while_duplicates_are_compared(run):
+    assert _buttons(run) == (None, None, "Stop scan", True)
+    run.group()
+    assert _buttons(run) == ("Pause", True, "Stop scan", True)
+    header = run.screen._header_layout
+    assert header.indexOf(run.screen._btn_pause) == header.indexOf(run.screen._btn_scan) - 1
+    run.screen._btn_pause.click()
+    assert _buttons(run) == ("Resume", True, "Stop scan", True)
+    run.screen._btn_pause.click()
+    assert _buttons(run) == ("Pause", True, "Stop scan", True)
+    run.screen._dup_worker.let_go = True
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert _buttons(run) == (None, None, "Stop scan", True), "the AI is still at work"
+
+
+def test_a_comparison_asked_for_later_can_be_paused_and_stopped(run):
+    """No scan is running then: the button said Start scan and was dead."""
+    run.state._settings_store["ai_findings_enabled"] = False
+    run.group()
+    run.screen._dup_worker.says = dd.Result(held={"F:\\": dd.Held("usb", 2, 9)}, compared=4)
+    run.screen._dup_worker.let_go = True
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert _buttons(run) == (None, None, "Start scan", True)
+    saved = list(run.saved)
+    run.screen.compare_drive("F:\\")
+    assert _buttons(run) == ("Pause", True, "Stop", True)
+    run.screen._btn_pause.click()
+    assert _buttons(run) == ("Resume", True, "Stop", True)
+    worker = run.screen._dup_worker
+    worker.hold = True                          # still reading when Stop comes
+    run.screen._btn_scan.click()
+    assert _buttons(run) == ("Pause", False, "Stopping…", False)
+    worker.hold = False
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert _buttons(run) == (None, None, "Start scan", True)
+    assert run.screen.duplicate_result()[0].outcome == dd.STOPPED
+    assert run.screen._pipeline_state == "complete" and run.saved == saved
+
+
+def test_the_stage_has_its_figure_and_no_banner_until_it_ends(run):
     run.group()
     worker = run.screen._dup_worker
     worker.progress.emit(dd.Progress(dd.READING, "F:\\", "F:\\a.jpg", 1, 9, 34, 100, None))
     run.settle(lambda: run.screen._dup_progress is not None)
     assert run.chip("duplicates")._metric.text().strip() == "F: 34%"
-    assert run.screen._duplicate_stage.where.full_text() == "Reading F:\\a.jpg"
-    on_top = DuplicateStrip(run.screen)
-    on_top.show_on("Analyze")
-    assert on_top.isHidden()
-    on_top.show_on("Findings")
-    assert not on_top.isHidden()
-    on_top.deleteLater()
+    assert run.screen._duplicate_stage.isHidden()
+    worker.says = dd.Result(held={"F:\\": dd.Held("usb", 2, 9)}, compared=4)
+    worker.let_go = True
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert not run.screen._duplicate_stage.isHidden(), "it offers the drive left out"
 
 
 @pytest.mark.parametrize("width", [1000, 1280, 1920])
@@ -211,7 +258,7 @@ def test_the_bar_follows_the_files_hashed(run):
     _report(run, dd.Progress(dd.MATCHING, "C:\\", "C:\\a", 5, 10))
     assert _bar(run) == (25, "25%"), "each of the ten may still have to be read whole"
     _report(run, dd.Progress(dd.READING, "C:\\", "C:\\a", 1, 2, 9, 10, None, sampled=10))
-    assert _bar(run) == (91, "91%"), "files, not the bytes the banner counts"
+    assert _bar(run) == (91, "91%"), "files, not the bytes the stage counts"
     run.screen._dup_worker.let_go = True
     run.settle(lambda: run.screen._dup_worker is None)
     assert _bar(run) == (100, "100%")
@@ -220,13 +267,13 @@ def test_the_bar_follows_the_files_hashed(run):
 def test_the_bar_says_paused_and_stopped_where_it_was(run):
     run.group()
     _report(run, dd.Progress(dd.MATCHING, "C:\\", "C:\\a", 6, 10))
-    stage = run.screen._duplicate_stage
-    stage.btn_pause.click()
+    pause = run.screen._btn_pause
+    pause.click()
     assert _bar(run) == (30, "Paused")
-    stage.btn_pause.click()
+    pause.click()
     assert _bar(run) == (30, "30%")
-    stage.btn_pause.click()
-    stage.btn_stop.click()
+    pause.click()
+    run.screen._btn_scan.click()
     run.settle(lambda: run.screen._dup_worker is None)
     assert _bar(run) == (30, "Stopped")
 

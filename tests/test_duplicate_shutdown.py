@@ -113,7 +113,7 @@ def test_active_hash_is_visible_and_timeout_does_not_disown_worker(
         qapp.processEvents()
         assert window._is_busy()
         assert window._sidebar._status_lbl.text().startswith("Duplicate comparison · ")
-        assert not window._duplicate_strip.isHidden()
+        assert window._duplicate_strip.isHidden() and not analyze._btn_pause.isHidden()
         assert not analyze.stop_background_work(5)
         assert worker.parent() is analyze and worker.isRunning()
         assert "Stopping duplicate comparison" in window._shell_status_text()

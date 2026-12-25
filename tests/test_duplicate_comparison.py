@@ -12,6 +12,7 @@ import pytest
 from app.models.finding import Finding
 from app.services import drives
 from app.services import duplicate_detector as dd
+from app.services.duplicate_log import time_left
 from app.state.scan_state import ScanState
 from app.widgets import duplicate_strip as ds
 
@@ -368,21 +369,14 @@ def strip(qapp):
     made.deleteLater()
 
 
-def test_it_names_the_drive_the_file_and_how_far_it_is(strip):
-    strip._analyze.progress = dd.Progress(
-        dd.READING, "F:\\", "F:\\RGB_Test\\DSC1.JPG", 1, 9, 20 * 1024**3, 80 * 1024**3, 1500)
-    strip.show_on("History")
-    assert not strip.isHidden(), "on every screen while something is read"
-    assert strip.where.full_text() == "Reading F:\\RGB_Test\\DSC1.JPG"
-    assert "20.0 GB of 80.0 GB" in strip.line.text() and "about 25 min left" in strip.line.text()
-    assert strip.bar.value() == 250
-    strip.btn_pause.click()
-    strip.btn_stop.click()
-    assert strip._analyze.calls == [("pause_duplicates", True), ("stop_duplicates",)]
-    strip._analyze.worker.is_paused = True
-    strip.refresh()
-    assert strip.btn_pause.text() == "Resume"
-    assert strip.where.full_text() == "Nothing is being read."
+@pytest.mark.parametrize("screen", ["Analyze", "Findings", "History"])
+def test_it_is_not_shown_while_files_are_compared(strip, screen):
+    strip._analyze.result = dd.Result(held={"F:\\": dd.Held("usb", 2, 9)})
+    in_pipeline = ds.DuplicateStrip(strip._analyze, stage=True)
+    strip.show_on(screen)
+    in_pipeline.refresh()
+    assert strip.isHidden() and in_pipeline.isHidden()
+    in_pipeline.deleteLater()
 
 
 def _finished(strip, result, asked="", added=0):
@@ -427,7 +421,7 @@ def test_a_comparison_with_nothing_left_out_says_nothing(strip):
     (None, ""), (20, "less than a minute left"), (600, "about 10 min left"),
     (4 * 3600, "about 4 h left")])
 def test_time_left_is_rough_on_purpose(seconds, said):
-    assert ds.time_left(seconds) == said
+    assert time_left(seconds) == said
 
 
 # ── in the window ─────────────────────────────────────────────────
@@ -457,7 +451,7 @@ def test_from_the_scan_to_the_usb_drive_in_the_window(world, qapp, monkeypatch):
         window._navigate("Findings")
         analyze._start_duplicate_detection()
         analyze.pause_duplicates(True)
-        assert "paused" in window._sidebar._status_lbl.text() and not strip.isHidden()
+        assert "paused" in window._sidebar._status_lbl.text() and strip.isHidden()
         analyze.pause_duplicates(False)
         settle(lambda: analyze._dup_worker is None)
         assert [e.file_count for e in window._scan_state.entities] == [2]
