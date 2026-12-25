@@ -1107,6 +1107,10 @@ def main():
     # so closing the last window must not auto-quit the app.
     app.setQuitOnLastWindowClosed(False)
 
+    # Only with PODBYE_STALL_LOG set: notes where the window stood still.
+    from app.services.stall_log import start_if_asked
+    app.stall_log = start_if_asked()
+
     # Yes/No/Cancel on message boxes follow the chosen language.
     from app.i18n import install_qt_button_translator
     install_qt_button_translator(app)
