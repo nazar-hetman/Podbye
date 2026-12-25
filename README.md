@@ -141,10 +141,6 @@ System-wide entries and scheduled tasks remain read-only; manage those in Task M
 - [UI design rules](DESIGN_RULES.md)
 - [Security policy](SECURITY.md)
 
-## Support Podbye
-
-If Podbye is useful to you, you can optionally support its continued development on [Ko-fi](https://ko-fi.com/nazarhetman). Testing, feedback and issue reports are also welcome.
-
 ## Acknowledgments
 
 Thanks to [@slawa19](https://github.com/slawa19) for [PR #8](https://github.com/nazar-hetman/Podbye/pull/8) and [PR #9](https://github.com/nazar-hetman/Podbye/pull/9). PR #8 proposed checking each cleanup target's Windows file identity from scan to execution, protecting Keep decisions from stale or damaged settings, tying permanent deletion to verified file handles, and leaving folders in place. PR #9 suggested recording Windows error codes for cleanup outcomes and a smoke check of the packaged app. The beta.8 development prerelease implements these ideas independently; neither pull request was merged as code.
