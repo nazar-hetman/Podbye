@@ -10,13 +10,14 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
    bottom edge: on the open row at 100% scaling, on every row at 150% and 200%.
    A row now keeps the height its contents need.
    Test: `tests/test_a_rating_has_its_own_column.py`.
-2. **Order-dependent test.**
-   `test_restored_version_3_results_equal_a_current_scan` in
-   `tests/test_saved_scan_migration.py` passes in the full suite and fails when
-   it, or its file, runs alone. The reason text for `C:/Program Files` differs
-   between the migrated and the current result; the rating is the same. Find out
-   what an earlier test leaves behind, and whether the app can show the
-   difference too.
+2. **Order-dependent test. Done.**
+   `test_restored_version_3_results_equal_a_current_scan` replaces the location
+   rule to imitate version 3, but `finding.py` keeps the function it first looked
+   up. Alone, the stand-in was kept for the rest of the process. After other
+   tests it never reached single files, so the test passed without checking how
+   their ratings are brought up to date. The app never replaces that rule and
+   can't show the difference.
+   Test: `tests/test_saved_scan_migration.py`.
 3. **Memory on all-drives scans.** About 1.2 KB is held for every file: 2.1 GB
    was measured after 1.64 million files, and 6-7 GB is the estimate for 5.4
    million. The files need a leaner form in memory.

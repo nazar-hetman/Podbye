@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from app.models import finding
 from app.services import cloud_detector, entity_detector
 from app.services.entity_detector import CLASSIFIER_VERSION, detect_entities
 from app.state.result_freshness import (
@@ -58,8 +59,13 @@ def _classify(monkeypatch, *, version):
                         lambda *a, **k: {CLOUD_ROOT: "OneDrive"})
     with monkeypatch.context() as m:
         if version == 3:
-            # Both halves of rule 4 go through this one function.
+            # Rule 4 has two halves: the grouped rows, and each file's own
+            # rating. The second keeps the function it first looked up, so it
+            # has to be replaced there too. Replacing only the first left the
+            # files rated by version 4, or, when nothing had been rated yet,
+            # made this stand-in the rule for the rest of the process.
             m.setattr(entity_detector, "install_location_risk", lambda _p: None)
+            m.setattr(finding, "_LOCATION_RULE", lambda _p: None)
         findings = _tree()
         entities = detect_entities(findings, "C:/", log_fn=lambda _m: None)
     return findings, entities
@@ -97,6 +103,7 @@ def test_restored_version_3_results_equal_a_current_scan(monkeypatch):
     f3, e3 = _classify(monkeypatch, version=3)
     f4, e4 = _classify(monkeypatch, version=4)
     assert _rows(e3) != _rows(e4), "the fixture must exercise rule 4"
+    assert _finding_rows(f3) != _finding_rows(f4), "and for single files too"
 
     migrated = _restored(_saved(f3, e3, 3))
     current = _restored(_saved(f4, e4, CLASSIFIER_VERSION))
@@ -122,6 +129,14 @@ def test_restored_version_3_results_equal_a_current_scan(monkeypatch):
     assert str(npm.risk_reason).endswith(" old")
     # Rows outside those locations keep what they were saved with.
     assert by_path["c:/users/n/appdata/local/temp"].risk == "Safe"
+
+
+def test_imitating_version_3_leaves_the_current_rule_in_place(monkeypatch):
+    """Also when no file has been rated yet, as when this file runs alone."""
+    monkeypatch.setattr(finding, "_LOCATION_RULE", None)
+    _classify(monkeypatch, version=3)
+    risk, reason = finding.assign_risk("Applications", "C:/Program Files", 0)
+    assert risk == "Review" and "installed program" in reason
 
 
 def test_migration_keeps_identity_and_does_not_touch_the_saved_data(monkeypatch):
