@@ -391,6 +391,8 @@ class ScanState(QObject):
         # Lazy {normalized_path: SmartEntity|Finding} index, built on the first
         # find_by_path() call and dropped whenever findings/entities change.
         self._path_index: dict | None = None
+        self._raw_path_index: dict | None = None
+        self._raw_key_index: dict | None = None
         self._key_index: dict | None = None
 
         # {item key: Presence} for items that are not as the scan left them.
@@ -960,6 +962,7 @@ class ScanState(QObject):
         self._scan_roots = []
         self._last_full_checkpoint = 0.0
         self._path_index = self._key_index = None
+        self._raw_path_index = self._raw_key_index = None
         self._halted = False
         self._stopped = False
         self._pending_ui = False
@@ -1111,14 +1114,14 @@ class ScanState(QObject):
             return None
         path = path.replace("\\", "/").lower()
         if self._path_index is None:
-            idx: dict = {}
-            for f in self._findings:
-                idx[f.path.replace("\\", "/").lower()] = f
-            # Entities take precedence over the raw finding at the same path.
-            for e in self._entities:
-                idx[e.path.replace("\\", "/").lower()] = e
-            self._path_index = idx
-        return self._path_index.get(path.replace("\\", "/").lower())
+            self._path_index = {e.path.replace("\\", "/").lower(): e for e in self._entities}
+        found = self._path_index.get(path)
+        if found is not None or not self._findings:
+            return found
+        if self._raw_path_index is None:
+            self._raw_path_index = {f.path.replace("\\", "/").lower(): f
+                                    for f in self._findings}
+        return self._raw_path_index.get(path)
 
     def find_by_key(self, key: str):
         """The live item with this item key, or None.
@@ -1130,10 +1133,14 @@ class ScanState(QObject):
         if not key:
             return None
         if self._key_index is None:
-            index = index_by_key(self._findings)
-            index.update(index_by_key(self._entities))
-            self._key_index = index
+            self._key_index = index_by_key(self._entities)
         found = self._key_index.get(key)
+        if found is None and key.endswith("|"):
+            # A raw finding has no type, so only such a key can be one. There
+            # can be millions: never index them for the key of an entity.
+            if self._raw_key_index is None:
+                self._raw_key_index = index_by_key(self._findings)
+            found = self._raw_key_index.get(key)
         return None if found is AMBIGUOUS else found
 
     # ── still on disk? ────────────────────────────────────────
@@ -1263,6 +1270,7 @@ class ScanState(QObject):
 
     def _invalidate_path_index(self):
         self._path_index = self._key_index = None
+        self._raw_path_index = self._raw_key_index = None
 
     def on_frontier_update(self, frontier: list):
         """Store the scanner's latest resume frontier (pending directories).
