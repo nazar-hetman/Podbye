@@ -93,10 +93,25 @@ Authors) uses Apache 2.0 (`licenses/OpenSSL-Apache-2.0.txt`); Qt's optional ICU
 attribution uses the Unicode license (`licenses/ICU-Unicode.txt`); libffi uses MIT
 (`licenses/libffi-MIT.txt`). Windows and MSVC runtime DLLs are Microsoft's
 redistributable runtime components. They remain subject to Microsoft's terms;
-they are not covered by Podbye's license.
+they are not covered by Podbye's license. The permission below allows sharing
+Podbye together with them.
 
 pywin32 311 provides Windows COM bindings. Its upstream license and contributor
 notices are retained in `licenses/pywin32-LICENSE.txt`.
+
+### Additional permission for Microsoft's runtime libraries
+
+> **Additional permission under GNU GPL version 3 section 7**
+>
+> If you modify Podbye, or any covered work, by linking or combining it with the
+> Microsoft Visual C++ runtime or MFC libraries (such as `MSVCP140*.dll`,
+> `VCRUNTIME140*.dll` and `mfc140u.dll`), or modified versions of them, the
+> copyright holders of Podbye give you additional permission to convey the
+> resulting work. Corresponding Source for a non-source form of such a
+> combination shall not include the source code for the parts of those
+> libraries. This permission also covers conveying unmodified copies of Podbye
+> together with those libraries. The libraries themselves remain under
+> Microsoft's terms.
 
 ---
 
