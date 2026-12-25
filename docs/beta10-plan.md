@@ -38,6 +38,17 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
    at a time. It also puts handled problems in the diagnostics log and calls
    unreadable folders unreadable. Its guard against two copies of Podbye is already
    in beta.9.
+8. **Qt tests in two parallel CI jobs.** Small. Split the Qt selection in two so
+   both halves run side by side. No test may be dropped: the check that the
+   selections add up to the whole suite has to cover both halves, and so do the
+   counts of destructive tests.
+
+### New features, after the fixes above
+
+9. **Drive space on Home.** Show free and used space for each drive.
+10. **What grew since the last scan.** Scans are saved but never compared. Show
+    which folders got larger, and by how much, between two scans of the same
+    place.
 
 ## Left over from beta.9
 
@@ -75,7 +86,7 @@ Not picked yet, in suggested order.
 ### Work waiting on a local branch
 
 - **Left over, `proto/beta9-restore`:** a prototype for restoring items from the
-  Recycle Bin. Decide whether to continue it.
+  Recycle Bin. See "Later": it is the main candidate for beta.11.
 
 ### Build
 
@@ -85,3 +96,26 @@ Not picked yet, in suggested order.
   forgot to close stayed for the rest of their batch and slowed every later style
   sheet; they are now removed after each test. GitHub's machines also differ: one
   commit took 10 minutes in one run and 16 in another.
+
+## Later
+
+Ideas from a review of the app's features, not planned for beta.10.
+
+- **Restore from History: the main candidate for beta.11.** Today items are
+  restored by hand in the Recycle Bin. It moves real files, so it needs thorough
+  testing on Windows. The prototype is in `proto/beta9-restore`.
+- **Folders to leave out of a scan.** Keep prevents cleanup, but a kept folder is
+  still scanned.
+- **More in Quick Cleanup:** thumbnail caches, crash dumps and shader caches.
+- **Export** of findings or a cleanup report as CSV.
+- **Size map:** folders as blocks by size.
+- **Filters** by minimum size, age and file type.
+- **Windows' own large files:** a link to the Windows settings for the hibernation
+  and paging files.
+- **Keyboard shortcuts** for the whole app. Names for screen readers are listed
+  above, under "Behaviour and accessibility".
+- **Reminder to scan again,** off by default.
+- **Update check,** only if the user turns it on, because it goes online.
+
+Not wanted: registry cleaning, "PC boosters" and automatic deletion. They go
+against asking before anything is removed.
