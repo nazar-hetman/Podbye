@@ -2,10 +2,13 @@
 
 Counted, not timed: how often the slow step runs is what was wrong.
 """
+import random
 
 import pytest
+from PySide6.QtCore import Qt
 
 from app.models.finding import Finding
+from app.models.findings_table_model import COL_NAME, FindingsFilterProxy, FindingsTableModel
 from app.models.item_key import item_key
 from app.models.smart_entity import SmartEntity
 from app.services import keep_list
@@ -88,3 +91,25 @@ def test_nothing_is_remembered_after_an_error():
         with keep_list.remember({}):
             raise ValueError
     assert getattr(keep_list._remembered, "paths", None) is None
+
+
+# ── sorting ───────────────────────────────────────────────────────
+
+def test_every_sort_gives_the_order_its_rule_says(qapp, monkeypatch):
+    pick = random.Random(4)
+    rows = [{"name": f"n{i}", "path": f"T:/n{i}", "size_bytes": pick.randint(0, 50),
+             "reclaimable_bytes": pick.randint(0, 50), "accessed": pick.choice([0, 5, 9]),
+             "modified": pick.choice([0, 3, 7]), "risk": pick.choice(["Safe", "Review"]),
+             "ai_status": pick.choice(["none", "ready"])} for i in range(60)]
+    model, proxy = FindingsTableModel(), FindingsFilterProxy()
+    model.set_entities(rows)
+    proxy.setSourceModel(model)
+    asked = []
+    monkeypatch.setattr(model, "data", lambda *a: asked.append(a))
+    for key, _label in FindingsFilterProxy.SORT_KEYS:
+        proxy.set_sort_key(key)
+        proxy.sort(COL_NAME, Qt.AscendingOrder)
+        order = [proxy.mapToSource(proxy.index(i, COL_NAME)) for i in range(proxy.rowCount())]
+        assert len(order) == len(rows)
+        assert not any(proxy.lessThan(b, a) for a, b in zip(order, order[1:])), key
+    assert not asked, "went through data() for every comparison"

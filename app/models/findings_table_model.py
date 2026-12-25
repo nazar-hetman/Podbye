@@ -574,7 +574,7 @@ class FindingsFilterProxy(QSortFilterProxyModel):
         query = self._search_text
         found_in_name = False
         for row in range(model.rowCount()):
-            entity = model.data(model.index(row, COL_NAME), Qt.UserRole)
+            entity = model.get_entity(row)
             if not entity:
                 continue
             name = entity.get("name", "").lower()
@@ -600,8 +600,7 @@ class FindingsFilterProxy(QSortFilterProxyModel):
     # ── QSortFilterProxyModel overrides ───────────────────────────
 
     def filterAcceptsRow(self, source_row: int, source_parent) -> bool:
-        model = self.sourceModel()
-        entity = model.data(model.index(source_row, COL_NAME), Qt.UserRole)
+        entity = self.sourceModel().get_entity(source_row)
         if entity is None:
             return True
 
@@ -653,8 +652,9 @@ class FindingsFilterProxy(QSortFilterProxyModel):
         return query in "\n".join(p.lower() for p in parts if p)
 
     def lessThan(self, left, right) -> bool:
-        le = self.sourceModel().data(left, Qt.UserRole)
-        re = self.sourceModel().data(right, Qt.UserRole)
+        # The rows themselves, not data(): a sort of 7,000 asks 100,000 times.
+        row = self.sourceModel().get_entity
+        le, re = row(left.row()), row(right.row())
         if le is None or re is None:
             return False
 
