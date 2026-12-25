@@ -2,6 +2,7 @@
 
 Counted, not timed: how often the slow step runs is what was wrong.
 """
+import gc
 import random
 
 import pytest
@@ -113,3 +114,47 @@ def test_every_sort_gives_the_order_its_rule_says(qapp, monkeypatch):
         assert len(order) == len(rows)
         assert not any(proxy.lessThan(b, a) for a, b in zip(order, order[1:])), key
     assert not asked, "went through data() for every comparison"
+
+
+# ── garbage collection during a scan ──────────────────────────────
+
+@pytest.fixture
+def usual():
+    from app.services import gc_pause
+    gc_pause.scan_ended(False)
+    before = gc.get_threshold()
+    yield before
+    gc_pause.scan_ended(False)
+    gc.unfreeze()
+    assert gc.get_threshold() == before
+
+
+@pytest.mark.parametrize("end", ["complete", "stopped", "error"])
+def test_no_full_collection_while_a_scan_runs(state, usual, end):
+    state.set_running(True, "T:/")
+    state.set_running(True, "T:/")          # a second start must not lose the usual values
+    assert gc.get_threshold()[:2] == usual[:2] and gc.get_threshold()[2] > 10_000
+    state._throttle.stop()
+    state._autosave.stop()
+    state._set_phase("duplicates")
+    assert gc.get_threshold() != usual
+    state._set_phase(end)
+    assert gc.get_threshold() == usual
+
+
+def test_only_large_results_are_set_aside_and_a_new_scan_lets_them_go(state, usual, monkeypatch):
+    from app.state import scan_state
+    gc.unfreeze()
+    state.set_running(True, "T:/")
+    state._throttle.stop()
+    state._autosave.stop()
+    state._set_phase("complete")
+    assert gc.get_freeze_count() == 0
+    monkeypatch.setattr(scan_state, "_LARGE_SCAN_THRESHOLD", 3)
+    state.set_running(True, "T:/")
+    state._throttle.stop()
+    state._autosave.stop()
+    state._set_phase("complete")
+    assert gc.get_freeze_count() > 0
+    state.clear()
+    assert gc.get_freeze_count() == 0

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 
+from app.services import gc_pause
 from app.models.finding import Finding, _format_size
 from app.models.ai_answers import DETAILED, saved_detail
 from app.models.item_key import item_key
@@ -946,6 +947,7 @@ class ScanState(QObject):
         self.stop_ai_queue()
         self._scan_error = ""
         self._findings.clear()
+        gc_pause.results_cleared()
         self._dict_cache.clear()
         self._dict_cache_dirty = True
         self._entities.clear()
@@ -993,6 +995,7 @@ class ScanState(QObject):
     def set_running(self, running: bool, target: str = ""):
         self._is_running = running
         if running:
+            gc_pause.scan_started()
             self._target = target
             self._restored_unchecked = False
             self._halted = False
@@ -1396,6 +1399,8 @@ class ScanState(QObject):
     def _set_phase(self, phase: str, message: str = ""):
         """Set current scan phase and emit signal."""
         self._current_phase = phase
+        if phase in ("complete", "stopped", "error"):
+            gc_pause.scan_ended(len(self._findings) > _LARGE_SCAN_THRESHOLD)
         self.scan_phase_changed.emit(phase, message)
         if message:
             self.log_line.emit(f"[scan] {phase}: {message}")
