@@ -18,6 +18,26 @@ QUICK = "quick"
 DETAILED = "detailed"
 
 IN_PROGRESS = ("pending", "analyzing", "running", "stopping")
+EXPLAINED = ("ready", "done")
+# "none" and "disabled" mean nobody asked, which is not work that is waiting.
+ASKED = EXPLAINED + IN_PROGRESS + ("failed", "error", "cancelled")
+
+
+def counts_of(items) -> tuple[int, int, int]:
+    """(explained, asked about, still in progress) among *items*, each once.
+
+    Either answer counts, whoever asked for it: the automatic pass or a click on
+    Ask AI. *items* are display dicts or the live objects.
+    """
+    explained = asked = waiting = 0
+    for item in items:
+        get = item.get if isinstance(item, dict) else (
+            lambda name, default=None, item=item: getattr(item, name, default))
+        states = (get("ai_status", ""), (get("ai_detailed", None) or {}).get("status", ""))
+        explained += any(state in EXPLAINED for state in states)
+        asked += any(state in ASKED for state in states)
+        waiting += any(state in IN_PROGRESS for state in states)
+    return explained, asked, waiting
 
 
 def stand_in(item):

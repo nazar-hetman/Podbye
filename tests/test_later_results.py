@@ -144,6 +144,10 @@ def test_the_scan_itself_and_history_are_not_written_again(sessions, tmp_path):
     assert state.wait_for_saves()
     after = {p.name: p.read_bytes() for p in sessions.glob("*.json")}
     assert set(after) - set(before) == {"later_scan-one.json"}
+    # The summary Home reads says how many answers there are, and nothing else new.
+    name = "last_run_summary.json"
+    was, now = json.loads(before.pop(name)), json.loads(after[name])
+    assert now == {**was, "ai_ready_count": 1, "ai_attempted_count": 1}
     assert {name: after[name] for name in before} == before
 
 

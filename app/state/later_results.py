@@ -16,7 +16,7 @@ import logging
 import threading
 import time
 
-from app.models.ai_answers import DETAILED, IN_PROGRESS, QUICK, answers_of
+from app.models.ai_answers import DETAILED, IN_PROGRESS, QUICK, answers_of, counts_of
 from app.models.item_key import item_key
 from app.services.unchanged import stamp
 
@@ -69,7 +69,17 @@ class LaterResults:
     def drop_answer(self, key: str, kind: str) -> None:
         self.answers.pop((key, kind), None)
 
-    def save(self, entities: list, write: bool = True):
+    def ai_counts(self, items) -> tuple[int, int, int]:
+        """counts_of(*items*), and what was asked about anything else.
+
+        A file inside a folder is explained too, and is no item of its own.
+        """
+        explained, asked, waiting = counts_of(items)
+        keys = {key for (key, _kind), row in list(self.answers.items()) if row.get("text")}
+        others = len(keys.difference(map(item_key, items))) if keys else 0
+        return explained + others, asked + others, waiting
+
+    def save(self, entities: list, write: bool = True, ai_counts: tuple | None = None):
         """The work of saving, to be run off the UI thread.
 
         Stamps are taken even without *write*: during a long AI
@@ -98,7 +108,7 @@ class LaterResults:
                     self._written = turn
                     save_later_results(
                         self.session_id, [dict(row) for row in answers],
-                        None if groups is None else [g.to_dict() for g in groups], at)
+                        None if groups is None else [g.to_dict() for g in groups], at, ai_counts)
             except Exception:
                 _log.exception("[session] saving later results failed")
         return _work

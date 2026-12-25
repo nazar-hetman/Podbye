@@ -21,6 +21,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from app.models.ai_answers import counts_of
+
 MAX_ANALYZE_HISTORY = 10
 _CLEANUP_WRITE_LOCK = threading.Lock()
 
@@ -362,7 +364,9 @@ def save_session(data: dict) -> bool:
     try:
         data["saved_at"] = time.time()
         _write_json_atomic(path, data)
-        _save_last_run_summary(_build_last_run_summary(data))
+        summary = _build_last_run_summary(data)
+        with _summary_lock:
+            _save_last_run_summary(summary)
         return True
     except OSError:
         return False
@@ -455,12 +459,23 @@ def load_session() -> dict | None:
 
 
 def save_later_results(session_id: str, answers: list[dict], groups: list[dict] | None,
-                       at: float) -> None:
-    """Write what was learned about a saved scan since; see state/later_results.py."""
+                       at: float, ai_counts: tuple | None = None) -> None:
+    """Write what was learned about a saved scan since; see state/later_results.py.
+
+    *ai_counts* go into the summary Home reads, while that is about this scan.
+    """
     data = {"session_id": session_id, "saved_at": at, "answers": answers}
     if groups is not None:
         data["groups"] = _strip_derived_fields(groups, _DERIVED_ENTITY_KEYS)
     _write_json_atomic(_later_path(session_id), data, compact=True)
+    if ai_counts is None:
+        return
+    with _summary_lock:
+        summary = load_session_summary() or {}
+        fields = _ai_fields(ai_counts)
+        if summary.get("session_id") == session_id and any(
+                summary.get(name) != value for name, value in fields.items()):
+            _save_last_run_summary({**summary, **fields})
 
 
 def _with_later_results(data: dict | None) -> dict | None:
@@ -626,12 +641,13 @@ def _build_history_record(data: dict) -> dict:
     }
 
 
-# ─── What the AI actually did to a session ───────────────────────
-# ai_status on an entity (see models/smart_entity.py). "none" and "disabled"
-# mean the item never entered the queue — they are not work that is pending.
-_AI_EXPLAINED = ("ready", "done")
-_AI_IN_FLIGHT = ("pending", "analyzing", "stopping")
-_AI_ATTEMPTED = _AI_EXPLAINED + _AI_IN_FLIGHT + ("failed", "error", "cancelled")
+_AI_FIELDS = ("ai_ready_count", "ai_attempted_count", "ai_active_count")
+# The summary is written by a finished scan and by what comes after it.
+_summary_lock = threading.Lock()
+
+
+def _ai_fields(counts) -> dict:
+    return dict(zip(_AI_FIELDS, map(int, counts)))
 
 
 def _build_last_run_summary(data: dict) -> dict:
@@ -648,25 +664,18 @@ def _build_last_run_summary(data: dict) -> dict:
             if isinstance(v, (int, float))
         )
     display_unit = "entities" if entities else ("files" if findings else "items")
-    # Only items that actually entered the AI queue may appear in a
-    # denominator. Bulk AI is off by default (ai_findings_enabled) and per-item
-    # "Ask AI" is the normal path, so on a stock install nothing is queued —
-    # counting every finding invented a queue of work nobody had asked for.
-    ai_ready_count = sum(1 for it in display_items
-                         if it.get("ai_status") in _AI_EXPLAINED)
-    ai_attempted_count = sum(1 for it in display_items
-                             if it.get("ai_status") in _AI_ATTEMPTED)
-    ai_active_count = sum(1 for it in display_items
-                          if it.get("ai_status") in _AI_IN_FLIGHT)
+    # Only items somebody asked about may appear in a denominator. Bulk AI is
+    # off by default (ai_findings_enabled) and per-item "Ask AI" is the normal
+    # path, so counting every finding invented a queue of work nobody had asked
+    # for. The live counts also hold files that are no item of their own.
+    ai_counts = data.get("ai_counts") or counts_of(display_items)
     summary.update({
         "last_update": data.get("last_update", 0.0),
         "saved_at": data.get("saved_at", time.time()),
         "has_entities": bool(entities),
         "display_count": display_count,
         "display_unit": display_unit,
-        "ai_ready_count": ai_ready_count,
-        "ai_attempted_count": ai_attempted_count,
-        "ai_active_count": ai_active_count,
+        **_ai_fields(ai_counts),
     })
     return summary
 

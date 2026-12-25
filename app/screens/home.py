@@ -29,6 +29,7 @@ from app.state.session_store import (
     load_summary,
     with_current_classification,
 )
+from app.models.ai_answers import counts_of
 from app.models.finding import _format_size, split_size
 from app.models.risk import normalize_risk, normalized_risk_totals
 from app.widgets.controls import ElidedLabel, style_container
@@ -77,13 +78,6 @@ def _session_display_unit(s: dict) -> str:
     return "entities" if s.get("entities") else "files"
 
 
-# ai_status values an item can carry (models/smart_entity.py). "none" and
-# "disabled" mean the item never entered the AI queue.
-_AI_EXPLAINED = ("ready", "done")
-_AI_IN_FLIGHT = ("pending", "analyzing", "stopping")
-_AI_ATTEMPTED = _AI_EXPLAINED + _AI_IN_FLIGHT + ("failed", "error", "cancelled")
-
-
 def _session_ai_counts(s: dict) -> tuple[int, int, int]:
     """(explained, attempted, in_flight) for a session.
 
@@ -101,12 +95,7 @@ def _session_ai_counts(s: dict) -> tuple[int, int, int]:
         return (int(s.get("ai_ready_count", 0) or 0),
                 int(s.get("ai_attempted_count", 0) or 0),
                 int(s.get("ai_active_count", 0) or 0))
-    items = _display_items(s)
-    return (
-        sum(1 for it in items if it.get("ai_status") in _AI_EXPLAINED),
-        sum(1 for it in items if it.get("ai_status") in _AI_ATTEMPTED),
-        sum(1 for it in items if it.get("ai_status") in _AI_IN_FLIGHT),
-    )
+    return counts_of(_display_items(s))
 
 
 def _session_risk_totals(s: dict) -> dict[str, int]:
@@ -194,6 +183,11 @@ class HomeScreen(QWidget):
         self._live_poll = QTimer(self)
         self._live_poll.setInterval(1000)
         self._live_poll.timeout.connect(self._tick_live)
+        self._ai_shown = None
+        self._ai_poll = QTimer(self)
+        self._ai_poll.setInterval(1000)
+        self._ai_poll.setSingleShot(True)
+        self._ai_poll.timeout.connect(self._refresh_ai_counts)
         self._build_ui()
 
     # ─── Public API ──────────────────────────────────────────
@@ -204,8 +198,30 @@ class HomeScreen(QWidget):
         scan_state.scan_finished.connect(self._on_scan_ended)
         scan_state.scan_halted.connect(self._on_scan_ended)
 
+        scan_state.ai_finding_updated.connect(self._on_ai_answer)
+
     def refresh(self):
         self._rebuild_dynamic()
+
+    def _on_ai_answer(self, _item=None):
+        """An answer came while Home may be open. Several soon after count once."""
+        if self.isVisible() and not self._ai_poll.isActive():
+            self._ai_poll.start()
+
+    def _refresh_ai_counts(self):
+        if (self.isVisible() and not self._scan_state.is_running
+                and self._scan_state.ai_counts() != self._ai_shown):
+            self.refresh()
+
+    def _with_live_ai(self, session: dict | None) -> dict | None:
+        """*session* with the answers given since it was saved, if it is loaded."""
+        state = self._scan_state
+        self._ai_shown = None
+        if not session or state is None or session.get("session_id") != state.session_id:
+            return session
+        self._ai_shown = state.ai_counts()
+        return {**session, **dict(zip(
+            ("ai_ready_count", "ai_attempted_count", "ai_active_count"), self._ai_shown))}
 
     def _rebuild_styles(self, theme_key: str = ""):
         self.refresh()
@@ -318,7 +334,8 @@ class HomeScreen(QWidget):
             return
 
         # Counts as Findings will show them, for a scan it re-judges on opening.
-        session = with_current_classification(load_session_summary(), last_run=True)
+        session = self._with_live_ai(
+            with_current_classification(load_session_summary(), last_run=True))
 
         if session:
             status = session.get("status", "completed")
@@ -807,8 +824,7 @@ class HomeScreen(QWidget):
         # Aggregate insights from semantic items
         review_n    = sum(1 for it in items if normalize_risk(it.get("risk")) in ("Review", "Protected"))
         reclaimable = sum(it.get("reclaimable_bytes", 0) for it in items)
-        ai_done      = sum(1 for it in items if it.get("ai_status") in _AI_EXPLAINED)
-        ai_queued    = sum(1 for it in items if it.get("ai_status") in _AI_ATTEMPTED)
+        ai_done, ai_queued, _waiting = _session_ai_counts(s)
 
         # Largest category from saved totals or recomputed
         cat_totals = s.get("category_totals", {})

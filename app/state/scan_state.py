@@ -1790,6 +1790,7 @@ class ScanState(QObject):
         previous.wait()
         try:
             data = self._build_snapshot(status)
+            data["ai_counts"] = self.ai_counts()
             save_session(data)
             if status in ("completed", "stopped"):
                 append_to_history(data)
@@ -1833,7 +1834,8 @@ class ScanState(QObject):
                              scan_mode=self._scan_mode, start_time=self._start_time,
                              scan_roots=list(self._scan_roots),
                              classifier_version=self._classifier_version or None,
-                             scan_error=self._scan_error, results_at=time.time())
+                             scan_error=self._scan_error, results_at=time.time(),
+                             ai_counts=self.ai_counts())
         previous, done = self._reserve_save()
 
         def _bg_save():
@@ -1889,6 +1891,12 @@ class ScanState(QObject):
             t.join(remaining)
         return not any(t.is_alive() for t in pending)
 
+    def ai_counts(self) -> tuple[int, int, int]:
+        """(explained, asked about, in progress) for this scan, manual asks too."""
+        items = self._entities or (
+            self._findings if len(self._findings) <= _LARGE_SCAN_THRESHOLD else ())
+        return self._later.ai_counts(list(items))
+
     def _keep_later(self):
         """Something was added to results that may be saved already: save it soon."""
         self._later.dirty = True
@@ -1905,7 +1913,11 @@ class ScanState(QObject):
             return
         write = now or self._current_phase != "ai_classification"
         self._later.dirty = not write
-        work = self._later.save(list(self._entities), write)
+        explained, asked, waiting = self.ai_counts()
+        # What is still being asked is lost if Podbye closes now, so a file does
+        # not call it "in progress".
+        work = self._later.save(list(self._entities), write,
+                                (explained, max(explained, asked - waiting), 0))
 
         def _run():
             try:
