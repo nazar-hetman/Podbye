@@ -337,7 +337,10 @@ class ScanState(QObject):
         # is always current; a restored session's is whatever it was saved
         # with (1 when it predates the field).
         self._classifier_version: int = 0
-        self._known_paths: set = set()  # for resume dedup
+        # Every path held, to leave out one that arrives twice. None when no
+        # files are arriving: it is a second copy of every path, about 150
+        # bytes a file, and the known_paths property can rebuild it.
+        self._known_paths: set | None = None
 
         # Smart mode entity storage
         self._entities: list[SmartEntity] = []
@@ -517,6 +520,8 @@ class ScanState(QObject):
 
     @property
     def known_paths(self) -> set:
+        if self._known_paths is None:
+            self._known_paths = {f.path.replace("\\", "/").lower() for f in self._findings}
         return self._known_paths
 
     @property
@@ -747,8 +752,8 @@ class ScanState(QObject):
         removed = before - len(self._entities)
         # Always purge matching raw findings so counts/caches stay consistent.
         self._findings = prepared.left
+        self._known_paths = None
         for f in removed_findings:
-            self._known_paths.discard(f.path.replace("\\", "/").lower())
             self._total_size = max(0, self._total_size - _on_disk_bytes(f))
             for counts, key, amount in ((self._cat_counts, f.category, 1),
                                         (self._cat_sizes, f.category, _on_disk_bytes(f)),
@@ -968,7 +973,7 @@ class ScanState(QObject):
         self._halted = False
         self._stopped = False
         self._pending_ui = False
-        self._known_paths.clear()
+        self._known_paths = None
         self._resume_baseline_count = 0
         self._restored_unchecked = False
         self._presence = {}
@@ -1010,6 +1015,7 @@ class ScanState(QObject):
             self._throttle.stop()
             self._autosave.stop()
             self._flush_ui()  # final flush
+            self._forget_known_paths()
             if self._stopped or self._halted:
                 self.scan_halted.emit()
                 # For large scans, serialize findings off the main thread to avoid
@@ -1033,6 +1039,19 @@ class ScanState(QObject):
                 else:
                     # All-files mode: skip to complete
                     self._set_phase("complete", "analysis complete")
+
+    def _forget_known_paths(self):
+        """Let go of the list of paths, without holding the window up.
+
+        Freeing millions of texts at once takes 0.3 s in which no other thread
+        runs, so a large list is emptied piece by piece on its own thread.
+        """
+        paths, self._known_paths = self._known_paths, None
+        if paths and len(paths) > _LARGE_SCAN_THRESHOLD:
+            def _empty():
+                while paths:
+                    paths.pop()
+            threading.Thread(target=_empty, daemon=True).start()
 
     def halt(self):
         """Mark scan as halted — partial results preserved."""
@@ -1084,11 +1103,12 @@ class ScanState(QObject):
 
     def add_findings(self, findings: list):
         """Add a batch of Finding objects. Incrementally updates caches."""
+        known = self.known_paths
         for f in findings:
             norm = f.path.replace("\\", "/").lower()
-            if norm in self._known_paths:
+            if norm in known:
                 continue
-            self._known_paths.add(norm)
+            known.add(norm)
             self._findings.append(f)
             self._total_size += _on_disk_bytes(f)
 
@@ -2055,9 +2075,9 @@ class ScanState(QObject):
     def restore_from_session(self, data: dict):
         """Restore findings/entities from a saved session snapshot.
 
-        Populates findings list, known_paths, aggregation caches, and
-        entities from the saved dicts.  After calling this, the UI can
-        show restored findings immediately.
+        Populates findings list, aggregation caches, and entities from the
+        saved dicts.  After calling this, the UI can show restored findings
+        immediately.
         """
         self._analysis_generation += 1
         self._bulk_ai_run = self._pending_bulk_ai = None
@@ -2079,8 +2099,6 @@ class ScanState(QObject):
         for fd in data.get("findings", []):
             try:
                 f = _finding_from_dict(fd)
-                norm = f.path.replace("\\", "/").lower()
-                self._known_paths.add(norm)
                 self._findings.append(f)
                 self._total_size += _on_disk_bytes(f)
 

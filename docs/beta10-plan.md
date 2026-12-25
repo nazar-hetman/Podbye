@@ -18,9 +18,16 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
    their ratings are brought up to date. The app never replaces that rule and
    can't show the difference.
    Test: `tests/test_saved_scan_migration.py`.
-3. **Memory on all-drives scans.** About 1.2 KB is held for every file: 2.1 GB
-   was measured after 1.64 million files, and 6-7 GB is the estimate for 5.4
-   million. The files need a leaner form in memory.
+3. **Memory on all-drives scans. First step done.** Texts that many files share
+   are held once, and the second list of all paths is dropped when the walk ends.
+   Measured with 1.3 million made-up files: 1,126 bytes a file before and 810 now,
+   and 1,473 before and 1,035 now at the peak, while the files are grouped. For
+   5.4 million files that means a peak of about 5.2 GB instead of 7.4 GB (worked
+   out, not measured). The results are identical.
+   Test: `tests/test_memory_of_a_large_scan.py`.
+   A second step would have to change how a file is stored: its name is held next
+   to the path that ends in it, and six AI fields are kept for every file although
+   few are ever filled in.
 4. **First opening of a large category.** 3.0 s for 7,425 items and 1.7 s for
    2,716. 250 rows are built at once, and every path is checked against the Keep
    list. Build the rows in steps.

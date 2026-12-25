@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import re
 import time
 from dataclasses import dataclass
@@ -896,6 +897,11 @@ def assign_risk(category: str, path: str, size_bytes: int) -> tuple:
 #  FINDING DATACLASS
 # ═══════════════════════════════════════════════════════════════════
 
+def _shared(text):
+    """The one copy of *text* that everything equal to it uses."""
+    return sys.intern(text) if type(text) is str else text
+
+
 @dataclass(slots=True)
 class Finding:
     """A single file/folder finding from a scan.
@@ -971,6 +977,15 @@ class Finding:
                 self.size = _format_size(self.size_bytes)
         if not self.age:
             self.age = _format_age(self.modified)
+        # Millions of files share a few thousand of these texts, but each was
+        # put together anew and kept its own copy: about 220 bytes a file.
+        self.category = _shared(self.category)
+        self.risk = _shared(self.risk)
+        self.source_rule = _shared(self.source_rule)
+        self.risk_reason = _shared(self.risk_reason)
+        self.semantic_label = _shared(self.semantic_label)
+        self.size = _shared(self.size)
+        self.age = _shared(self.age)
 
     @property
     def cache_key(self) -> str:
