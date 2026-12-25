@@ -64,6 +64,7 @@ from app.models.reasons import translate_reason
 from app.models.bottom_line import (
     AGREES, LESS_CAREFUL, MORE_CAREFUL, bottom_line, disagreement, verdict_help)
 from app.services.still_there import KEEPER_GONE, LAST_COPY, MISSING, OFFLINE
+from app.services import keep_list
 from app.services.keep_list import (is_kept, kept_root_for, keep as keep_path,
                                     unkeep as unkeep_path, can_keep,
                                     display_name as keep_display_name)
@@ -5110,6 +5111,7 @@ class CategoryDetailView(QFrame):
         # _row_widgets maps a part's key to its row so a single entity update
         # can find it without a rebuild.
         self._row_pool: list[ThingRow] = []
+        self._resolved: dict = {}       # keep_list.remember(), for this category
         self._row_widgets: dict[str, PartRow] = {}
         self._things_by_key: dict[str, dict] = {}
         self._selected_thing_key: str = ""
@@ -5502,6 +5504,7 @@ class CategoryDetailView(QFrame):
         """Set the category and entities to display."""
         if category != self.category:
             self._apps_open = False
+        self._resolved = {}
         self._session_context = getattr(self._scan_state, "session_context", None)
         if self._session_context is not None:
             entities = [dict(entity, _session_context=self._session_context) for entity in entities]
@@ -5693,6 +5696,10 @@ class CategoryDetailView(QFrame):
 
     def _eligible_rows(self, risk="Safe") -> set:
         """Keep one-click selection Safe. Never widen a hand-picked subset."""
+        with keep_list.remember(self._resolved):
+            return self._bulk_rows(risk)
+
+    def _bulk_rows(self, risk) -> set:
         rows: set[int] = set()
         for proxy_row in range(self._proxy.rowCount()):
             src = self._proxy.mapToSource(
@@ -6590,6 +6597,10 @@ class CategoryDetailView(QFrame):
         with one rhythm, instead of the old mix of rolled-up headers and bare
         rows where only some carried a chevron.
         """
+        with keep_list.remember(self._resolved):
+            return self._list_things()
+
+    def _list_things(self) -> list[dict]:
         ordered = []
         for proxy_row in range(self._proxy.rowCount()):
             sr = self._proxy.mapToSource(

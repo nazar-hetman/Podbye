@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import os
 import threading
+from contextlib import contextmanager
 
 # A Keep mark covers everything beneath it, so a path too broad would silence
 # the whole app. Reuses the judgement self_paths already makes about what is
@@ -40,7 +41,36 @@ _store = None                      # SettingsStore, injected at startup
 _SETTING = "kept_paths"
 
 
+_remembered = threading.local()
+
+
+@contextmanager
+def remember(resolved: dict):
+    """Within this, on this thread, a path is resolved on disk only once.
+
+    For a list on screen, which asks about thousands of rows again with every
+    sort and every tick. *resolved* is the caller's, to drop when it likes. The
+    Keep list itself is always read live, and a cleanup never runs in here: it
+    resolves every path again.
+    """
+    before = getattr(_remembered, "paths", None)
+    _remembered.paths = resolved
+    try:
+        yield
+    finally:
+        _remembered.paths = before
+
+
 def _norm(path: str) -> str:
+    resolved = getattr(_remembered, "paths", None)
+    if resolved is None:
+        return _resolve(path)
+    if path not in resolved:
+        resolved[path] = _resolve(path)
+    return resolved[path]
+
+
+def _resolve(path: str) -> str:
     if not path:
         return ""
     path = path.strip()
