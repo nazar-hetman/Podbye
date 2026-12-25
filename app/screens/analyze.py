@@ -614,7 +614,8 @@ class AnalyzeScreen(QWidget):
         self._dup_prog_lbl.ensurePolished()
         metrics = QFontMetrics(self._dup_prog_lbl.font())
         figure_width = max(90, *(metrics.horizontalAdvance(word) + 2 for word in (
-            tr("Paused"), tr("Skipped"), tr("Stopped"), tr("Not run"), tr("Failed"))))
+            tr("Paused"), tr("Skipped"), tr("Stopped"), tr("Not run"), tr("Failed"),
+            tr("Skipped (by setting)"))))
         for figure in (self._scan_prog_lbl, self._dup_prog_lbl, self._ai_prog_lbl):
             figure.setFixedWidth(figure_width)
         pipe_lay.addLayout(ai_prog_row)
@@ -1160,7 +1161,7 @@ class AnalyzeScreen(QWidget):
 
     def _show_duplicate_buttons(self):
         """Pause while duplicates are compared, and a Stop that ends it."""
-        busy = bool(self.duplicate_activity())
+        busy = bool(self.duplicate_activity()) and not self._dup_worker.is_off
         self._btn_pause.setVisible(busy)
         if not busy:
             return
@@ -1632,7 +1633,8 @@ class AnalyzeScreen(QWidget):
         if "duplicates" in self._chip_keys:
             self._chips[self._chip_keys.index("duplicates")].action.setVisible(
                 self._pipeline_state == "comparing_duplicates"
-                and bool(self.duplicate_activity()) and not self._dup_worker.cancel_requested)
+                and bool(self.duplicate_activity()) and not self._dup_worker.cancel_requested
+                and not self._dup_worker.is_off)
 
     def _skip_duplicates(self):
         """End the comparison and nothing else: the AI explanations are next."""
@@ -1657,10 +1659,12 @@ class AnalyzeScreen(QWidget):
             return
         if self._pipeline_state not in ("complete", "ai_classifying", "stopped"):
             return
-        from app.services.duplicate_detector import DONE, SKIPPED
+        from app.services.duplicate_detector import DONE, OFF, SKIPPED
         result = self.duplicate_result()[0]
         groups = sum(e.entity_type == "duplicate_group" for e in self._scan_state.entities)
-        chip.set_state("done", tr("Skipped") if result is not None and result.outcome == SKIPPED
+        chip.set_state("done", tr("Skipped (by setting)")
+                       if result is not None and result.outcome == OFF
+                       else tr("Skipped") if result is not None and result.outcome == SKIPPED
                        else tr("Stopped") if result is not None and result.outcome != DONE
                        else tr("Skipped") if result is not None and result.skipped and not groups
                        else tr_count("{count:,} duplicate groups", groups, singular="1 duplicate group", count=groups)
@@ -1675,7 +1679,7 @@ class AnalyzeScreen(QWidget):
         """(percent, label) of the duplicate comparison, whatever the run is doing."""
         if self._pipeline_state == "idle":
             return 0, ""
-        if self.duplicate_activity():
+        if self.duplicate_activity() and not self._dup_worker.is_off:
             from app.widgets.duplicate_strip import hashed_share
             worker, progress = self.duplicate_work()
             percent = int(100 * hashed_share(progress))
@@ -1687,10 +1691,14 @@ class AnalyzeScreen(QWidget):
         if "duplicates" not in self._chip_keys:
             return 0, tr("Skipped")             # All files has no such stage
         if self._pipeline_state in ("scanning_filesystem", "grouping_entities"):
-            return 0, "0%"
-        from app.services.duplicate_detector import DONE, SKIPPED
+            return 0, tr("Skipped (by setting)") if self._duplicate_mode() == "off" else "0%"
+        if self.duplicate_activity():
+            return 0, tr("Skipped (by setting)")
+        from app.services.duplicate_detector import DONE, OFF, SKIPPED
         result = self.duplicate_result()[0]
         if result is not None:
+            if result.outcome == OFF:
+                return 0, tr("Skipped (by setting)")
             if result.outcome == SKIPPED:
                 return self._dup_bar.value(), tr("Skipped")
             if result.outcome != DONE:
@@ -1714,7 +1722,8 @@ class AnalyzeScreen(QWidget):
         """Go on after a stop. What was read before is not read again."""
         result, asked, _added = self.duplicate_result()
         if result is not None:
-            self._start_duplicate_detection(result.read, asked=asked)
+            self._start_duplicate_detection(result.read, asked=asked,
+                                            mode=self._dup_memory["mode"])
 
     def _stop_duplicate_detection(self):
         from app.services.workers import _is_running, _request_stop
@@ -1953,7 +1962,7 @@ class AnalyzeScreen(QWidget):
             self._reset_scan_button()
             return
 
-        self._start_duplicate_detection()
+        self._start_duplicate_detection(mode=self._duplicate_mode())
         if self._dup_worker is None:
             self._duplicate_stage_over()        # nothing to compare
             self._show_duplicate_bar()
@@ -1987,11 +1996,18 @@ class AnalyzeScreen(QWidget):
         self._reset_scan_button()
         self._scan_state.save_session_final("completed", background_large=True)
 
-    def _start_duplicate_detection(self, include=(), asked: str = ""):
+    def _duplicate_mode(self) -> str:
+        """Which drives a scan compares: "fast", "all" or "off"."""
+        store = getattr(self._scan_state, "_settings_store", None)
+        mode = store.get("duplicate_drives", "fast") if store else "fast"
+        return mode if mode in ("all", "off") else "fast"
+
+    def _start_duplicate_detection(self, include=(), asked: str = "", mode: str = "fast"):
         """Compare large files in the background, after grouping or on request.
 
         *include* names the slow drives to read as well. The run that follows a
-        scan has none: reading a USB drive in full is the user's call.
+        scan has none, only the *mode* from Settings: reading a USB drive in
+        full is the user's call.
         """
         if (not self._scan_state or self._dup_worker is not None
                 or getattr(self.window(), "_shutting_down", False)):
@@ -2009,9 +2025,10 @@ class AnalyzeScreen(QWidget):
             self._dup_memory = {"context": context, "known": {}, "result": None,
                                 "asked": "", "added": 0}
         self._dup_memory["asked"] = asked
+        self._dup_memory["mode"] = mode
         self._dup_worker = DuplicateDetector(
             findings, threshold_mb=threshold, parent=self, include=include,
-            known=self._dup_memory["known"])
+            known=self._dup_memory["known"], mode=mode)
         self._dup_context = context
         self._dup_progress = None
         self._dup_worker.log_line.connect(self._feed.add_line)

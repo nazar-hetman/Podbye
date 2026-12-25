@@ -63,6 +63,9 @@ class ComparisonLog:
     def started(self, files: int):
         self._line(tr("Comparing in 2 steps"), tr("files to compare: {n:,}", n=files))
 
+    def off(self):
+        self._line(tr("Skipped (by setting)"))
+
     def reading(self, now):
         """The file *now* (a Progress) is at. Mostly says nothing."""
         folder, at = _top_folder(now.drive, now.path), self._clock()

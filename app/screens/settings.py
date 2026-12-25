@@ -500,6 +500,9 @@ class SettingsScreen(QWidget):
         # offered only per run, for items Windows refused to recycle.
         self._cb_confirm_risky.setChecked(self._store.get("confirm_risky_cleanup", True))
         self._cb_cross_volumes.setChecked(self._store.get("scan_cross_volumes", False))
+        with QSignalBlocker(self._duplicates_combo):
+            self._duplicates_combo.setCurrentIndex(max(0, self._duplicates_combo.findData(
+                self._store.get("duplicate_drives", "fast"))))
 
         # Close-while-busy behavior
         self.reload_close_behavior()
@@ -1749,6 +1752,23 @@ class SettingsScreen(QWidget):
             tr("Scan across drives"),
             tr("Allow other volumes in a scan. Links and junctions are always skipped."),
             self._cb_cross_volumes,
+        ))
+
+        self._duplicates_combo = TacticalComboBox()
+        self._duplicates_combo.addItem(tr("Fast drives only"), "fast")
+        self._duplicates_combo.addItem(tr("All drives"), "all")
+        self._duplicates_combo.addItem(tr("Off"), "off")
+        self._duplicates_combo.setFixedWidth(300)
+        self._apply_combo_style(self._duplicates_combo)
+        self._duplicates_combo.currentIndexChanged.connect(
+            lambda _: self._save_value("duplicate_drives", self._duplicates_combo.currentData()))
+        s_lay.addLayout(_setting_row(
+            tr("Duplicate comparison"),
+            tr("Finds identical files by reading their contents, which can take a long time "
+               "on large or slow drives (USB, HDD). \"Fast drives only\" compares internal "
+               "drives and leaves out USB, network and removable ones. You can still compare "
+               "those later with \"Compare … too\"."),
+            self._duplicates_combo,
         ))
 
         lay.addWidget(safe_panel)

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QVBoxLayout
 from app.i18n import tr, tr_count
 from app.models.finding import _format_size
 from app.services.duplicate_detector import (
-    DONE, DRIVE_LOST, FAILED, READING, SKIPPED, Progress, Result)
+    DONE, DRIVE_LOST, FAILED, OFF, READING, SKIPPED, Progress, Result)
 from app.themes.theme_manager import theme_signaller
 from app.widgets.detail import WrapLabel, style_button, text_qss
 
@@ -58,6 +58,10 @@ def result_line(result: Result, asked: str, added: int) -> str:
     elif result.outcome == FAILED:
         parts.append(tr("The duplicate comparison could not finish. "
                         "Your scan results are kept."))
+    elif result.outcome == OFF:
+        if result.held:            # else there is nothing to ask for
+            parts.append(tr("Duplicate comparison is turned off in Settings. You can still "
+                            "compare a drive here; the fast drives are compared with it."))
     elif result.outcome == SKIPPED:
         parts.append(tr("Duplicate comparison skipped. Your scan results are kept, "
                         "and so are the duplicates found so far."))
@@ -158,7 +162,7 @@ class DuplicateStrip(QFrame):
                 style_button(button, "small")
                 self._offers.append(button)
         shown = list(self._offers)
-        if result.outcome != DONE:
+        if result.outcome not in (DONE, OFF):
             shown.append(self.btn_again)
         self.btn_again.setText(tr("Try again") if result.outcome in (DRIVE_LOST, FAILED)
                                else tr("Continue"))

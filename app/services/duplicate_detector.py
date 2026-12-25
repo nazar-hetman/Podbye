@@ -47,6 +47,7 @@ _REPORT_EVERY = 0.2        # seconds between progress signals
 
 DONE, STOPPED, DRIVE_LOST, FAILED = "done", "stopped", "drive_lost", "failed"
 SKIPPED = "skipped"        # stopped too, but the scan was to go on
+OFF = "off"                # not wanted at all, see Settings
 MATCHING, READING = "matching", "reading"
 
 
@@ -312,7 +313,7 @@ class DuplicateDetector(QThread):
     DEFAULT_THRESHOLD_MB = 10
 
     def __init__(self, findings, threshold_mb: int = DEFAULT_THRESHOLD_MB, parent=None,
-                 include=(), known: dict | None = None):
+                 include=(), known: dict | None = None, mode: str = "fast"):
         """
         Parameters
         ----------
@@ -323,11 +324,14 @@ class DuplicateDetector(QThread):
         include : drive roots to read although they are slow
         known : digests by file stamp, filled here and handed to the next run,
             so asking for one more drive does not read the others again
+        mode : the setting. "all" reads slow drives as well; "off" reads nothing
+            and only finds out which of them could be asked for
         """
         super().__init__(parent)
         self._findings = tuple(findings)
         self._threshold = threshold_mb * 1024 * 1024
         self._include = frozenset(include)
+        self._mode = mode
         self._known = {} if known is None else known
         self._halt_flag = self._skip = False
         self._go = threading.Event()
@@ -361,6 +365,10 @@ class DuplicateDetector(QThread):
     @property
     def cancel_requested(self):
         return self._halt_flag
+
+    @property
+    def is_off(self):
+        return self._mode == "off"
 
     @property
     def skip_requested(self):
@@ -421,10 +429,13 @@ class DuplicateDetector(QThread):
         self._finish(result, settled)
         if result.outcome == DONE:
             self._log.finished(result.groups)
-        self.log_line.emit(
-            f"[dedup] {result.outcome} · {len(result.groups)} duplicate groups · "
-            f"{_format_size(result.bytes_read)} read · "
-            f"{time.monotonic() - started:.1f}s")
+        if result.outcome == OFF:
+            self._log.off()
+        else:
+            self.log_line.emit(
+                f"[dedup] {result.outcome} · {len(result.groups)} duplicate groups · "
+                f"{_format_size(result.bytes_read)} read · "
+                f"{time.monotonic() - started:.1f}s")
         self.finished_with.emit(result)
 
     def _finish(self, result: Result, settled: list):
@@ -472,7 +483,7 @@ class DuplicateDetector(QThread):
                 drive = self._drive_of(path)
                 if drive not in slow:
                     slow[drive] = slow_kind(drive)
-                if slow[drive] and drive not in self._include:
+                if slow[drive] and drive not in self._include and self._mode != "all":
                     held = result.held.setdefault(drive, Held(slow[drive]))
                     held.files += 1
                     held.size_bytes += size
@@ -481,6 +492,8 @@ class DuplicateDetector(QThread):
                     here.append((path, drive))
             if len(here) > 1:
                 compare[size] = here
+        if self._mode == "all":
+            result.read |= {drive for drive, kind in slow.items() if kind}
         for drive in self._include:
             self._require(drive)      # asked for by name, so say it if it is gone
         return compare, left_out
@@ -501,6 +514,9 @@ class DuplicateDetector(QThread):
 
     def _compare(self, result: Result, settled: list):
         compare, left_out = self._candidates(result)
+        if self.is_off:
+            result.outcome = OFF
+            return
         total = result.compared = sum(map(len, compare.values()))
         if not total:
             return

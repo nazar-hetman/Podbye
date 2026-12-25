@@ -71,6 +71,10 @@ _DEFAULTS = {
     # Permit other volumes where reachable without a link or junction.
     # Links/junctions remain skipped regardless of this preference.
     "scan_cross_volumes": False,
+    # Which drives a scan compares for duplicates: "fast" leaves out the slow
+    # ones (drives.slow_kind), "all" reads them too, "off" compares nothing.
+    # A drive asked for by hand afterwards is read whatever this says.
+    "duplicate_drives": "fast",
 
     # Paths the user marked Keep — never selected, never deleted. Listed here
     # because load() only restores keys it knows about, so a setting missing
@@ -104,6 +108,7 @@ def _validated_setting(key: str, value):
         "ai_endpoint_mode": ("local", "server"),
         "close_behavior": ("ask", "background", "quit"),
         "theme": ("forest", "amber", "mono", "paper"),
+        "duplicate_drives": ("fast", "all", "off"),
     }
     if valid and key in choices:
         valid = value in choices[key]
