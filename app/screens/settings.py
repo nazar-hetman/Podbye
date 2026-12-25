@@ -552,7 +552,7 @@ class SettingsScreen(QWidget):
 
         # Toggles
         self._cb_findings.setChecked(self._store.get("ai_findings_enabled", False))
-        self._cb_startups.setChecked(self._store.get("ai_startups_enabled", True))
+        self._cb_startups.setChecked(self._store.get("ai_startups_enabled", False))
         self._cb_risky_only.setChecked(self._store.get("ai_explain_risky_only"))
 
         # Cleanup safety. Cleanup recycles by default; permanent deletion is

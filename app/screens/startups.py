@@ -2208,7 +2208,7 @@ class StartupsScreen(QWidget):
         """
         if not self._settings_store:
             return
-        if not self._settings_store.get("ai_startups_enabled", True):
+        if not self._settings_store.get("ai_startups_enabled", False):
             for e in self._entries:
                 if not e.ai_explanation:
                     e.ai_status = "disabled"

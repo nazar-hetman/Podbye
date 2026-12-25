@@ -45,9 +45,10 @@ _DEFAULTS = {
     # Bulk AI is OFF by default: a scan can produce hundreds of entities and
     # explaining them all at once chokes a local model. Per-item "Ask AI" still
     # works (explain_item bypasses this toggle), and this can be switched on for
-    # long background/overnight runs.
+    # long background/overnight runs. Startups waits to be asked as well: opening
+    # that screen should not start a model on its own.
     "ai_findings_enabled": False,
-    "ai_startups_enabled": True,
+    "ai_startups_enabled": False,
     "ai_explain_risky_only": False,
     "ai_timeout": 180,
     "ai_max_concurrent": 3,
