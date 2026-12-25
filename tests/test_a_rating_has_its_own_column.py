@@ -6,7 +6,7 @@ kind, and nothing else, in every category.
 """
 import pytest
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QApplication, QLabel
 
 from app.fonts import FONT_UI, load_fonts
 from app.i18n import LANGUAGES, get_language, set_language, tr
@@ -90,6 +90,30 @@ def test_ratings_and_sizes_each_have_a_column(view, language, width):
         middle = [w.mapTo(v, w.rect().center()).y() for w in (row._name_lbl, badge, size)]
         assert max(middle) - min(middle) <= 2
         assert row._meta_lbl.y() > row._name_lbl.y()
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_nothing_in_a_row_is_cut_when_the_list_scrolls(view, language):
+    """A list too long for its panel squeezed its rows to a height set by hand,
+    and the badge paid for it with its bottom edge: on the open row, whose
+    border takes two pixels more, and on every row at 150% and 200%."""
+    v = view("Cache & Temp",
+             [entity(f"{one['name']} {n}", risk=one["risk"], size=(n + 1) << 30)
+              for n in range(4) for one in ratings()], NARROW, language)
+    shown = rows(v)
+    assert len(shown) == 16
+    before = [row.y() for row in shown]
+    opened = shown[5]
+    opened.clicked.emit(opened.key())
+    for _ in range(3):
+        QApplication.processEvents()
+    assert opened._selected
+    for row in shown:
+        assert row.height() >= row.sizeHint().height()
+        for widget in (row._risk_badge, row._name_lbl, row._size_lbl, row._meta_lbl):
+            assert widget.height() >= widget.minimumSizeHint().height(), widget.text()
+        assert row._badge_col.rect().contains(row._risk_badge.geometry())
+    assert [row.y() for row in shown] == before, "opening a row moved the others"
 
 
 @pytest.mark.parametrize("language", LANGUAGES)

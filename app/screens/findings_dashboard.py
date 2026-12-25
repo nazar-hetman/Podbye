@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QTreeWidget,
     QTreeWidgetItem, QMenu
 )
-from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 
 from app.widgets.duplicate_strip import DuplicateStrip
@@ -4525,7 +4525,6 @@ class ThingRow(QFrame):
         self.setObjectName("ThingRow")
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        self.setMinimumHeight(54)
 
         self._thing: dict = thing
         self._selected = False
@@ -4599,6 +4598,13 @@ class ThingRow(QFrame):
         outer.addLayout(lines, stretch=1)
 
         self.bind(thing)
+
+    def minimumSizeHint(self) -> QSize:
+        """At least 54 px, and never less than what is in the row needs.
+
+        setMinimumHeight(54) said only the first half: Qt takes a height set by
+        hand over the contents' own, so a list that scrolled cut the badges."""
+        return super().minimumSizeHint().expandedTo(QSize(0, 54))
 
     def set_badge_width(self, width: int):
         """Every row of a list gives the ratings the same room."""
@@ -4731,8 +4737,10 @@ class ThingRow(QFrame):
                 f"QFrame#ThingRow {{ background: {p.get('panel_hover', '#1d2c25')}; "
                 f"border: 1px solid {p.get('border', '#213028')}; }}")
         else:
+            # As thick as the other two, so no row grows when it is pointed at.
             self.setStyleSheet(
-                "QFrame#ThingRow { background: transparent; border: none; }")
+                "QFrame#ThingRow { background: transparent; "
+                "border: 1px solid transparent; }")
         self._name_lbl.setStyleSheet(
             f"font-size: 13px; font-weight: 700; color: {primary};")
         self._meta_lbl.setStyleSheet(
