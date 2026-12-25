@@ -15,6 +15,7 @@ import shutil
 import tempfile
 
 import pytest
+import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
 
@@ -290,6 +291,28 @@ def qapp():
         pass
 
 
+SHARED_ACROSS_TESTS = "sharedAcrossTests"      # a property that keeps a window
+
+
+def lone_windows() -> dict:
+    """Every widget without a parent, by its address."""
+    return {shiboken6.getCppPointer(widget)[0]: widget
+            for widget in QApplication.topLevelWidgets() if widget.parentWidget() is None}
+
+
+def remove_windows_left(before) -> None:
+    """Delete the windows that are not in *before* and not shared on purpose.
+
+    A screen that a test builds and forgets is kept alive by what it connected
+    to the app-wide signals, so no garbage collection frees it. It stayed for
+    the rest of its batch, and every later test that set a style sheet had to
+    restyle it as well: up to 5,000 forgotten widgets, 5 seconds a test.
+    """
+    for address, window in lone_windows().items():
+        if address not in before and not window.property(SHARED_ACROSS_TESTS):
+            window.deleteLater()
+
+
 @pytest.fixture(autouse=True)
 def _drain_deferred_deletes(qapp, request):
     """Actually destroy the widgets each test built.
@@ -304,6 +327,8 @@ def _drain_deferred_deletes(qapp, request):
 
     sendPostedEvents with the type named explicitly is what forces delivery.
     """
+    # Addresses only: holding the widgets would keep their wrappers alive.
+    before = set(lone_windows())
     yield
     try:
         # Stop background threads BEFORE forcing the deletes. Several screens
@@ -319,6 +344,7 @@ def _drain_deferred_deletes(qapp, request):
                     stop(2000)
                 except (RuntimeError, TypeError):
                     pass
+        remove_windows_left(before)
         qapp.processEvents()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         # Then free what the test left in reference cycles, here rather than
@@ -370,6 +396,7 @@ def _shared_panel():
                 recycle_cb=lambda *_a: None,
                 entities_cb=lambda: holder.get("world") or [])
             panel.resize(600, 900)
+            panel.setProperty(SHARED_ACROSS_TESTS, True)
             holder["panel"] = panel
         holder["world"] = world
         return panel

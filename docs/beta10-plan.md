@@ -81,5 +81,7 @@ Not picked yet, in suggested order.
 
 - **Left over:** `actions/checkout@v4` and `actions/setup-python@v5` were built
   for Node.js 20, which GitHub is retiring. Update both.
-- **Left over:** one Qt job took 19 minutes instead of about 10. Look into it if
-  it happens again.
+- **Done:** the Qt job had grown from about 10 minutes to 16–19. Screens that tests
+  forgot to close stayed for the rest of their batch and slowed every later style
+  sheet; they are now removed after each test. GitHub's machines also differ: one
+  commit took 10 minutes in one run and 16 in another.
