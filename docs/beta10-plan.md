@@ -31,6 +31,13 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
 6. **README pictures.** They are still from beta.7. New pictures with made-up
    data exist for Findings and Startups. Home, Analyze, History and Quick Cleanup
    still need new ones, and so do the Ukrainian versions.
+7. **Work from `wip/after-beta-9`.** Review it and bring it to `dev` as separate
+   commits, each with its tests: a warning when a scan can't be saved, faster
+   saving, reasons in the user's language, Podbye's rating in AI prompts, and
+   dialogs that fit their text. The branch conflicts with `dev`, so take one topic
+   at a time. It also puts handled problems in the diagnostics log and calls
+   unreadable folders unreadable. Its guard against two copies of Podbye is already
+   in beta.9.
 
 ## Left over from beta.9
 
@@ -38,8 +45,6 @@ Not picked yet, in suggested order.
 
 ### Could lose or misreport something
 
-- **Left over: a scan that can't be saved fails silently.** A warning exists on
-  the local branch `wip/after-beta-9`.
 - **Left over: old sizes after a restart.** A cleaned folder shows its old size
   again after Podbye restarts, and stays in the list as "0 B" before that.
   Acting on it is safe, because the disk is checked again.
@@ -67,13 +72,8 @@ Not picked yet, in suggested order.
   rows, so the two numbers differ.
 - **Left over:** sidebar buttons and drop-downs have no name for screen readers.
 
-### Work waiting on local branches
+### Work waiting on a local branch
 
-- **Left over, `wip/after-beta-9`:** handled problems in the diagnostics log,
-  faster saving of scans, dialogs that grow with their text, unreadable folders
-  called unreadable, reasons for old items in the user's language, and Podbye's
-  own rating in AI prompts. It conflicts with `dev`, so bring it over topic by
-  topic. Its guard against two copies of Podbye is already in beta.9.
 - **Left over, `proto/beta9-restore`:** a prototype for restoring items from the
   Recycle Bin. Decide whether to continue it.
 
