@@ -9,6 +9,9 @@ it was just found or comes from a saved scan.
 The same goes for a group whose saved rows do not tell the whole story: the
 copy to keep is not among them, a copy is counted but not listed, or the
 volume of one cannot be confirmed. Such a group may span drives unseen.
+
+And for a group with a copy inside a program or a build folder. Programs bring
+their own copies of the same libraries, and each needs the one it has.
 """
 from __future__ import annotations
 
@@ -18,9 +21,36 @@ NEWEST, OLDER, SAME_DATE = "newest copy", "older copy", "same date as the newest
 
 REASON = ("Identical files on different drives — one may be a backup, so "
           "Podbye proposes nothing here")
-INCOMPLETE_REASON = ("The saved results do not say where every copy is, so "
+INCOMPLETE_REASON = ("Some copies of this file are not in the saved results, so "
                      "Podbye proposes nothing here")
+PROGRAMS_REASON = ("Programs and builds keep their own copies of files like this, so "
+                   "Podbye proposes nothing here")
 UNRECORDED = "details were not saved"
+
+
+# Folders whose contents belong to a program or are made by a build tool.
+_PROGRAM_FOLDERS = frozenset({
+    "program files", "program files (x86)", "windowsapps", "steamapps", "windows",
+    "node_modules", "site-packages", "dist-packages", "venv", ".venv", "virtualenv",
+    "build", "bin", "obj", "dist", "_internal", "runtime", "runtimes",
+})
+_PROGRAM_PLACES = ("/library/lib/", "/torch/lib/")
+# Parts of programs wherever they lie. Not .exe: that may be a saved installer.
+_LIBRARIES = frozenset({
+    ".dll", ".pyd", ".so", ".dylib", ".sys", ".lib", ".node", ".ocx", ".drv", ".a",
+})
+
+
+def program_path(path: str) -> bool:
+    """True for a file that a program or a build tool put where it is."""
+    norm = str(path or "").replace("\\", "/").lower()
+    folders = norm.split("/")[:-1]
+    if (os.path.splitext(norm)[1] in _LIBRARIES or not _PROGRAM_FOLDERS.isdisjoint(folders)
+            or any(place in norm for place in _PROGRAM_PLACES)
+            or folders[1:2] == ["programdata"]):
+        return True
+    # Where programs keep what is theirs, except for the temporary files.
+    return "/appdata/" in norm and "/appdata/local/temp/" not in norm
 
 
 def _read(item, name: str):
@@ -102,9 +132,20 @@ def incomplete(item) -> bool:
             or any(row.get("unrecorded") or not _on_its_volume(row) for row in rows))
 
 
+def in_programs(item) -> bool:
+    """True for a duplicate group with a copy inside a program or a build.
+
+    One is enough: the copy that stays is the newest, so the one to go could be
+    the program's.
+    """
+    return (_read(item, "entity_type") == "duplicate_group"
+            and (bool(_read(item, "in_programs"))
+                 or any(map(program_path, [row["path"] for row in _rows(item)] + _named(item)))))
+
+
 def inspection_only(item) -> bool:
     """True for a group that is listed and explained, and never offered."""
-    return spans_volumes(item) or incomplete(item)
+    return spans_volumes(item) or incomplete(item) or in_programs(item)
 
 
 def with_named_copies(item) -> list:

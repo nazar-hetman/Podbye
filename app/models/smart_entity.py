@@ -395,6 +395,7 @@ class SmartEntity:
     removable_duplicate_paths: list = field(default_factory=list)  # duplicate files approved for cleanup
     spans_volumes: bool = False          # copies on several drives: shown, never offered
     copies_incomplete: bool = False      # not all copies are accounted for: likewise
+    in_programs: bool = False            # a copy belongs to a program or a build: likewise
 
     # Loose / grouped buckets: the actual files this entity stands for, so
     # cleanup targets those files instead of the entity's (folder/root) path.
@@ -448,8 +449,8 @@ class SmartEntity:
             self.summary = f"{type_label} · {self.file_count:,} files · {self.size}"
 
     def _hold_back_copies(self):
-        """Propose nothing for copies on several drives, or not all accounted
-        for. Here, so that a group restored from a saved scan is treated like
+        """Propose nothing for copies on several drives, not all accounted for,
+        or inside programs. Here, so that a group restored from a saved scan is treated like
         one just found."""
         self.copies_incomplete = (self.copies_incomplete or not
                                   duplicate_copies.all_readable(self.duplicate_locations))
@@ -457,22 +458,26 @@ class SmartEntity:
             duplicate_copies.with_named_copies(self))
         self.spans_volumes = duplicate_copies.spans_volumes(self)
         self.copies_incomplete = duplicate_copies.incomplete(self)
-        if not (self.spans_volumes or self.copies_incomplete):
+        self.in_programs = duplicate_copies.in_programs(self)
+        if not duplicate_copies.inspection_only(self):
             return
         self.duplicate_locations = duplicate_copies.with_roles(self.duplicate_locations)
         self.removable_duplicate_paths = []
         self.dup_reclaimable = 0
         if self.risk != "Protected":
             self.risk, self.risk_reason = "Review", Reason(
-                duplicate_copies.REASON if self.spans_volumes
+                duplicate_copies.PROGRAMS_REASON if self.in_programs
+                else duplicate_copies.REASON if self.spans_volumes
                 else duplicate_copies.INCOMPLETE_REASON)
         self.summary = self._copies_summary()
 
     def _copies_summary(self) -> str:
+        if self.in_programs:
+            return f"{self.file_count} copies inside apps and builds"
         if self.spans_volumes:
             return f"{self.file_count} copies on different drives"
         if self.copies_incomplete:
-            return "Identical files · not every place is recorded"
+            return "Identical files · some copies are not listed"
         return f"{self.file_count} copies · {_format_size(self.dup_reclaimable)} reclaimable"
 
     @property
@@ -513,7 +518,8 @@ class SmartEntity:
     @property
     def actionability(self) -> str:
         """recycle | uninstall | review_only | protected — see actionability_for_type."""
-        if (self.spans_volumes or self.copies_incomplete) and self.risk != "Protected":
+        if ((self.spans_volumes or self.copies_incomplete or self.in_programs)
+                and self.risk != "Protected"):
             return "review_only"
         return actionability_for_type(self.entity_type, self.risk)
 
@@ -604,6 +610,7 @@ class SmartEntity:
             "duplicate_locations": list(self.duplicate_locations),
             "spans_volumes": self.spans_volumes,
             "copies_incomplete": self.copies_incomplete,
+            "in_programs": self.in_programs,
             "removable_duplicate_paths": list(self.removable_duplicate_paths),
             "removable_file_paths": list(self.removable_file_paths),
             "contained_bytes": self.contained_bytes,
@@ -642,10 +649,12 @@ class SmartEntity:
     def _removal_impact_text(self) -> str:
         if self.risk == "Protected" or self.entity_type == "protected_system":
             return "Windows or an installed app may stop working correctly"
+        if self.in_programs:
+            return "a program that needs its own copy may stop starting"
         if self.spans_volumes:
             return "one of the copies may be a backup, so compare them before removing any"
         if self.copies_incomplete:
-            return "it is not known where every copy is, so none is proposed for removal"
+            return "some copies are not listed, so none is proposed for removal"
         if self.entity_type == "duplicate_group":
             return "extra copies can free space while one copy is kept, but remove only copies you recognize"
         if self.entity_type in _AUTO_REGEN_TYPES:

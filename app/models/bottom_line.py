@@ -20,7 +20,8 @@ from app.models.detail_actions import (
     PRIMARY_REVIEW_PARTS, PRIMARY_SHOW_UNINSTALLER, PRIMARY_UNINSTALL,
     PRIMARY_WINDOWS_APPS)
 from app.models.deletion_scope import excluded_paths
-from app.models.duplicate_copies import incomplete, inspection_only, spans_volumes
+from app.models.duplicate_copies import (
+    in_programs, incomplete, inspection_only, spans_volumes)
 from app.models.risk import normalize_risk
 from app.services.ai_answer import KEEP, PARTS, REMOVE, UNINSTALL
 from app.services.still_there import KEEPER_GONE, LAST_COPY, OFFLINE
@@ -127,12 +128,15 @@ def _advice(entity: dict, lead: str, refused: bool) -> tuple[str, bool]:
     """``(the line, does it suggest removing something here)``."""
     kind = entity.get("entity_type", "")
     risk = normalize_risk(entity.get("risk", "Review"))
+    if in_programs(entity):
+        return tr("Keep every copy. Programs and builds keep their own copies of files "
+                  "like this, and removing one can stop a program from starting."), False
     if spans_volumes(entity):
         return tr("The same file on different drives. One copy may be your backup, "
                   "so Podbye suggests removing none of them."), False
     if incomplete(entity):
-        return tr("These results do not say where every copy is, so Podbye suggests "
-                  "removing none. Scan again to compare them."), False
+        return tr("Some copies of this file are missing from the list, so Podbye removes "
+                  "none. Scan again to see all of them."), False
     if lead == PRIMARY_UNINSTALL:
         return tr("Installed software. If you don't need it, run its uninstaller."), True
     if lead == PRIMARY_WINDOWS_APPS:

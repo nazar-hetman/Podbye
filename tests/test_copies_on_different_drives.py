@@ -235,8 +235,8 @@ def test_the_panel_says_what_is_missing(qapp):
         text = panel._dup_text.toPlainText()
         assert "C: · details were not saved" in text and "C:/a/x.iso" in text
         assert "0 B" not in text
-        assert "do not say where every copy is" in panel._bottom_lbl.text()
-        assert panel._rec_text_lbl.text() == "Not every copy's place is recorded"
+        assert "missing from the list" in panel._bottom_lbl.text()
+        assert panel._rec_text_lbl.text() == "Some copies are not listed"
         assert panel._destructive_action(panel._current_entity) == ""
         assert not panel._btn_recycle.isVisibleTo(panel) and not panel._tickable
     finally:

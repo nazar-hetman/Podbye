@@ -35,7 +35,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from app.widgets.duplicate_strip import DuplicateStrip
 from app.widgets.pills import Badge
 from app.models.finding import _format_size
-from app.themes.theme_manager import get_category_colors, get_palette
+from app.themes.theme_manager import get_category_colors, get_palette, theme_signaller
 from app.screens.cleanup_dialog import CleanupConfirmDialog
 from app.models.findings_table_model import (
     CLEARED, RESET, FindingsTableModel, FindingsFilterProxy, COL_CHECK, COL_NAME,
@@ -46,7 +46,7 @@ from app.models.risk import (
 from app.models.smart_entity import actionability_for_type
 from app.models.deletion_scope import deletion_scope_bytes, own_bytes
 from app.models.duplicate_copies import (
-    drive_label, drives_of, incomplete, inspection_only, spans_volumes)
+    drive_label, drives_of, in_programs, incomplete, inspection_only, spans_volumes)
 from app.models.detail_actions import (
     PRIMARY_NONE, PRIMARY_OPEN_BIN, PRIMARY_SHOW_UNINSTALLER, PRIMARY_RECYCLE,
     PRIMARY_RECYCLE_PARTS, PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
@@ -74,7 +74,8 @@ from app.widgets.panels import (
     apply_section_header, apply_tactical_label, meta_caption)
 from app.widgets.detail import (
     ACTION_GAP, BLOCK_GAP, LINE_GAP, PANEL_MARGINS, ActionStep, AnswerBox,
-    PANEL_MAX_WIDTH, DetailCard, FactsRow, FlowRow, VerdictLine, style_button, text_qss)
+    PANEL_MAX_WIDTH, DetailCard, FactsRow, FlowRow, VerdictLine, WrapLabel, style_button,
+    text_qss)
 from app.widgets.controls import (
     ElidedLabel, TacticalCheckBox, TacticalComboBox, ask_ai_button_qss,
     restyle_needed, style_container)
@@ -347,11 +348,13 @@ def _duplicate_short_parents(entity: dict) -> list[str]:
 
 def _duplicate_subtitle(entity: dict) -> str:
     copies = _duplicate_copy_count(entity)
+    if in_programs(entity):
+        return tr("{count} copies inside apps and builds", count=copies)
     if spans_volumes(entity):
         return tr("{count} copies on different drives: {drives}", count=copies,
                   drives=", ".join(drives_of(entity)))
     if incomplete(entity):
-        return tr("Not every copy's place is recorded")
+        return tr("Some copies are not listed")
     reclaimable = entity.get("dup_reclaimable", 0) or entity.get("reclaimable_bytes", 0)
     shorts = _duplicate_short_parents(entity)
     used_by = ""
@@ -420,25 +423,6 @@ def _duplicate_locations_text(entity: dict) -> str:
     return "\n".join(lines)
 
 
-# File kinds where every copy is required by its owning program — deleting one
-# copy breaks that app. Duplicates here are NOT spare space to reclaim.
-_BINARY_DUP_EXTS = frozenset({
-    ".dll", ".pyd", ".so", ".dylib", ".exe", ".sys", ".lib", ".bin",
-    ".node", ".ocx", ".drv", ".a", ".framework",
-})
-
-
-def _duplicate_is_per_app_binary(entity: dict) -> bool:
-    """True when the duplicate is a binary that each app ships its own copy of.
-
-    Combines the file kind (library/executable) with the detector's ownership
-    verdict (Review/Protected = lives inside an app, runtime, or Windows tree).
-    """
-    if inspection_only(entity) or _duplicate_extension(entity) not in _BINARY_DUP_EXTS:
-        return False
-    return normalize_risk(entity.get("risk", "Review")) in ("Review", "Protected")
-
-
 def _duplicate_explanation(entity: dict) -> str:
     """Plain-language reasoning for a duplicate group.
 
@@ -452,22 +436,16 @@ def _duplicate_explanation(entity: dict) -> str:
     where = ", ".join(shorts[:3]) if shorts else tr("several locations")
     saving = _format_size(reclaimable) if reclaimable else tr("space")
 
+    if in_programs(entity):
+        return tr("Each program expects its copy where it is. To free space, uninstall "
+                  "a program you no longer use, or clear the build folder of a project.")
     if spans_volumes(entity):
         return tr("Nothing in identical files says which one is the original and "
                   "which the backup. Compare the places below, and remove a copy "
                   "yourself only if you are sure you don't need it there.")
     if incomplete(entity):
-        return tr("Without that, Podbye cannot tell which copy would stay, or "
-                  "whether one is a backup on another drive.")
-    if _duplicate_is_per_app_binary(entity):
-        return tr(
-            "{count} identical copies of this file exist, each inside a separate "
-            "application or runtime ({where}). These are not spare copies — every "
-            "program ships and depends on its own, so deleting one will likely break "
-            "that application. To recover the {size}, uninstall a program you no "
-            "longer use (Deep Uninstall) instead of removing this file.",
-            count=copies, where=where, size=saving,
-        )
+        return tr("Podbye removes extra copies only when it knows where all of them "
+                  "are. One of the others may be a backup on another drive.")
     return tr(
         "{count} identical copies were found ({where}). The newest copy is kept as "
         "the original; the rest are extra and can be moved to the Recycle Bin to "
@@ -1034,9 +1012,7 @@ def _why_lines(entity: dict) -> tuple[str, str]:
             "Tools created these folders. Tick the ones you no longer "
             "need, then remove them with the button below the list."), ""
     if entity.get("entity_type") == "duplicate_group":
-        evidence = (translate_reason(entity) if _duplicate_is_per_app_binary(entity)
-                    else "") or _duplicate_subtitle(entity)
-        return evidence, _duplicate_explanation(entity)
+        return _duplicate_subtitle(entity), _duplicate_explanation(entity)
     if entity.get("is_self"):
         _status, advice, evidence, _accent = _finding_recommendation(entity)
         return evidence, advice
@@ -1120,10 +1096,10 @@ def _finding_recommendation(entity: dict) -> tuple[str, str, str, str]:
             translate_reason(entity) or tr("A protection rule covers this location or this kind of item."),
             accent_risk,
         )
-    if is_duplicate and _duplicate_is_per_app_binary(entity):
+    if is_duplicate and in_programs(entity):
         return (
             tr("KEEP COPIES"),
-            tr("Recommendation: keep every copy — each belongs to a separate program that needs its own. To free space, uninstall an app you no longer use instead of deleting this file."),
+            tr("Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file."),
             translate_reason(entity) or _duplicate_subtitle(entity),
             accent_review,
         )
@@ -3576,7 +3552,8 @@ class _PreallocDetailPanel(QWidget):
         # A folder of several projects is not one thing to delete.
         if entity.get("entity_type") == "dev_workspace" or self._recycle_cb is None:
             return ""
-        # Copies on different drives, or not all accounted for: shown only.
+        # Copies on different drives, inside programs, or not all accounted
+        # for: shown only.
         if inspection_only(entity):
             return ""
         # Nor is an installed program: without its folder it is broken, not
@@ -4486,6 +4463,45 @@ class RightSidebar(QFrame):
 _FindingSelectionCheckBox = TacticalCheckBox
 
 
+class _ProgramCopiesHeader(QFrame):
+    """Opens the copies inside programs, and says why they have no checkbox."""
+
+    toggled = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 10, 2, 4)
+        lay.setSpacing(4)
+        self.button = QPushButton()
+        self.button.setCursor(Qt.PointingHandCursor)
+        self.button.clicked.connect(lambda _checked=False: self.toggled.emit())
+        lay.addWidget(self.button, alignment=Qt.AlignLeft)
+        self.count = WrapLabel()
+        self.note = WrapLabel(tr("Programs keep their own copies of libraries. Removing "
+                                 "one can stop a program from starting."))
+        lay.addWidget(self.count)
+        lay.addWidget(self.note)
+        theme_signaller().theme_changed.connect(self._restyle)
+        self._restyle()
+
+    def _restyle(self, *_):
+        style_button(self.button, "small")
+        self.count.setStyleSheet(text_qss("note"))
+        self.note.setStyleSheet(text_qss("note"))
+
+    def show_group(self, things: list, opened: bool, cap: int):
+        self.button.setText(("▾ " if opened else "▸ ")
+                            + tr("Copies inside apps and builds"))
+        n = sum(len(thing["parts"]) for thing in things)
+        text = tr_count("{n:,} groups · {size}", n, singular="{n} group · {size}", n=n,
+                        size=_format_size(sum(thing["size_bytes"] for thing in things)))
+        if opened and len(things) > cap:
+            text += " " + tr("// first {shown:,} shown — search or filter for the rest",
+                             shown=cap)
+        self.count.setText(text)
+
+
 class ThingRow(QFrame):
     """One *thing* in the left pane: an app, a folder, a group of both.
 
@@ -5149,11 +5165,16 @@ class CategoryDetailView(QFrame):
 
         layout.addLayout(nav)
 
-        # Duplicates only: what the comparison did not read.
+        # Duplicates only: what they are, and what the comparison did not read.
         self._dup_header = QWidget()
         self._dup_header_lay = QVBoxLayout(self._dup_header)
         self._dup_header_lay.setContentsMargins(0, 0, 0, 0)
         self._dup_header_lay.setSpacing(8)
+        self._dup_intro = WrapLabel(tr(
+            "A duplicate is a file with exactly the same contents as another one, "
+            "whatever its name. “Keep one copy, select the rest” ticks the extra copies "
+            "and leaves the newest of each. Nothing is removed until you confirm."))
+        self._dup_header_lay.addWidget(self._dup_intro)
         self._dup_header.setVisible(False)
         layout.addWidget(self._dup_header)
         self._comparison: DuplicateStrip | None = None
@@ -5365,8 +5386,15 @@ class CategoryDetailView(QFrame):
         self._list_empty_lbl.setAlignment(Qt.AlignCenter)
         self._list_empty_lbl.setObjectName("Muted")
         self._list_empty_lbl.setStyleSheet("font-size: 13px; padding: 24px 0px;")
+        self._list_empty_lbl.setWordWrap(True)
         self._list_empty_lbl.setVisible(False)
         self._list_layout.addWidget(self._list_empty_lbl)
+        # Duplicates only, under the user's own files.
+        self._apps_open = False
+        self._apps_header = _ProgramCopiesHeader()
+        self._apps_header.toggled.connect(self._toggle_program_copies)
+        self._apps_header.setVisible(False)
+        self._list_layout.addWidget(self._apps_header)
         self._list_layout.addStretch()
         self._list_scroll.setWidget(self._list_host)
         list_outer.addWidget(self._list_scroll, stretch=1)
@@ -5472,6 +5500,8 @@ class CategoryDetailView(QFrame):
 
     def set_category(self, category: str, entities: list, total: int = 0):
         """Set the category and entities to display."""
+        if category != self.category:
+            self._apps_open = False
         self._session_context = getattr(self._scan_state, "session_context", None)
         if self._session_context is not None:
             entities = [dict(entity, _session_context=self._session_context) for entity in entities]
@@ -5488,6 +5518,9 @@ class CategoryDetailView(QFrame):
         self._btn_select_all.setVisible(category in _BULK_SELECT_CATEGORIES)
         self._btn_keep_one.setVisible(category == "Duplicates")
         self._dup_header.setVisible(category == "Duplicates")
+        self._dup_intro.setStyleSheet(text_qss("advice"))
+        self._list_title_lbl.setText(tr("YOUR FILES") if category == "Duplicates"
+                                     else tr("APPS & FOLDERS"))
 
         self._title_lbl.setText(tr(category).upper())
         self._apply_title_color()
@@ -5716,12 +5749,15 @@ class CategoryDetailView(QFrame):
         self._proxy.sort(COL_NAME, Qt.AscendingOrder)
         self._rebuild_entity_rows()
 
+    def _narrowed(self) -> bool:
+        """True while a search or a rating chip hides something."""
+        return (bool(self._search.text().strip())
+                or any(not btn.isChecked() for btn in self._risk_btns.values()))
+
     def _update_footer(self, *args):
         visible = self._proxy.rowCount()
         total = self._model.rowCount()
-        has_search = bool(self._search.text().strip())
-        has_filter = any(not btn.isChecked() for btn in self._risk_btns.values())
-        show_footer = has_search or has_filter or visible != total
+        show_footer = self._narrowed() or visible != total
         self._footer_lbl.setVisible(show_footer)
         if show_footer:
             self._footer_lbl.setText(tr("{visible:,} match your search and filters",
@@ -6525,6 +6561,7 @@ class CategoryDetailView(QFrame):
         if entity is None:
             return False
         self._selected_key = key
+        self._apps_open = self._apps_open or in_programs(entity)
         self._rebuild_entity_rows()
         for thing in self._things_by_key.values():
             if any(item_key(e) == key for e in thing["parts"]):
@@ -6561,8 +6598,19 @@ class CategoryDetailView(QFrame):
             if entity:
                 ordered.append((sr, entity))
 
-        groups = group_entities([e for _sr, e in ordered], self._app_index())
         row_of = {id(e): sr for sr, e in ordered}
+        # The user's duplicates first, never in one row with those of programs.
+        theirs = [e for _sr, e in ordered if in_programs(e)]
+        things = self._things_of(
+            [e for _sr, e in ordered if not in_programs(e)] if theirs
+            else [e for _sr, e in ordered], row_of)
+        if theirs:
+            things += [dict(thing, key="apps:" + thing["key"], in_programs=True)
+                       for thing in self._things_of(theirs, row_of)]
+        return things
+
+    def _things_of(self, entities: list, row_of: dict) -> list[dict]:
+        groups = group_entities(entities, self._app_index())
 
         # A thing's row shows the whole thing's total, so it has to be RANKED
         # by that total. Left in first-appearance order it was positioned by
@@ -6695,13 +6743,18 @@ class CategoryDetailView(QFrame):
 
     def _rebuild_entity_rows(self):
         """Repopulate the left pane, reusing pooled row widgets."""
-        things = self._things()
-        visible = self._proxy.rowCount()
+        everything = self._things()
+        things = [t for t in everything if not t.get("in_programs")]
+        theirs = everything[len(things):]
+        visible = self._proxy.rowCount() - sum(len(t["parts"]) for t in theirs)
         total_things = len(things)
         if total_things > self._ROW_RENDER_CAP:
             things = things[:self._ROW_RENDER_CAP]
+        own = len(things)
+        if self._apps_open:
+            things = things + theirs[:self._ROW_RENDER_CAP]
         self._things_by_key = {t["key"]: t for t in things}
-        shown = len(things)
+        shown = own
         if total_things > shown:
             self._list_count_lbl.setText(tr(
                 "// first {shown:,} shown — search or filter for the rest",
@@ -6712,10 +6765,15 @@ class CategoryDetailView(QFrame):
                 else tr("// {shown:,} rows · {total:,} items",
                         shown=shown, total=visible))
 
+        self._apps_header.setVisible(bool(theirs))
+        self._apps_header.show_group(theirs, self._apps_open, self._ROW_RENDER_CAP)
+        self._list_empty_lbl.setText(
+            tr("No duplicates among your files.") if theirs and not self._narrowed()
+            else tr("No findings match the current search or status filters."))
+        self._list_empty_lbl.setVisible(not own)
         if not things:
             for row in self._row_pool:
                 row.setVisible(False)
-            self._list_empty_lbl.setVisible(True)
             self._selected_thing_key = ""
             self._selected_key = ""
             self._rebuild_parts()
@@ -6723,8 +6781,10 @@ class CategoryDetailView(QFrame):
             self._update_footer()
             return
 
-        self._list_empty_lbl.setVisible(False)
         self._populate_rows(things)
+        # After the user's own rows; the pooled ones keep their order.
+        self._list_layout.removeWidget(self._apps_header)
+        self._list_layout.insertWidget(1 + own, self._apps_header)
 
         if self._selected_thing_key not in self._things_by_key:
             self._select_thing(things[0]["key"])
@@ -6732,6 +6792,10 @@ class CategoryDetailView(QFrame):
             self._rebuild_parts()
         self._refresh_select_all_label()
         self._update_footer()
+
+    def _toggle_program_copies(self):
+        self._apps_open = not self._apps_open
+        self._rebuild_entity_rows()
 
     def _populate_rows(self, things: list):
         """Bind or build one row per thing, then hide the unused tail.
@@ -7518,7 +7582,6 @@ class FindingsDashboard(QWidget):
         # Findings has a lot of inline-palette styling (StorageOverview cards,
         # the entity detail block, the donut chart, category cards). Re-apply
         # them when the theme changes so colours don't stay stale.
-        from app.themes.theme_manager import theme_signaller
         theme_signaller().theme_changed.connect(self._on_theme_changed)
 
         # Initial state check
@@ -7539,6 +7602,7 @@ class FindingsDashboard(QWidget):
                 # The category heading bakes its hue into a stylesheet too.
                 if getattr(cv, "category", ""):
                     cv._apply_title_color()
+                    cv._dup_intro.setStyleSheet(text_qss("advice"))
                 if hasattr(cv, "_detail_widget") and cv._detail_widget is not None:
                     cv._detail_widget._apply_block_styles()
                 # Same for the sort dropdown: apply_reference_style() bakes the

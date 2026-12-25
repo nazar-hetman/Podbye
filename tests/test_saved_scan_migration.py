@@ -147,8 +147,9 @@ def test_duplicate_groups_are_left_as_a_live_scan_leaves_them():
                       duplicate_locations=[{"path": "C:/Program Files/App/a.dll"},
                                            {"path": "C:/Program Files/App/b/a.dll"}],
                       removable_duplicate_paths=["C:/Program Files/App/b/a.dll"])
+    before = dup.to_dict()
     assert entity_detector.migrate_saved_verdicts(3, [dup], []) == 0
-    assert dup.risk == "Optional"
+    assert dup.to_dict() == before
 
 
 @pytest.mark.parametrize("version", [1, 2])
