@@ -66,15 +66,20 @@ def test_the_button_offers_a_first_answer(panel, qapp):
     assert panel._ai_ask_btn.text() == "Ask AI"
 
 
-def test_the_button_stays_and_offers_a_new_one(panel, qapp):
-    """It used to vanish once an answer existed."""
+def test_the_button_opens_the_saved_answer_and_then_offers_regeneration(panel, qapp):
     _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.")
-    assert panel._ai_ask_btn.isVisible(), "no way to regenerate an answer"
+    assert panel._ai_ask_btn.isVisible()
+    assert panel._ai_ask_btn.text() == "View explanation"
+    assert not panel._ai_text.isVisible()
+    panel._ai_ask_btn.click()
+    assert panel._ai_text.isVisible()
+    assert panel._ai_text.toPlainText() == "A browser cache."
     assert panel._ai_ask_btn.text() == "Ask again"
 
 
 def test_the_button_says_what_ask_again_costs(panel, qapp):
     _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.")
+    panel._ai_ask_btn.click()
     assert "replace" in panel._ai_ask_btn.toolTip().lower()
 
 
@@ -92,16 +97,17 @@ def test_a_failed_answer_can_be_retried_as_a_first_ask(panel, qapp):
 
 @pytest.mark.parametrize("state,expected", [
     ({"ai_status": "none"}, False),
+    ({"ai_status": "ready", "ai_explanation": "  "}, False),
     ({"ai_status": "ready", "ai_explanation": "A browser cache."}, True),
 ])
-def test_the_click_says_which_of_the_two_it_is(qapp, state, expected):
+def test_only_asking_or_regenerating_calls_the_model(qapp, state, expected):
     qapp.setStyleSheet(build_qss("forest"))
-    seen = {}
+    calls = []
     sig = inspect.signature(fd._PreallocDetailPanel.__init__)
     kw = {n: (lambda *a, **k: None)
           for n in list(sig.parameters)[1:] if n != "parent"}
     kw["ask_ai_cb"] = lambda entity, regenerate=False: (
-        seen.__setitem__("regenerate", regenerate), "")[1]
+        calls.append(regenerate), "")[1]
     p = fd._PreallocDetailPanel(**kw)
     p.resize(420, 900)
     p.show()
@@ -109,8 +115,11 @@ def test_the_click_says_which_of_the_two_it_is(qapp, state, expected):
         p._current_signature = None
         p.populate(dict(_ENTITY, **state))
         qapp.processEvents()
-        p._on_ask_ai_clicked()
-        assert seen.get("regenerate") is expected
+        p._ai_ask_btn.click()
+        if expected:
+            assert calls == []
+            p._ai_ask_btn.click()
+        assert calls == [expected]
     finally:
         p.deleteLater()
         qapp.processEvents()
@@ -122,6 +131,7 @@ def test_a_short_answer_still_gets_two_lines(panel, qapp):
     """A one-line answer collapsed the box to that line, so the section changed
     size under the reader whenever a shorter answer replaced a longer one."""
     _show(panel, qapp, ai_status="ready", ai_explanation="Short.")
+    panel._ai_ask_btn.click()
     floor = panel._ai_text.fontMetrics().lineSpacing() * 2
     assert panel._ai_text.height() >= floor
 
@@ -132,6 +142,7 @@ def test_a_long_answer_is_not_capped(panel, qapp):
     so it grows and the panel scrolls. Nothing is cut off."""
     short = "One sentence."
     _show(panel, qapp, ai_status="ready", ai_explanation=short)
+    panel._ai_ask_btn.click()
     small = panel._ai_text.height()
     _show(panel, qapp, ai_status="ready",
           ai_explanation=("A much longer explanation. " * 60))
@@ -172,7 +183,7 @@ def test_an_explained_row_offers_to_show(qapp):
     qapp.setStyleSheet(build_qss("forest"))
     host, w = _row(qapp, True)
     try:
-        assert w._btn_ask.text() == "View result"
+        assert w._btn_ask.text() == "View explanation"
         assert "saved" in w._btn_ask.toolTip().lower()
     finally:
         host.deleteLater(); qapp.processEvents()

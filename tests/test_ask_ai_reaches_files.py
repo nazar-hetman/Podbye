@@ -94,3 +94,61 @@ def test_ask_ai_on_a_restored_session_still_opens(qapp, tmp_path, monkeypatch):
         view.close()
         view.deleteLater()
         qapp.processEvents()
+
+
+def test_nested_disk_cache_opens_without_request_and_can_be_replaced(qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.models.entity_contents import ContentRow
+    from app.screens.findings_dashboard import CategoryDetailView, ContentRowWidget
+    from app.services.ai_explainer import AIExplainer, _save_cached
+    from app.widgets.ask_ai_dialog import AskAIDialog
+
+    path = tmp_path / "preview.log"
+    path.write_text("Preview data")
+    model = "test-model"
+    settings = {"ai_model": model}
+    answer = "This log records preview generation."
+    _save_cached(_finding_for_path(str(path)), model, "Neutral", "Standard", "English", answer)
+    ai = AIExplainer(settings)
+    requests = []
+    monkeypatch.setattr(ai, "explain_item", lambda item, **kw: requests.append(kw))
+    view = CategoryDetailView()
+    view.set_scan_state(SimpleNamespace(
+        ai_explainer=ai, entity_by_path=lambda _: None, find_by_path=lambda _: None))
+
+    def open_dialog(dialog):
+        assert dialog._body.toPlainText() == answer
+        assert dialog._btn_again.text() == "Ask again"
+        assert requests == []
+        dialog._btn_again.click()
+        assert requests[0]["force_refresh"] is True
+        dialog.reject()
+
+    monkeypatch.setattr(AskAIDialog, "exec", open_dialog)
+    row = ContentRowWidget(view)
+    row.bind(ContentRow(label=path.name, size_bytes=path.stat().st_size, path=str(path)),
+             selectable=False, probe_explanation=view._path_has_explanation)
+    row.ask_requested.connect(lambda path: view._on_ask_ai_file(path, view_only=True))
+    try:
+        live = _finding_for_path(str(path))
+        view._scan_state.find_by_path = lambda _: live
+        displayed = view._with_cached_explanation({"path": str(path), "ai_status": "none"})
+        assert displayed["ai_explanation"] == answer
+        assert live.ai_status == "none"
+        assert requests == []
+        view._scan_state.find_by_path = lambda _: None
+
+        row._reveal_action(True)
+        assert row._btn_ask.text() == "View explanation"
+        row._btn_ask.click()
+        assert len(requests) == 1
+
+        path.write_text("A changed file with a different size")
+        row._btn_ask.click()
+        assert len(requests) == 1
+        row._reveal_action(True)
+        assert row._btn_ask.text() == "Ask AI"
+    finally:
+        view.deleteLater()
+        qapp.processEvents()

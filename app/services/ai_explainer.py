@@ -321,6 +321,19 @@ class AIExplainer(QObject):
                         ai_max_concurrent=3)
         return {key: self._store.get(key, value) for key, value in defaults.items()}
 
+    def cached_explanation(self, item: Finding | SmartEntity) -> tuple[str, str]:
+        """Read an answer for the active model and preferences without queuing work."""
+        settings = self._settings_snapshot()
+        model = settings["ai_model"]
+        if not model:
+            return "", ""
+        language = settings["ai_explanation_language"]
+        read = _load_entity_cached if isinstance(item, SmartEntity) else _load_cached
+        text = read(item, model, settings["ai_tone"], settings["ai_length"], language)
+        if isinstance(text, str) and text.strip():
+            return text, language
+        return "", ""
+
     def start(self, run_mode: str = "new", force: bool = False):
         """Start a run, or queue its start until cancelled requests have exited."""
         with self._work_changed:
@@ -737,7 +750,6 @@ class AIExplainer(QObject):
                 return
 
         # Build prompt
-        from datetime import datetime
         # A folder's own size is not the size of what is in it: the scanner
         # records directories as 0 bytes on purpose, so "Size: 0 B" reached the
         # model as the one hard number in the prompt and it duly reported empty
@@ -758,9 +770,13 @@ class AIExplainer(QObject):
             folder_count=int(context.get("folder_count", 0) or 0),
             category=finding.category,
             risk=finding.risk,
+            risk_reason=str(finding.risk_reason or ""),
             source_rule=finding.source_rule,
-            modified=datetime.fromtimestamp(finding.modified).strftime("%Y-%m-%d"),
-            accessed=datetime.fromtimestamp(finding.accessed).strftime("%Y-%m-%d"),
+            # Raw times: the builder spells out how long ago, and leaves out
+            # what it cannot vouch for. fromtimestamp() also raised here on a
+            # file with no readable time (0 or out of range).
+            modified=finding.modified,
+            accessed=finding.accessed,
             tone=tone,
             length=length,
             language=language,
@@ -872,6 +888,8 @@ class AIExplainer(QObject):
             folder_count=entity.folder_count,
             category=entity.category,
             risk=entity.risk,
+            risk_reason=str(entity.risk_reason or ""),
+            modified=float(getattr(entity, "modified", 0.0) or 0.0),
             children_sample=entity.children_sample,
             parent_app=entity.parent_app,
             is_internal=entity.is_internal,

@@ -152,11 +152,13 @@ def test_history_still_prunes_itself():
 
 def test_the_list_still_says_what_it_is_not_showing(screen):
     """Retention is only acceptable silently if the screen admits to it. Six
-    records against a five-row list, so a note is due."""
-    note = screen._limited_history_note(6, "cleanups")
+    records against a five-row list, so a note is due. (beta.9 dropped the
+    record kind from the note: one fixed line, "Scroll for older records".)"""
+    note = screen._limited_history_note(6)
 
     assert note is not None
-    assert "scroll" in note.text()
+    assert "scroll" in note.text().lower()
+    assert screen._limited_history_note(screen._MAX_VISIBLE_ROWS) is None
 
 
 # ── and a selected row keeps its background ───────────────────────

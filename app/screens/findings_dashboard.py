@@ -46,7 +46,7 @@ from app.models.smart_entity import actionability_for_type
 from app.models.entity_grouping import (group_entities, group_label,
                                         group_locations, location_label,
                                         owner_key)
-from app.models.reasons import translate_reason
+from app.models.reasons import display_age, translate_reason
 from app.services.keep_list import (is_kept, kept_root_for, keep as keep_path,
                                     unkeep as unkeep_path, can_keep,
                                     display_name as keep_display_name)
@@ -56,7 +56,7 @@ from app.i18n import tr, tr_count
 from app.widgets.panels import apply_tactical_label, meta_caption
 from app.widgets.controls import (
     ElidedLabel, TacticalCheckBox, TacticalComboBox, ask_ai_button_qss,
-    restyle_needed, style_container)
+    has_saved_explanation, restyle_needed, style_container)
 
 
 # ── Performance Constants ───────────────────────────────────────────
@@ -458,7 +458,7 @@ def _entity_activity_text(entity: dict) -> str:
         return tr("Updated {when}", when=modified)
     age = entity.get("age", "")
     if age and age != "—":
-        return tr("Age {age}", age=age)
+        return tr("Age {age}", age=display_age(age))
     return tr("Recent activity unknown")
 
 
@@ -1129,6 +1129,7 @@ class DonutChartWidget(QWidget):
         self.setMaximumSize(300, 300)
         self.setCursor(Qt.PointingHandCursor)
         self.setMouseTracking(True)
+        self.setAccessibleName(tr("STORAGE OVERVIEW"))
 
     # Above this, the remaining categories are pooled into one "Other" wedge.
     # A real scan finds 19, and the tail of that list is a fringe of sub-degree
@@ -1147,6 +1148,9 @@ class DonutChartWidget(QWidget):
         # The real figure, not the number of wedges — pooling must not make the
         # centre under-report how many categories the scan actually found.
         self._category_count = len(cats)
+        count_text = tr_count("{n} categories", self._category_count,
+                              singular="{n} category", n=self._category_count)
+        self.setAccessibleDescription(f"{_format_size(total_bytes)} · {count_text}")
         head, tail = cats[:self.MAX_SLICES], cats[self.MAX_SLICES:]
 
         total = sum(d["size_bytes"] for _, d in cats) or 1
@@ -1273,14 +1277,14 @@ class DonutChartWidget(QWidget):
         painter.setPen(QPen(hole_color, 1))
         painter.drawEllipse(hole_rect)
 
-        # ── Center text ─────────────────────────────────────────────
-        # Priority: hovering > selected > default
-        active = self._hovered or self._selected
+        # The current category stays highlighted after drill-down. Reserve
+        # the centre for the total whenever the pointer leaves the chart.
+        active = self._hovered
         if active and self._segments:
             seg = next((s for s in self._segments if s["cat"] == active), None)
             if seg:
                 label = (tr("{n} smaller categories").format(n=seg["pooled"])
-                         if seg.get("is_other") else seg["cat"])
+                         if seg.get("is_other") else tr(seg["cat"]))
                 self._draw_center_text(painter, cx, cy,
                     f"{seg['pct']:.1f}%",
                     label,
@@ -1570,10 +1574,6 @@ class StorageOverviewWidget(QFrame):
         title = QLabel(tr("STORAGE OVERVIEW"))
         apply_tactical_label(title, font_size=12, letter_spacing=3)
         header.addWidget(title)
-        self._total_lbl = QLabel(tr("// analyzing..."))
-        self._total_lbl.setObjectName("Muted")
-        self._total_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 10px;")
-        header.addWidget(self._total_lbl)
         header.addStretch()
 
         # The way out when a category is wrong: browse by location instead.
@@ -1650,7 +1650,7 @@ class StorageOverviewWidget(QFrame):
         list_outer.addWidget(scroll, 1)
         body.addWidget(self._list_panel, stretch=1)
 
-        # RIGHT — storage summary: donut as a supporting visual + metrics
+        # RIGHT — the chart centre carries the total and category count.
         self._summary_panel = QFrame()
         self._summary_panel.setObjectName("PanelAlt")
         self._summary_panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
@@ -1662,34 +1662,6 @@ class StorageOverviewWidget(QFrame):
 
         self._summary_hdr = QLabel(tr("SUMMARY"))
         sp.addWidget(self._summary_hdr)
-
-        self._metric_keys: list = []
-        self._metric_rows: dict = {}
-        for key, label in [
-            ("total", tr("TOTAL SIZE")),
-            ("top",   tr("TOP CATEGORY")),
-            ("count", tr("CATEGORIES")),
-        ]:
-            row = QHBoxLayout()
-            row.setSpacing(8)
-            # The summary panel is capped at 340px, and the value is the
-            # payload — TOP CATEGORY carries a name plus a size. So the
-            # eyebrow yields (elides) and the value keeps its natural width;
-            # sharing the squeeze cut "Applications · 12.0 GB" in French.
-            k = ElidedLabel(label)
-            row.addWidget(k, stretch=1)
-            v = QLabel("—")
-            v.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 12px;")
-            v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            v.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
-            row.addWidget(v)
-            sp.addLayout(row)
-            self._metric_keys.append(k)
-            self._metric_rows[key] = v
-
-        self._summary_sep = QFrame()
-        self._summary_sep.setFrameShape(QFrame.HLine)
-        sp.addWidget(self._summary_sep)
 
         self._donut = DonutChartWidget()
         self._donut.setFixedSize(248, 248)
@@ -1714,27 +1686,9 @@ class StorageOverviewWidget(QFrame):
         for lbl in self._hdr_labels:
             lbl.setStyleSheet(hdr_style)
         self._list_sep.setStyleSheet(f"background: {brd}; max-height: 1px; border: none;")
-        self._summary_sep.setStyleSheet(f"background: {brd}; max-height: 1px; border: none;")
         self._summary_hdr.setStyleSheet(
             f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 2px; color: {faint};"
         )
-        for idx, k in enumerate(self._metric_keys):
-            k.setStyleSheet(
-                f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: {9 if idx == 0 else 8}px; "
-                f"letter-spacing: {2 if idx == 0 else 1}px; color: {faint};"
-            )
-        if "total" in self._metric_rows:
-            self._metric_rows["total"].setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 28px; font-weight: bold; color: {p.get('text', '#d6e2da')};"
-            )
-        if "top" in self._metric_rows:
-            self._metric_rows["top"].setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 13px; color: {p.get('text_dim', '#8a9b8f')};"
-            )
-        if "count" in self._metric_rows:
-            self._metric_rows["count"].setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 13px; color: {p.get('text_dim', '#8a9b8f')};"
-            )
 
     def changeEvent(self, event):
         from PySide6.QtCore import QEvent
@@ -1752,7 +1706,6 @@ class StorageOverviewWidget(QFrame):
                    if cat != "Duplicates" and data["size_bytes"] > 0]
         total_bytes = sum(data["size_bytes"] for _, data in storage)
         self._total_bytes = total_bytes
-        self._total_lbl.setText(tr("// {size} total", size=_format_size(total_bytes)))
 
         sorted_cats = [
             (category, dict(data, percentage=100.0 * data["size_bytes"] / total_bytes))
@@ -1773,28 +1726,10 @@ class StorageOverviewWidget(QFrame):
                 "percentage": 100.0 * other_size / total_bytes,
             }))
 
-        # Build scan label from first non-empty scan path
-        scan_label = ""
-        if self._donut.parent():
-            scan_label = ""  # can be extended later
-
-        self._donut.set_data(sorted_cats, total_bytes, scan_label)
+        self._donut.set_data(sorted_cats, total_bytes)
         duplicates = category_data.get("Duplicates")
         cards = sorted_cats + [("Duplicates", duplicates)] if duplicates else sorted_cats
         self._rebuild_cards(cards)
-        self._update_summary_metrics(sorted_cats, total_bytes)
-
-    def _update_summary_metrics(self, sorted_cats: list, total_bytes: int):
-        """Refresh the right-panel summary metrics."""
-        self._metric_rows["total"].setText(_format_size(total_bytes))
-        if sorted_cats:
-            top_cat, top_data = sorted_cats[0]
-            self._metric_rows["top"].setText(
-                f"{tr(top_cat)} · {_format_size(top_data['size_bytes'])}"
-            )
-        else:
-            self._metric_rows["top"].setText("—")
-        self._metric_rows["count"].setText(str(len(sorted_cats)))
 
     def update_skipped(self, entries: list[dict]):
         pass   # overview doesn't show protected block separately
@@ -1994,8 +1929,8 @@ class ContentRowWidget(QFrame):
         policy.setRetainSizeWhenHidden(True)
         self._btn_ask.setSizePolicy(policy)
         # The action lives in a slot of its own, and the slot is a fixed width
-        # the row keeps whatever state it is in. "View result" is six
-        # characters wider than "Ask AI", so a button that sized itself dragged
+        # the row keeps whatever state it is in. "View explanation" is wider
+        # than "Ask AI", so a button that sized itself dragged
         # the size column left the moment a row acquired an answer — the one
         # column a person reads down was the one that would not stay still.
         # Reserved from the widest label rather than a guessed constant, so it
@@ -2018,13 +1953,14 @@ class ContentRowWidget(QFrame):
         self._path = ""
         self._drillable = False
         self._askable = False
-        self._analysed = False
+        self._probe_explanation = None
+        self._shows_saved_explanation = False
         self._reserve_action_slot(drillable=False)
 
     # Every label the slot has to be able to hold without moving anything.
     # Both states of the same button, so the widest of them is the width.
     def _action_labels(self) -> tuple:
-        return (tr("Ask AI"), tr("View result"))
+        return (tr("Ask AI"), tr("View explanation"))
 
     def _reserve_action_slot(self, *, drillable: bool):
         """Fix the slot to the widest thing this row could put in it.
@@ -2049,12 +1985,15 @@ class ContentRowWidget(QFrame):
 
     def bind(self, content_row, *, selectable: bool, checked: bool = False,
              provisional: bool = False, drillable: bool = False,
-             analysed: bool = False, indent: int = 0, strong: bool = False):
+             analysed: bool = False, probe_explanation=None,
+             indent: int = 0, strong: bool = False):
         """*indent* nests this row under the one above; *strong* marks the
         root — the finding the whole section is about, which reads as a
         heading with a size rather than as one more child."""
         from app.models.finding import _format_size
         self._path = content_row.path
+        self._probe_explanation = probe_explanation
+        self._measured_bytes = 0 if provisional else content_row.size_bytes
         label = content_row.label or tr("Other data")
         self._name.setText(label)
         self._name.setToolTip(content_row.path or label)
@@ -2079,23 +2018,23 @@ class ContentRowWidget(QFrame):
         # drillable items keeps its full width for names.
         ask_policy.setRetainSizeWhenHidden(self._askable)
         self._btn_ask.setSizePolicy(ask_policy)
-        self._analysed = bool(analysed)
         if self._askable:
-            # A row that has already been explained is not offering to spend a
-            # model run - it is offering to show the answer it has. Saying
-            # "Ask AI" there invites the user to pay twice for the same text.
-            self._btn_ask.setText(tr("View result") if self._analysed
-                                  else tr("Ask AI"))
-            self._btn_ask.setToolTip(
-                tr("Show the saved explanation for {name}", name=label)
-                if self._analysed else
-                tr("Ask the local AI what {name} is", name=label))
+            self._set_explanation_label(analysed, label)
+            if self.underMouse() or self.hasFocus() or self._btn_ask.hasFocus():
+                self._reveal_action(True)
         if self._drillable:
             self._name.setToolTip(
                 tr("Inspect {name}", name=label) + "\n" + (content_row.path or ""))
         self._indent = int(indent)
         self._strong = bool(strong)
         self.apply_style(named=content_row.named)
+
+    def _set_explanation_label(self, analysed: bool, label: str):
+        self._shows_saved_explanation = analysed
+        self._btn_ask.setText(tr("View explanation") if analysed else tr("Ask AI"))
+        self._btn_ask.setToolTip(
+            tr("Show the saved explanation for {name}", name=label) if analysed
+            else tr("Ask the local AI what {name} is", name=label))
 
     def apply_style(self, named: bool = False):
         p = get_palette()
@@ -2140,6 +2079,9 @@ class ContentRowWidget(QFrame):
                                "border: none; }")
 
     def _reveal_action(self, shown: bool):
+        if shown and self._askable and self._probe_explanation:
+            saved = self._probe_explanation(self._path, self._measured_bytes)
+            self._set_explanation_label(saved, self._name.text())
         self._btn_ask.setVisible(bool(shown) and self._askable)
 
     def showEvent(self, event):
@@ -2274,6 +2216,7 @@ class _PreallocDetailPanel(QWidget):
         self._current_recommendation: str = ""
         self._current_recommendation_accent: str = get_palette().get("text_dim", "#8a9b8f")
         self._ai_has_long_reasoning = False
+        self._explanation_open = False
         # Contents state: what was measured, whether the tail is unfolded,
         # which files of a collection are ticked, and the walk in flight.
         self._contents = None
@@ -2932,12 +2875,18 @@ class _PreallocDetailPanel(QWidget):
         finding_updated → populate() signal path."""
         if not (self._current_entity and self._ask_ai_cb):
             return
-        # The label is the state: with an answer on screen this is a
-        # regeneration, and the cached one must be stepped over.
-        regenerate = self._ai_ask_btn.text() == tr("Ask again")
-        reason = self._ask_ai_cb(self._current_entity, regenerate)
+        saved = has_saved_explanation(self._current_entity.get("ai_status", ""),
+                                      self._current_entity.get("ai_explanation"))
+        if saved and not self._explanation_open:
+            self._explanation_open = True
+            self._ai_has_long_reasoning = True
+            self._set_explanation_action(saved)
+            self._apply_ai_reasoning_visibility()
+            return
+        reason = self._ask_ai_cb(self._current_entity, saved)
         if reason:
             return  # couldn't queue (handled/announced by the callback)
+        self._explanation_open = True
         # Optimistic in-progress state so the panel reacts instantly. Keep the
         # button visible but disabled and relabelled, so the response is obvious
         # right where the user clicked — not only in the AI block further down,
@@ -2955,6 +2904,15 @@ class _PreallocDetailPanel(QWidget):
         # stale flag re-showed its answer under the "analyzing" note.
         self._ai_has_long_reasoning = False
         self._apply_ai_reasoning_visibility()
+
+    def _set_explanation_action(self, saved: bool):
+        label = tr("Ask AI")
+        if saved:
+            label = tr("Ask again") if self._explanation_open else tr("View explanation")
+        self._ai_ask_btn.setText(label)
+        self._ai_ask_btn.setToolTip(
+            tr("Generate a new explanation and replace the saved one")
+            if saved and self._explanation_open else "")
 
     # ── Contained-files list ──────────────────────────────────────────
 
@@ -3622,9 +3580,7 @@ class _PreallocDetailPanel(QWidget):
                         provisional=((contents.provisional or is_placeholder)
                                      and not is_root),
                         drillable=is_items and not is_root and not is_placeholder,
-                        analysed=bool(self._analysed_cb
-                                      and row.path
-                                      and self._analysed_cb(row.path)),
+                        probe_explanation=self._analysed_cb,
                         indent=depth, strong=is_root)
             widget.setVisible(True)
         for spare in self._content_row_pool[len(drawn):]:
@@ -3750,7 +3706,14 @@ class _PreallocDetailPanel(QWidget):
         # The section has already measured this folder, off the UI thread, and
         # the figures are on screen next to the button. Handing them to the
         # request is what stops the answer disagreeing with the row above it.
-        self._ask_ai_file_cb(path, self._measured_facts_for(path))
+        row = self.sender()
+        facts = self._measured_facts_for(path)
+        if isinstance(row, ContentRowWidget) and row._shows_saved_explanation:
+            self._ask_ai_file_cb(path, facts, view_only=True)
+        else:
+            self._ask_ai_file_cb(path, facts)
+        if isinstance(row, ContentRowWidget) and row._path == path and row.isVisible():
+            row._reveal_action(row.underMouse() or row.hasFocus() or row._btn_ask.hasFocus())
 
     def _measured_facts_for(self, path: str) -> dict:
         """What the Contents walk knows about *path*, or {} if it knows nothing.
@@ -3993,6 +3956,7 @@ class _PreallocDetailPanel(QWidget):
                 self._current_path, self._current_entity.get("entity_type")):
             self._checked_files.clear()
             self._file_selection_active = False
+            self._explanation_open = False
         self._current_path = path
         self._current_entity = dict(entity)
         self._current_signature = signature
@@ -4084,22 +4048,16 @@ class _PreallocDetailPanel(QWidget):
         # Duplicates always carry a plain-language explanation (rule-based)
         # when the model hasn't produced its own prose, so the panel reads as
         # reasoning rather than a second copy of the path list.
-        has_ai_prose = ai_status in ("ready", "done") and bool(ai_explanation)
+        has_ai_prose = has_saved_explanation(ai_status, ai_explanation)
         is_container = (_is_content_container(entity)
                         and ai_status not in ("failed", "error", "cancelled"))
         # On-demand: offer "Ask AI" when this item has no answer yet (or failed)
         # and an explainer is wired. This lets the user get reasoning for a
         # single item even if the bulk AI pass never ran.
-        # Offered whether or not an answer exists: with one it regenerates,
-        # which is the only way to get a different reading after switching
-        # models or changing tone. It used to disappear the moment an answer
-        # arrived, so the one point at which re-asking becomes useful was the
-        # point the control went away.
         can_ask_ai = (
             self._ask_ai_cb is not None
-            and ai_status not in ("pending", "analyzing")
+            and ai_status not in ("pending", "analyzing", "stopping")
         )
-        ask_again = can_ask_ai and has_ai_prose
         show_ai = (
             bool(ai_explanation or ai_status in ("pending", "analyzing", "stopping",
                                                   "failed", "error"))
@@ -4108,10 +4066,7 @@ class _PreallocDetailPanel(QWidget):
             or can_ask_ai
         )
         self._ai_section.setVisible(show_ai)
-        self._ai_ask_btn.setText(tr("Ask again") if ask_again else tr("Ask AI"))
-        self._ai_ask_btn.setToolTip(
-            tr("Generate a new explanation and replace the saved one")
-            if ask_again else "")
+        self._set_explanation_action(has_ai_prose)
         self._ai_ask_btn.setVisible(can_ask_ai)
         self._ai_ask_btn.setEnabled(True)
         if show_ai:
@@ -4137,7 +4092,6 @@ class _PreallocDetailPanel(QWidget):
                 )
                 self._apply_ai_reasoning_visibility()
             elif has_ai_prose:
-                self._ai_has_long_reasoning = True
                 # Signpost the language so a Ukrainian explanation under an
                 # English UI reads as intentional, not a glitch.
                 ai_lang = (entity.get("ai_language") or "").strip()
@@ -4158,7 +4112,11 @@ class _PreallocDetailPanel(QWidget):
                     f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
                 )
                 self._ai_text.setPlainText(ai_explanation)
-                self._apply_ai_reasoning_visibility()
+                self._ai_has_long_reasoning = self._explanation_open or not can_ask_ai
+                if self._ai_has_long_reasoning:
+                    self._apply_ai_reasoning_visibility()
+                else:
+                    self._ai_body.hide()
             elif is_duplicate and ai_status not in ("failed", "error", "cancelled"):
                 # Rule-based duplicate explanation in place of AI prose.
                 self._ai_has_long_reasoning = False
@@ -4200,21 +4158,6 @@ class _PreallocDetailPanel(QWidget):
                 self._ai_content_lbl.setStyleSheet(
                     f"font-family: 'JetBrains Mono'; font-size: 12px; "
                     f"color: {get_palette().get('risk', '#d68a78')}; "
-                )
-                self._apply_ai_reasoning_visibility()
-            elif can_ask_ai:
-                # No reasoning yet — invite the user to ask about this item.
-                self._ai_has_long_reasoning = False
-                self._ai_state_badge.setText(tr("Not analyzed"))
-                self._ai_state_badge.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-                )
-                self._ai_content_lbl.setText(
-                    tr("No AI reasoning yet — click Ask AI to explain this item.")
-                )
-                self._ai_content_lbl.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                    f"color: {get_palette().get('text_dim', '#8a9b8f')};"
                 )
                 self._apply_ai_reasoning_visibility()
             else:
@@ -5075,18 +5018,13 @@ class CategoryDetailView(QFrame):
 
         layout.addLayout(nav)
 
-        # AI status bar
-        ai_bar = QHBoxLayout()
-        ai_bar.setSpacing(16)
-
-        self._ai_summary_lbl = QLabel(tr("AI queue idle"))
+        self._ai_summary_lbl = QLabel()
         self._ai_summary_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_faint', '#57685e')};"
+            "font-family: 'JetBrains Mono'; font-size: 11px;"
         )
-        ai_bar.addWidget(self._ai_summary_lbl)
-        ai_bar.addStretch()
-
-        layout.addLayout(ai_bar)
+        self._ai_summary_lbl.setObjectName("Dim")
+        self._ai_summary_lbl.setWordWrap(True)
+        self._ai_summary_lbl.hide()
 
         # Filter/search
         filter_row = QHBoxLayout()
@@ -5126,21 +5064,27 @@ class CategoryDetailView(QFrame):
 
         filter_row.addStretch()
         layout.addLayout(filter_row)
+        layout.addWidget(self._ai_summary_lbl)
         self._refresh_risk_chip_styles()
 
         # Selection bar
         sel_bar = QHBoxLayout()
         sel_bar.setSpacing(10)
 
-        self._sel_count_lbl = QLabel(tr("0 selected"))
+        self._sel_count_lbl = QLabel()
         self._sel_count_lbl.setObjectName("Dim")
         self._sel_count_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
         sel_bar.addWidget(self._sel_count_lbl)
+        self._sel_count_lbl.hide()
 
         self._sel_size_lbl = QLabel("")
         self._sel_size_lbl.setObjectName("Dim")
         self._sel_size_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
-        sel_bar.addWidget(self._sel_size_lbl)
+        # Also carries _show_toast messages, full sentences in six languages.
+        # Unwrapped, one of those set the row's minimum width and squeezed
+        # the buttons beside it; wrapped, the row grows a line instead.
+        self._sel_size_lbl.setWordWrap(True)
+        sel_bar.addWidget(self._sel_size_lbl, 1)
 
         sel_bar.addStretch()
 
@@ -5357,11 +5301,10 @@ class CategoryDetailView(QFrame):
         elif ai_failed:
             msg = tr("AI reviewed {count} item(s) · {failed} unavailable",
                      count=ai_analyzed, failed=ai_failed)
-        elif ai_analyzed:
-            msg = tr("AI reviewed {count} item(s)", count=ai_analyzed)
         else:
-            msg = tr("AI queue idle")
+            msg = ""
         self._ai_summary_lbl.setText(msg)
+        self._ai_summary_lbl.setVisible(bool(msg))
 
         self._model.set_entities(entities)
         self._rebuild_entity_rows()
@@ -5633,7 +5576,8 @@ class CategoryDetailView(QFrame):
                 parts, checked_cb=lambda row: row >= 0 and self._model.is_checked(row),
                 selected_path=self._selected_path)
             self._row_widgets = self._detail_widget.part_rows()
-            self._right_sidebar.populate(entity, trail, parent_name=parent)
+            self._right_sidebar.populate(self._with_cached_explanation(entity), trail,
+                                         parent_name=parent)
             self._sync_inspector_arm()
             QTimer.singleShot(0, self, self._ensure_selected_row_visible)
         except Exception as exc:
@@ -5695,6 +5639,19 @@ class CategoryDetailView(QFrame):
             return None
         return self._scan_state.find_by_path(path)
 
+    def _with_cached_explanation(self, entity: dict) -> dict:
+        status = entity.get("ai_status", "none")
+        ai = getattr(self._scan_state, "ai_explainer", None)
+        if (has_saved_explanation(status, entity.get("ai_explanation"))
+                or status not in ("none", "disabled", "unconfigured", "ready", "done")
+                or not callable(getattr(ai, "cached_explanation", None))):
+            return entity
+        item = self._find_live_item(entity.get("path", ""))
+        answer, language = self._cached_explanation(item)
+        if answer:
+            return dict(entity, ai_status="ready", ai_explanation=answer, ai_language=language)
+        return entity
+
     def _on_ask_ai(self, entity: dict, regenerate: bool = False):
         """On-demand 'Ask AI' for a single item — works even when the bulk AI
         pass was never run. The explanation streams back via ai_finding_updated,
@@ -5729,20 +5686,24 @@ class CategoryDetailView(QFrame):
             )
         return reason
 
-    def _path_has_explanation(self, path: str) -> bool:
-        """True when this path already carries an answer worth reopening.
-
-        Read from the live item rather than a cache probe: the cache is keyed
-        on model, tone, length and language, so asking it whether *some* answer
-        exists would say yes for a reading the user can no longer get back.
-        """
+    def _path_has_explanation(self, path: str, measured_bytes: int = 0) -> bool:
+        """Resolve the answer when a nested action is revealed."""
         live = self._find_live_item(path)
-        if live is None:
+        if live is not None and has_saved_explanation(live.ai_status, live.ai_explanation):
+            return True
+        if live is not None and live.ai_status in ("pending", "analyzing", "stopping"):
             return False
-        return (getattr(live, "ai_status", "") in ("ready", "done")
-                and bool(getattr(live, "ai_explanation", "")))
+        finding = live if live is not None else _finding_for_path(path, measured_bytes)
+        answer, _language = self._cached_explanation(finding)
+        return bool(answer)
 
-    def _on_ask_ai_file(self, path: str, facts: dict | None = None):
+    def _cached_explanation(self, item):
+        ai = getattr(self._scan_state, "ai_explainer", None)
+        read = getattr(ai, "cached_explanation", None)
+        return read(item) if item is not None and callable(read) else ("", "")
+
+    def _on_ask_ai_file(self, path: str, facts: dict | None = None,
+                        *, view_only: bool = False):
         """On-demand AI for a single *file* inside an entity (Files tab).
 
         Opens a dialog that issues the request and fills in the answer when it
@@ -5765,10 +5726,19 @@ class CategoryDetailView(QFrame):
                    "explain."),
             )
             return
+        saved = has_saved_explanation(live.ai_status, live.ai_explanation)
+        cached = ""
+        if live.ai_status not in ("pending", "analyzing", "stopping") and not saved:
+            cached, _language = self._cached_explanation(live)
+        if view_only and not (saved or cached):
+            # The file or cache changed after the row was revealed. The
+            # caller refreshes the label so asking remains an explicit choice.
+            return
         # Stamp the session so the streamed result isn't discarded as stale.
         ai._session_id = getattr(self._scan_state, "_session_id", "")
         from app.widgets.ask_ai_dialog import AskAIDialog
-        dialog = AskAIDialog(live, ai, parent=self, facts=facts)
+        options = {"cached_answer": cached} if cached else {}
+        dialog = AskAIDialog(live, ai, parent=self, facts=facts, **options)
         dialog.ai_settings_requested.connect(self.ai_settings_requested)
         dialog.exec()
 
@@ -5778,8 +5748,9 @@ class CategoryDetailView(QFrame):
         checked = self._model.checked_entities()
         count = sum(len(e["cleanup_selected_paths"])
                     if "cleanup_selected_paths" in e else 1 for e in checked)
+        self._sel_count_lbl.setVisible(count > 0)
         if count == 0:
-            self._sel_count_lbl.setText(tr("0 selected"))
+            self._sel_count_lbl.clear()
             self._sel_size_lbl.setText("")
             self._btn_clear_sel.setVisible(False)
             self._btn_clean.setEnabled(False)
@@ -6924,6 +6895,7 @@ class FindingsDashboard(QWidget):
             notice = getattr(self, "_partial_notice", None)
             if notice is not None:
                 notice.apply_style()
+            self._style_outdated_status()
             if hasattr(self, "_overview_view") and self._overview_view is not None:
                 self._overview_view._apply_panel_colors()
                 if hasattr(self._overview_view, "_donut"):
@@ -6958,17 +6930,9 @@ class FindingsDashboard(QWidget):
         page_header.setContentsMargins(22, 16, 22, 12)
         page_header.setSpacing(10)
 
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
         self._page_title = QLabel(tr("FINDINGS"))
         apply_tactical_label(self._page_title, font_size=16, letter_spacing=4)
-        title_col.addWidget(self._page_title)
-
-        self._page_sub = QLabel(tr("semantic storage map"))
-        self._page_sub.setObjectName("Dim")
-        self._page_sub.setStyleSheet("font-size: 12px;")
-        title_col.addWidget(self._page_sub)
-        page_header.addLayout(title_col)
+        page_header.addWidget(self._page_title)
         page_header.addStretch()
         self._main_layout.addLayout(page_header)
 
@@ -6983,17 +6947,23 @@ class FindingsDashboard(QWidget):
         # Results an older classifier made, which could not be migrated, can
         # be browsed but not cleaned from. Said here, before a cleanup is
         # attempted, rather than only when the gate refuses one.
-        self._outdated_notice = QFrame()
-        self._outdated_notice.setObjectName("PanelAlt")
-        _on_row = QHBoxLayout(self._outdated_notice)
-        _on_row.setContentsMargins(22, 7, 22, 7)
-        _on_row.setSpacing(10)
-        _on_row.addWidget(Badge(tr("SCAN AGAIN"), "partial_halted"),
-                          alignment=Qt.AlignVCenter)
+        self._outdated_notice = QWidget()
+        warning_layout = QVBoxLayout(self._outdated_notice)
+        warning_layout.setContentsMargins(22, 0, 22, 12)
+        warning_panel = QFrame()
+        warning_panel.setObjectName("PanelAlt")
+        warning_layout.addWidget(warning_panel)
+        warning_body = QVBoxLayout(warning_panel)
+        warning_body.setContentsMargins(14, 10, 14, 10)
+        warning_body.setSpacing(4)
+        self._outdated_status = QLabel(tr("Rescan required"))
+        self._outdated_status.setFocusPolicy(Qt.NoFocus)
+        self._style_outdated_status()
+        warning_body.addWidget(self._outdated_status)
         self._outdated_text = QLabel("")
         self._outdated_text.setObjectName("Dim")
         self._outdated_text.setWordWrap(True)
-        _on_row.addWidget(self._outdated_text, stretch=1, alignment=Qt.AlignVCenter)
+        warning_body.addWidget(self._outdated_text)
         self._outdated_notice.setVisible(False)
         self._main_layout.addWidget(self._outdated_notice)
 
@@ -7033,6 +7003,11 @@ class FindingsDashboard(QWidget):
 
         # Show appropriate state initially
         self._update_for_current_state()
+
+    def _style_outdated_status(self):
+        color = get_palette()["risk"]
+        self._outdated_status.setStyleSheet(
+            f"color: {color}; font-size: 12px; font-weight: 650;")
 
     def _build_dashboard_container(self) -> QWidget:
         """Build the dashboard — StorageOverviewWidget is the sole visualization."""

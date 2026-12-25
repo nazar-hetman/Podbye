@@ -44,16 +44,30 @@ def has_link_ancestor(path: str) -> bool:
         current = parent
 
 
-def contains_links(path: str) -> bool:
-    """A whole-folder operation must not reach an unmeasured link subtree."""
+def link_or_unreadable(path: str) -> str:
+    """"link", "unreadable" or "": what stops a whole-folder operation on *path*.
+
+    Both answers refuse the folder; they differ only in the reason a user is
+    given. A part that cannot be read was reported as a link, which sent
+    people looking for a link that was not there.
+    """
     if not os.path.isdir(path):
-        return False
+        return ""
     def unreadable(error):
         raise error
     try:
         for root, dirs, files in os.walk(path, followlinks=False, onerror=unreadable):
             if any(is_link_or_junction(os.path.join(root, name)) for name in dirs + files):
-                return True
+                return "link"
     except OSError:
-        return True
-    return False
+        return "unreadable"
+    return ""
+
+
+def contains_links(path: str) -> bool:
+    """A whole-folder operation must not reach an unmeasured link subtree.
+
+    True for a part that cannot be read, too: what cannot be seen cannot be
+    shown to hold no links.
+    """
+    return bool(link_or_unreadable(path))

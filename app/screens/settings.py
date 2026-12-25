@@ -1112,7 +1112,7 @@ class SettingsScreen(QWidget):
         # Appearance panel
         app_panel = Panel(alt=True)
         app_lay = app_panel.with_layout(vertical=True, margins=(14, 12, 14, 12), spacing=10)
-        app_lay.addLayout(_panel_title(tr("Appearance"), tr("theme")))
+        app_lay.addLayout(_panel_title(tr("Appearance")))
         self._register_styled_panel(app_panel)
 
         # Theme chips
@@ -1140,7 +1140,7 @@ class SettingsScreen(QWidget):
         # Language panel
         lang_panel = Panel(alt=True)
         lang_lay = lang_panel.with_layout(vertical=True, margins=(14, 12, 14, 12), spacing=10)
-        lang_lay.addLayout(_panel_title(tr("Language & Locale"), tr("strings")))
+        lang_lay.addLayout(_panel_title(tr("Language & Locale")))
         self._register_styled_panel(lang_panel)
 
         lang_w = QWidget()
@@ -1179,7 +1179,7 @@ class SettingsScreen(QWidget):
         # safeguard rather than a window preference.
         win_panel = Panel(alt=True)
         win_lay = win_panel.with_layout(vertical=True, margins=(14, 12, 14, 12), spacing=10)
-        win_lay.addLayout(_panel_title(tr("Window"), tr("closing")))
+        win_lay.addLayout(_panel_title(tr("Window")))
         self._register_styled_panel(win_panel)
 
         self._close_behavior_combo = TacticalComboBox()

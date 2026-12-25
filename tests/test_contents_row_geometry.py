@@ -1,8 +1,8 @@
 """The size column stays where it is.
 
 A contents row draws a name, a size, and an action. The action is one button
-with two labels — "Ask AI" before an answer exists, "View result" after — and
-the second is six characters wider than the first. The button sized itself, so
+with "Ask AI" before an answer exists and the wider "View explanation" after.
+The button sized itself, so
 the moment a row acquired an answer the whole size column slid left, in the one
 column a person reads straight down.
 
@@ -50,7 +50,6 @@ def _size_edge(host, w):
 
 
 def test_an_answer_does_not_move_the_size_column(qapp, host):
-    """The reported symptom: 'View result' shifts the size."""
     before = _row(qapp, host, analysed=False)
     after = _row(qapp, host, analysed=True)
 
@@ -68,7 +67,7 @@ def test_the_slot_is_the_same_width_in_both_states(qapp, host):
 def test_the_slot_holds_the_wider_label_without_growing(qapp, host):
     """Measured from the button itself, so the reservation is real."""
     w = _row(qapp, host, analysed=False)
-    w._btn_ask.setText("View result")
+    w._btn_ask.setText("View explanation")
 
     assert w._btn_ask.sizeHint().width() <= w._action_slot.width()
 

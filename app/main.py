@@ -26,9 +26,8 @@ from PySide6.QtWidgets import (
     QStackedWidget,
 )
 from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
-from PySide6.QtGui import QFont
 
-from app.fonts import load_fonts, FONT_UI
+from app.fonts import apply_ui_font
 from app.widgets.sidebar import Sidebar
 from app.widgets.topbar import Topbar
 from app.widgets.logo import logo_icon
@@ -78,6 +77,16 @@ def _duplicate_activity_of(analyze) -> str:
     if callable(busy) and busy() == tr("duplicates are being compared"):
         return tr("Duplicate comparison")
     return ""
+
+
+def _save_failure_text(status: str) -> str:
+    if status == "running":
+        return tr("Podbye could not save the progress of this scan. If Podbye "
+                  "closes before a save succeeds, the scan cannot be resumed. "
+                  "The disk may be full, or Podbye's data folder may be blocked.")
+    return tr("Podbye could not save this scan, so it will not appear in "
+              "History and cannot be reopened later. The disk may be full, or "
+              "Podbye's data folder may be blocked.")
 
 
 class PodbyeWindow(QMainWindow):
@@ -493,6 +502,25 @@ class PodbyeWindow(QMainWindow):
         self._navigate(self._current_screen_name)
         self._apply_theme(self._current_theme)
 
+    def _on_save_failed(self, status: str, detail: str):
+        """A scan could not be written to disk: say so, once, without blocking.
+
+        Saving stays best-effort, but a scan that silently fails to save is
+        missing from History, or cannot be resumed, with nothing to say why.
+        """
+        if getattr(self, "_shutting_down", False):
+            return      # _shutdown asks itself, before the window goes
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr("Scan not saved"))
+        box.setText(_save_failure_text(status))
+        if detail:
+            box.setInformativeText(tr("Details: {detail}", detail=detail))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.open()      # not exec(): a scan may still be running behind it
+
     def _warn_language_deferred(self, reason: str = ""):
         """Tell the user the language switch waits for the work in progress."""
         from PySide6.QtWidgets import QMessageBox
@@ -567,6 +595,7 @@ class PodbyeWindow(QMainWindow):
         self._ai_explainer.queue_progress.connect(lambda *_: self._refresh_shell_chrome())
         self._ai_explainer.activity_changed.connect(self._refresh_shell_chrome)
         self._ai_explainer.activity_changed.connect(self._maybe_apply_pending_language)
+        self._scan_state.save_failed.connect(self._on_save_failed)
 
     def _shell_status_text(self) -> str:
         """Return the calm, user-facing footer status."""
@@ -855,6 +884,18 @@ class PodbyeWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def bring_to_front(self):
+        """Another copy of Podbye was started: show this one instead."""
+        if getattr(self, "_shutting_down", False):
+            return
+        if self._in_background or not self.isVisible():
+            self._restore_from_tray()
+            return
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
     def _quit_from_tray(self):
         """Tray 'Quit' — force a real shutdown via closeEvent."""
         self._force_quit = True
@@ -874,7 +915,20 @@ class PodbyeWindow(QMainWindow):
         self._stop_pending_language_poll()
         begin_contents_shutdown(self)
         if self._scan_state.is_running:
-            self._scan_state.save_session_final("running")
+            saved = self._scan_state.save_session_final("running")
+            if saved is False and self.isVisible():
+                # The window is about to go, so ask now: afterwards there is
+                # nobody left to tell that this scan cannot be resumed.
+                from PySide6.QtWidgets import QMessageBox
+                detail = self._scan_state.last_save_failure
+                box = QMessageBox(self)
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setWindowTitle(tr("Scan not saved"))
+                box.setText(_save_failure_text("running"))
+                if detail:
+                    box.setInformativeText(tr("Details: {detail}", detail=detail))
+                box.setStandardButtons(QMessageBox.StandardButton.Ok)
+                box.exec()
 
         # Cancel scan, entity detection and AI queue managed by ScanState.
         try:
@@ -1084,18 +1138,41 @@ def main():
     from app.i18n import install_qt_button_translator
     install_qt_button_translator(app)
 
-    # Load bundled fonts
-    load_fonts()
+    # Every message box wraps long paths and scrolls when the screen is too
+    # short for it; long tooltips wrap. See app/widgets/text_fit.py.
+    from app.widgets import text_fit
+    text_fit.install(app)
 
-    # Set Inter as default UI font
-    font = QFont(FONT_UI, 10)
-    font.setHintingPreference(QFont.PreferFullHinting)
-    app.setFont(font)
+    # Bundled fonts; Inter as the default UI font.
+    apply_ui_font(app)
+
+    # One Podbye per Windows profile: a second copy would write the same
+    # History and session files. It brings the first one forward instead.
+    from app.single_instance import InstanceGuard
+    guard = InstanceGuard()
+    if not guard.acquire():
+        if not guard.activate_existing():
+            from PySide6.QtWidgets import QMessageBox
+            try:
+                init_language(SettingsStore())
+            except Exception:
+                pass
+            QMessageBox.information(
+                None, tr("Podbye is already running"),
+                tr("Podbye is already open for this Windows account. Use that "
+                   "window, or its icon in the notification area."))
+        sys.exit(0)
 
     window = PodbyeWindow()
+    try:
+        guard.listen(window.bring_to_front)
+    except Exception:
+        pass        # a later copy then says Podbye is running instead
     window.show()
 
-    sys.exit(app.exec())
+    code = app.exec()
+    guard.release()
+    sys.exit(code)
 
 
 if __name__ == "__main__":

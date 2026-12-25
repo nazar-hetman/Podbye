@@ -170,6 +170,74 @@ def _facts_line(*, is_dir: bool, measured: bool, size: str,
     )
 
 
+# ── What Podbye already decided ────────────────────────────────
+#
+# Podbye shows its own rating (Safe / Optional / Review / Protected) and the
+# reason for it beside every explanation. The model used to be given neither,
+# so it could call an item "safe to remove" next to a badge that says Review.
+# Both are sent now, together with how long ago the contents last changed —
+# as context: the directness rule above forbids treating a rating or an age
+# as proof that removal is safe.
+
+_MAX_REASON = 160
+
+# Standard and detailed only: compact prompts are held under a size budget
+# (tests/test_prompt_quality.py), and the directness rule they share already
+# forbids recommending deletion because something is old.
+_CONTEXT_RULE = (
+    "Podbye's rating and the dates are context, not proof: an item rated Safe "
+    "or untouched for years can still matter, so say what to check."
+)
+
+
+def _ago(timestamp, now: float | None = None) -> str:
+    """``2023-04-02, about 2 years ago`` for a measured time, "" otherwise.
+
+    A small model is bad at date arithmetic, so the distance is spelled out.
+    A string is passed through: older callers send a formatted date.
+    """
+    if isinstance(timestamp, str):
+        return timestamp.strip()
+    try:
+        ts = float(timestamp or 0)
+    except (TypeError, ValueError):
+        return ""
+    if ts <= 0:
+        return ""
+    import time
+    from datetime import datetime
+    try:
+        date = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+    except (OSError, ValueError, OverflowError):
+        return ""
+    days = int(((now if now is not None else time.time()) - ts) // 86400)
+    if days < 1:
+        return f"{date}, today"
+    if days < 60:
+        return f"{date}, {days} days ago"
+    if days < 730:
+        return f"{date}, about {days // 30} months ago"
+    return f"{date}, about {days // 365} years ago"
+
+
+def _rating_line(risk: str, reason: str = "", changed: str = "",
+                 changed_label: str = "Last modified") -> str:
+    """One line: Podbye's rating, why, and when the contents last changed."""
+    risk = (risk or "").strip()
+    reason = " ".join(str(reason or "").split())
+    if len(reason) > _MAX_REASON:
+        reason = reason[:_MAX_REASON - 1].rstrip() + "…"
+    parts = []
+    if risk:
+        parts.append(f"Podbye rating: {risk}" + (f" ({reason})" if reason else ""))
+    if changed:
+        parts.append(f"{changed_label}: {changed}")
+    line = " | ".join(parts)
+    if risk.lower() == "protected":
+        line += ". Podbye protects it and will not remove it; do not recommend removing it."
+    return f"{line}\n" if line else ""
+
+
 def _truncate_path(path: str, max_len: int = 120) -> str:
     """Shorten very long paths to reduce prompt token count."""
     if len(path) <= max_len:
@@ -197,11 +265,19 @@ def build_prompt(
     size_bytes: int = -1,
     file_count: int = 0,
     folder_count: int = 0,
+    risk_reason: str = "",
 ) -> str:
     """Build a complete prompt for one finding.
 
     Parameters mirror the Finding model fields.
     *tone*, *length*, and *language* come from user settings.
+
+    *risk* and *risk_reason* (or, without a reason, *source_rule*) are
+    Podbye's own rating, sent so the answer cannot silently contradict the
+    badge beside it. *modified* is a timestamp or a formatted date; it is sent
+    for files only, because a folder's own modification time says nothing
+    about the files inside it. *accessed* is accepted but not sent: Windows
+    does not keep last-access times reliably.
 
     *size_bytes*, *file_count* and *folder_count* are what the caller actually
     measured, and they are deliberately separate from *size*: *size* is a
@@ -223,33 +299,31 @@ def build_prompt(
     facts = _facts_line(is_dir=is_dir, measured=measured, size=size_str,
                         file_count=file_count, folder_count=folder_count)
     facts_block = f"{facts}\n" if facts else ""
+    changed = "" if is_dir else _ago(modified)
 
-    # Compact
+    # Compact: the rating as one word on the size line, nothing more — this
+    # prompt is held under a size budget.
     if length_key == "compact":
+        rated = f" | Podbye rating: {risk}" if risk else ""
+        protected = _rating_line(risk) if risk.lower() == "protected" else ""
         return (
             f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
             f"{item_type.capitalize()}: {name}\n"
             f"Path: {display_path}\n"
-            f"Size: {size_str}\n"
+            f"Size: {size_str}{rated}\n"
+            f"{protected}"
             f"{facts_block}"
         )
 
-    # Standard
-    if length_key == "standard":
-        return (
-            f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
-            f"{item_type.capitalize()}: {name}\n"
-            f"Path: {display_path}\n"
-            f"Size: {size_str} | Category: {category}\n"
-            f"{facts_block}"
-        )
+    rating = _rating_line(risk, risk_reason or source_rule, changed)
 
-    # Detailed
+    # Standard and detailed differ only in the format rules above.
     return (
-        f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
+        f"{preamble} {fmt} {_DIRECTNESS} {_CONTEXT_RULE} {lang}\n\n"
         f"{item_type.capitalize()}: {name}\n"
         f"Path: {display_path}\n"
         f"Size: {size_str} | Category: {category}\n"
+        f"{rating}"
         f"{facts_block}"
     )
 
@@ -311,12 +385,17 @@ def build_entity_prompt(
     length: str = "standard",
     language: str = "English",
     size_bytes: int = -1,
+    risk_reason: str = "",
+    modified: float = 0.0,
 ) -> str:
     """Build a prompt for a SmartEntity (grouped folder/content).
 
     Unlike build_prompt(), this reasons about a grouped entity rather than
     a single file. The AI should identify the application/content and give
     a high-level recommendation.
+
+    *risk* and *risk_reason* are Podbye's rating and why; *modified* is the
+    newest modification time of anything inside, measured by the scan.
     """
     tone_key = tone.lower().strip()
     length_key = length.lower().strip()
@@ -349,6 +428,11 @@ def build_entity_prompt(
     elif is_internal:
         ownership_str = "Internal component of larger application\n"
 
+    changed = _ago(modified)
+    # Compact keeps the rating but not the reason behind it.
+    rating = _rating_line(risk, "" if length_key == "compact" else risk_reason,
+                          changed, "Newest change inside")
+
     if length_key == "compact":
         return (
             f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
@@ -356,27 +440,30 @@ def build_entity_prompt(
             f"Path: {display_path}\n"
             f"Type: {entity_type_label} | Size: {size_str} | Files: {file_count}\n"
             f"{ownership_str}"
+            f"{rating}"
             f"{facts_block}"
         )
 
     if length_key == "standard":
         return (
-            f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
+            f"{preamble} {fmt} {_DIRECTNESS} {_CONTEXT_RULE} {lang}\n\n"
             f"Entity: {name}\n"
             f"Path: {display_path}\n"
             f"Type: {entity_type_label} | Size: {size_str} | {file_count} files, {folder_count} folders\n"
             f"{ownership_str}"
+            f"{rating}"
             f"{sample_str}"
             f"{facts_block}"
         )
 
     # Detailed
     return (
-        f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
+        f"{preamble} {fmt} {_DIRECTNESS} {_CONTEXT_RULE} {lang}\n\n"
         f"Entity: {name}\n"
         f"Path: {display_path}\n"
         f"Type: {entity_type_label} | Size: {size_str} | Files: {file_count} | Folders: {folder_count}\n"
         f"{ownership_str}"
+        f"{rating}"
         f"{sample_str}"
         f"{facts_block}"
     )

@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFrame, QScrollArea, QLineEdit, QSizePolicy, QTextEdit, QFormLayout,
+    QFrame, QScrollArea, QLineEdit, QSizePolicy, QTextEdit, QFormLayout, QGridLayout,
 )
 from PySide6.QtCore import Qt, Signal, QThread, QTimer
 from PySide6.QtGui import QColor
@@ -24,7 +24,7 @@ from app.models.risk import RISK_ORDER
 STARTUP_RISK_ORDER = tuple(r for r in RISK_ORDER if r != "Protected")
 from app.models.startup_entry import StartupEntry
 from app.widgets.controls import (ask_ai_button_qss, ElidedLabel,
-                                  restyle_needed, style_container)
+                                  has_saved_explanation, restyle_needed, style_container)
 from app.widgets.panels import Panel, apply_tactical_label, meta_caption
 from app.widgets.pills import Badge
 from app.themes.theme_manager import get_palette, theme_signaller
@@ -420,10 +420,11 @@ class StartupAIWorker(QThread):
                     if self._cancel.is_set():
                         break
                     if getattr(entry, "system_managed", False):
+                        # Nothing is stored: a sentence stored here stays in
+                        # the language of this moment. _resolve_explanation
+                        # renders the built-in one when the panel shows it.
                         entry.ai_status = "disabled"
-                        entry.ai_explanation = (
-                            entry.explanation_fallback
-                            or "Managed by Windows or the device vendor — the reason above is exact.")
+                        entry.ai_explanation = ""
                         self.entry_updated.emit(entry)
                         continue
 
@@ -595,7 +596,7 @@ class StartupListRow(QFrame):
             tr("On") if entry.enabled else tr("Off"), "status")
         self._risk_badge.set_badge(_startup_risk_label(entry.risk),
                                    _RISK_VARIANT.get(entry.risk, "info"))
-        parts = [entry.publisher_display, _startup_source_text(entry.source_label), tr(entry.impact)]
+        parts = [_publisher_text(entry), _startup_source_text(entry.source_label), tr(entry.impact)]
         # Only while it is actually doing something. "AI disabled" on every row
         # is noise; the inspector states per-entry AI state and offers the
         # action. It goes on the prose line with everything else the row says,
@@ -1178,44 +1179,42 @@ class StartupInspectorPanel(QFrame):
             f"background: transparent; border: none; font-size: 12px; "
             f"font-weight: 650; color: {p.get('text', '#d6e2da')};"
         )
-    @staticmethod
-    def _has_ai_answer(entry: StartupEntry | None) -> bool:
-        return bool(entry is not None
-                    and entry.ai_status in ("ready", "done")
-                    and entry.ai_explanation)
-
     def _ask_ai_visible_for(self, entry: StartupEntry | None) -> bool:
-        """Offered whether or not an answer exists.
-
-        It used to disappear the moment one arrived, so the point at which
-        re-asking becomes useful — after switching model, tone or language, or
-        simply on an answer you do not believe — was the point the control went
-        away. The same reasoning, and the same two labels, as the Findings
-        inspector.
-        """
         return (
             self._ask_ai_cb is not None
             and entry is not None
-            and entry.ai_status not in ("analyzing", "pending")
+            and entry.ai_status not in ("analyzing", "pending", "stopping")
         )
 
     def _sync_ask_ai_button(self, entry: StartupEntry | None):
-        again = self._has_ai_answer(entry)
+        saved = entry is not None and has_saved_explanation(entry.ai_status, entry.ai_explanation)
+        again = saved and self._explanation_open
+        label = tr("Ask AI")
+        if saved:
+            label = tr("Ask again") if again else tr("View explanation")
         self._ask_ai_btn.setVisible(self._ask_ai_visible_for(entry))
-        self._ask_ai_btn.setText(tr("Ask again") if again else tr("Ask AI"))
+        self._ask_ai_btn.setText(label)
         self._ask_ai_btn.setToolTip(
             tr("Generate a new explanation and replace the saved one")
             if again else "")
 
     def _on_ask_ai_clicked(self):
         """Explain just the selected startup entry on demand."""
-        if not (self._current_entry and self._ask_ai_cb):
+        entry = self._current_entry
+        if not self._ask_ai_visible_for(entry):
             return
-        reason = self._ask_ai_cb(self._current_entry)
+        if has_saved_explanation(entry.ai_status, entry.ai_explanation) and not self._explanation_open:
+            self._explanation_open = True
+            self._sync_ask_ai_button(entry)
+            self._show_explanation(entry)
+            return
+        reason = self._ask_ai_cb(entry)
         if reason:
             return  # couldn't start (e.g. no model) — handled by the callback
+        self._explanation_open = True
         self._ask_ai_btn.setVisible(False)
         self._ai_status_lbl.setText(tr("Queued for AI explanation"))
+        self._show_explanation(entry)
 
     @staticmethod
     def _is_scheduled_task(entry) -> bool:
@@ -1233,6 +1232,8 @@ class StartupInspectorPanel(QFrame):
                              else tr("Change in Task Manager ↗"))
 
     def set_entry(self, entry: StartupEntry | None):
+        if entry is None or self._current_entry is None or self._current_entry.key != entry.key:
+            self._explanation_open = False
         self._current_entry = entry
         self._sync_ask_ai_button(entry)
         self._sync_change_button(entry)
@@ -1264,16 +1265,20 @@ class StartupInspectorPanel(QFrame):
         self._action_frame.setVisible(bool(entry.path or entry.command))
         self._sync_change_controls(entry)
         self._name_lbl.setText(entry.name)
-        self._publisher_lbl.setText(entry.publisher_display)
+        self._publisher_lbl.setText(_publisher_text(entry))
         self._state_lbl.setText(tr(entry.status_label).upper())
         self._state_lbl.setStyleSheet(_state_pill_style(entry.enabled))
         self._risk_badge.setVisible(True)
-        self._risk_badge.set_badge(_startup_risk_label(entry.risk),
+        risk_label = _startup_risk_label(entry.risk)
+        self._risk_badge.set_badge(risk_label,
                                    _RISK_VARIANT.get(entry.risk, "info"))
         rec_status, rec_text, rec_evidence, rec_accent = _startup_recommendation(entry)
+        impact_reason = tr(entry.risk_reason) or tr(entry.recommendation) or ""
         self._rec_status_lbl.setText(rec_status)
+        self._rec_status_lbl.setVisible(rec_status.casefold() != risk_label.casefold())
         self._rec_text_lbl.setText(rec_text)
         self._rec_evidence_lbl.setText(rec_evidence)
+        self._rec_evidence_lbl.setVisible(bool(rec_evidence) and rec_evidence != impact_reason)
         self._apply_recommendation_style(rec_accent)
         self._ai_status_lbl.setText({
             "pending": tr("Queued for AI explanation"),
@@ -1289,10 +1294,7 @@ class StartupInspectorPanel(QFrame):
             self._ai_status_lbl.setToolTip(explain_ai_error(entry.ai_error))
         else:
             self._ai_status_lbl.setToolTip("")
-        explanation = self._resolve_explanation(entry)
-        self._explanation_lbl.setText(self._compact_text(explanation))
-        # Shortening is a display choice; the whole answer stays reachable.
-        self._explanation_lbl.setToolTip(explanation)
+        self._show_explanation(entry)
         # Where it is registered and how old the binary is: the two facts that
         # were a property row and a rail column, now one quiet line under the
         # path, the way Findings states size, count and last-updated together.
@@ -1303,23 +1305,37 @@ class StartupInspectorPanel(QFrame):
         self._meta_lbl.setToolTip(_rail_tooltip(entry) if _target_is_stale(entry) else "")
         self._impact_lbl.setText(tr(entry.impact) if entry.impact else "—")
         self._path_lbl.setText(entry.path or entry.command or "—")
-        self._reason_lbl.setText(
-            tr(entry.risk_reason) or tr(entry.recommendation) or "")
+        self._reason_lbl.setText(impact_reason)
 
     def update_entry(self, entry: StartupEntry):
         self.set_entry(entry)
 
+    def _show_explanation(self, entry: StartupEntry):
+        saved = has_saved_explanation(entry.ai_status, entry.ai_explanation)
+        explanation = self._resolve_explanation(entry)
+        self._explanation_lbl.setPlainText(explanation if saved else self._compact_text(explanation))
+        self._explanation_lbl.setToolTip("" if saved else explanation)
+        self._explanation_lbl.setVisible(bool(explanation) and
+                                         (not saved or self._explanation_open or
+                                          not self._ask_ai_visible_for(entry)))
+
     @staticmethod
     def _resolve_explanation(entry: StartupEntry) -> str:
-        if entry.ai_status == "ready" and entry.ai_explanation:
+        if has_saved_explanation(entry.ai_status, entry.ai_explanation):
             return entry.ai_explanation
         if entry.ai_status in ("disabled", "unconfigured") and entry.ai_explanation:
             return entry.ai_explanation
+        # The built-in explanation, in the language shown now: it is stored
+        # as English when the entry is detected.
+        from app.services.startup_detector import startup_explanation_text
+        fallback = startup_explanation_text(entry)
+        if not fallback and getattr(entry, "system_managed", False):
+            fallback = tr("Managed by Windows or the device vendor — the reason above is exact.")
         if entry.ai_status == "failed":
-            return entry.explanation_fallback or entry.ai_error or tr("Startup explanation failed.")
+            return fallback or entry.ai_error or tr("Startup explanation failed.")
         if entry.ai_status in ("pending", "analyzing", "stopping"):
-            return entry.explanation_fallback or tr("Startup analysis is in progress.")
-        return entry.explanation_fallback or tr("Startup explanation not available yet.")
+            return fallback or tr("Startup analysis is in progress.")
+        return fallback or tr("Startup explanation not available yet.")
 
     @staticmethod
     def _compact_text(text: str, limit: int = 220) -> str:
@@ -1342,6 +1358,11 @@ class StartupInspectorPanel(QFrame):
             return window[:end + 1]
         cut = window.rfind(" ")
         return (window[:cut] if cut > 0 else window).rstrip(" ,;:") + "…"
+
+
+def _publisher_text(entry) -> str:
+    """The publisher as shown: a missing one is named in the user's language."""
+    return entry.publisher or tr("Unknown publisher")
 
 
 class StartupRightSidebar(QFrame):
@@ -1419,10 +1440,51 @@ class StartupRightSidebar(QFrame):
         self._meta.setText(tr("// details"))
 
 
+class _StartupFilters(QWidget):
+    """Keep related filters together as the list pane changes width."""
+
+    def __init__(self, search_and_state: QWidget, categories: QWidget):
+        super().__init__()
+        self._groups = (search_and_state, categories)
+        self._layout = QGridLayout(self)
+        self._layout.setContentsMargins(14, 8, 14, 8)
+        self._layout.setSpacing(8)
+        self._layout.setSizeConstraint(QGridLayout.SetNoConstraint)
+        self._stacked = None
+        self._arrange()
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        margins = self._layout.contentsMargins()
+        hint.setWidth(max(group.minimumSizeHint().width() for group in self._groups)
+                      + margins.left() + margins.right())
+        return hint
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange()
+
+    def _arrange(self):
+        margins = self._layout.contentsMargins()
+        available = self.width() - margins.left() - margins.right()
+        needed = sum(group.sizeHint().width() for group in self._groups)
+        stacked = available < needed + self._layout.horizontalSpacing()
+        if stacked == self._stacked:
+            return
+        self._stacked = stacked
+        for group in self._groups:
+            self._layout.removeWidget(group)
+        search_and_state, categories = self._groups
+        self._layout.addWidget(search_and_state, 0, 0)
+        self._layout.addWidget(categories, int(stacked), int(not stacked), Qt.AlignLeft)
+        self._layout.setColumnStretch(0, int(stacked))
+        self._layout.setColumnStretch(1, int(not stacked))
+        self.updateGeometry()
+
+
 class StartupsScreen(QWidget):
     background_work_changed = Signal()
     _BTN_IDLE = "padding: 4px 10px; font-size: 11px;"
-    _BTN_GROUP_LABEL = "font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 1px;"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1604,10 +1666,10 @@ class StartupsScreen(QWidget):
         cards_row.setSpacing(8)
 
         for hdr, val, unit, color in [
-            (tr("TOTAL ENTRIES"), str(total), tr("detected"), ""),
-            (tr("ENABLED"), str(enabled), tr("of {total}", total=total), ""),
+            (tr("TOTAL ENTRIES"), str(total), "", ""),
+            (tr("ENABLED"), str(enabled), "", ""),
             (tr("NEEDS REVIEW"), str(needs_review),
-             tr("need review"), p.get("review", "#d8b46a")),
+             "", p.get("review", "#d8b46a")),
             (tr("OPTIONAL AT STARTUP"), str(optional_count), tr("manual launch is fine"), p.get("accent", "#7ab8d4")),
         ]:
             card = Panel()
@@ -1627,42 +1689,24 @@ class StartupsScreen(QWidget):
             n = QLabel(val)
             n.setStyleSheet(num_style)
             vrow.addWidget(n)
-            u = QLabel(unit)
-            u.setObjectName("Dim")
-            u.setStyleSheet("font-size: 11px;")
-            vrow.addWidget(u)
+            if unit:
+                u = QLabel(unit)
+                u.setObjectName("Dim")
+                u.setStyleSheet("font-size: 11px;")
+                vrow.addWidget(u)
             vrow.addStretch()
             cl.addLayout(vrow)
             cards_row.addWidget(card, stretch=1)
 
         layout.addLayout(cards_row)
 
-    @staticmethod
-    def _btn_active_style() -> str:
-        p = get_palette()
-        return (
-            f"padding: 5px 12px; font-size: 10px; "
-            f"background: {p.get('panel_alt', '#18241e')}; "
-            f"border: 1px solid {p.get('border_alt', '#2b3d33')}; "
-            f"color: {p.get('accent', '#7cc596')};"
-        )
-
-    @staticmethod
-    def _btn_inactive_style() -> str:
-        p = get_palette()
-        return (
-            f"padding: 5px 12px; font-size: 10px; "
-            f"background: transparent; "
-            f"border: 1px solid {p.get('border', '#213028')}; "
-            f"color: {p.get('text_faint', '#57685e')};"
-        )
-
     def _filter_btn(self, label: str, active: bool) -> QPushButton:
         btn = QPushButton(label)
         btn.setObjectName("Subtle")
         btn.setCursor(Qt.PointingHandCursor)
-        btn.setFixedHeight(28)
-        btn.setStyleSheet(self._btn_active_style() if active else self._btn_inactive_style())
+        btn.setCheckable(True)
+        btn.setChecked(active)
+        btn.setStyleSheet("padding: 5px 10px; min-height: 18px; font-size: 11px;")
         return btn
 
     def _build_body(self, layout: QVBoxLayout):
@@ -1730,22 +1774,17 @@ class StartupsScreen(QWidget):
         layout.addWidget(self._list_scroll, stretch=1)
 
     def _build_filters(self, layout: QVBoxLayout):
-        row = QVBoxLayout()
-        row.setContentsMargins(14, 10, 14, 8)
-        row.setSpacing(8)
-
-        # Keep the search field separate from the risk chips.  A localized
-        # assessment such as “Opcjonalne przy uruchamianiu” must not force the
-        # whole left pane wider than the supported application width just to
-        # share a line with a fixed-width search field.
-        search_row = QHBoxLayout()
-        search_row.setSpacing(10)
-        search_row.setAlignment(Qt.AlignVCenter)
+        search_and_state = QWidget()
+        search_row = QHBoxLayout(search_and_state)
+        search_row.setContentsMargins(0, 0, 0, 0)
+        search_row.setSpacing(6)
 
         self._search_input = QLineEdit()
         self._search_input.setPlaceholderText(tr("Search startups…"))
-        self._search_input.setFixedWidth(280)
-        self._search_input.setFixedHeight(34)
+        self._search_input.setAccessibleName(tr("Search startups…"))
+        self._search_input.setMinimumWidth(168)
+        self._search_input.setMaximumWidth(280)
+        self._search_input.setFixedHeight(30)
         self._search_input.setText(self._search)
         self._search_input.setStyleSheet(
             f"font-family: 'JetBrains Mono'; font-size: 11px; "
@@ -1754,15 +1793,23 @@ class StartupsScreen(QWidget):
             f"background: {get_palette().get('panel', '#141d18')};"
         )
         self._search_input.textChanged.connect(self._on_search_typed)
-        search_row.addWidget(self._search_input)
+        search_row.addWidget(self._search_input, 1)
+
+        self._status_btns = {}
+        for key in ("Enabled", "Disabled"):
+            btn = self._filter_btn(tr(key), self._status_filter == key)
+            btn.clicked.connect(lambda _=False, k=key: self._set_status_filter(k))
+            self._status_btns[key] = btn
+            search_row.addWidget(btn)
         search_row.addStretch()
-        row.addLayout(search_row)
 
-        top = QHBoxLayout()
-        top.setSpacing(10)
-        top.setAlignment(Qt.AlignVCenter)
+        categories = QWidget()
+        top = QHBoxLayout(categories)
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
 
-        self._all_risks_btn = self._filter_btn(tr("All"), True)
+        self._all_risks_btn = self._filter_btn(
+            tr("All"), len(self._risk_filter) == len(STARTUP_RISK_ORDER))
         self._all_risks_btn.clicked.connect(self._on_all_risks_clicked)
         top.addWidget(self._all_risks_btn)
 
@@ -1776,28 +1823,7 @@ class StartupsScreen(QWidget):
             self._risk_btns[key] = btn
             top.addWidget(btn)
 
-        top.addStretch()
-        row.addLayout(top)
-
-        bottom = QHBoxLayout()
-        bottom.setSpacing(6)
-        bottom.setAlignment(Qt.AlignVCenter)
-
-        self._status_btns = {}
-        status_lbl = QLabel(tr("STATE"))
-        status_lbl.setObjectName("Muted")
-        status_lbl.setStyleSheet(self._BTN_GROUP_LABEL)
-        bottom.addWidget(status_lbl)
-        for key, display in [("Enabled", tr("Enabled")), ("Disabled", tr("Disabled"))]:
-            btn = self._filter_btn(display, self._status_filter == key)
-            btn.clicked.connect(lambda _=False, k=key: self._set_status_filter(k))
-            self._status_btns[key] = btn
-            bottom.addWidget(btn)
-
-        bottom.addStretch()
-        row.addLayout(bottom)
-
-        layout.addLayout(row)
+        layout.addWidget(_StartupFilters(search_and_state, categories))
 
     def _on_all_risks_clicked(self):
         """'All' means no filter — turn every risk chip back on."""
@@ -1813,6 +1839,7 @@ class StartupsScreen(QWidget):
         """
         if key in self._risk_filter:
             if len(self._risk_filter) == 1:
+                self._risk_btns[key].setChecked(True)
                 return
             self._risk_filter.discard(key)
         else:
@@ -1822,16 +1849,14 @@ class StartupsScreen(QWidget):
 
     def _refresh_risk_chips(self):
         for key, btn in self._risk_btns.items():
-            btn.setStyleSheet(self._btn_active_style() if key in self._risk_filter
-                              else self._btn_inactive_style())
+            btn.setChecked(key in self._risk_filter)
         showing_everything = len(self._risk_filter) == len(STARTUP_RISK_ORDER)
-        self._all_risks_btn.setStyleSheet(
-            self._btn_active_style() if showing_everything else self._btn_inactive_style())
+        self._all_risks_btn.setChecked(showing_everything)
 
     def _set_status_filter(self, label: str):
         self._status_filter = "All" if self._status_filter == label else label
         for lbl, btn in self._status_btns.items():
-            btn.setStyleSheet(self._btn_active_style() if lbl == self._status_filter else self._btn_inactive_style())
+            btn.setChecked(lbl == self._status_filter)
         self._reapply_filters()
 
     def _on_search_typed(self, text: str):
@@ -1860,7 +1885,7 @@ class StartupsScreen(QWidget):
         if self._status_filter == "Disabled" and entry.enabled:
             return False
         if self._search:
-            haystack = f"{entry.name} {entry.publisher_display} {entry.path} {entry.source_label} {entry.command}".lower()
+            haystack = f"{entry.name} {_publisher_text(entry)} {entry.path} {entry.source_label} {entry.command}".lower()
             if self._search.lower() not in haystack:
                 return False
         return True
@@ -1890,6 +1915,7 @@ class StartupsScreen(QWidget):
         if self._count_lbl is not None:
             self._count_lbl.setText(tr("// {shown} of {total} shown",
                                        shown=len(self._filtered), total=len(self._entries)))
+            self._count_lbl.setVisible(len(self._filtered) != len(self._entries))
 
         self._row_widgets = {}
         empty = not self._filtered

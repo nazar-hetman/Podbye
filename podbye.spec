@@ -120,7 +120,15 @@ a = Analysis(
 # It is part of qtbase, so it adds no library and no licence.
 _plugins = {"qwindows.dll", "qsvg.dll", "qsvgicon.dll", "qmodernwindowsstyle.dll",
             "qico.dll"}
-_qt_dlls = {"qt6core.dll", "qt6gui.dll", "qt6widgets.dll", "qt6svg.dll"}
+#
+# qt6network.dll carries only the local pipe app/single_instance.py uses to
+# bring an open Podbye forward (QLocalServer/QLocalSocket, same Windows user
+# only). It is part of qtbase, so its notices and source are already shipped.
+# Its plugins stay out: without a TLS backend ("tls") Qt cannot open an
+# encrypted connection, and without "networkinformation" it does not watch
+# the network. Podbye's own network use is the local AI client, in Python.
+_qt_dlls = {"qt6core.dll", "qt6gui.dll", "qt6widgets.dll", "qt6svg.dll",
+            "qt6network.dll"}
 a.binaries = [entry for entry in a.binaries
               if ("/plugins/" not in entry[0].replace("\\", "/").lower()
                   or os.path.basename(entry[0].replace("/", os.sep)).lower() in _plugins)

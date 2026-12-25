@@ -60,6 +60,10 @@ def restyle_needed(widget, signature) -> bool:
     return True
 
 
+def has_saved_explanation(status: str, text: str | None) -> bool:
+    return status in ("ready", "done") and isinstance(text, str) and bool(text.strip())
+
+
 def ask_ai_button_qss() -> str:
     """Accent-tinted style so an 'Ask AI' button reads clearly as an action,
     not as a run of plain text. Themed via the live palette, with a filled

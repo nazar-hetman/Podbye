@@ -986,9 +986,18 @@ class Finding:
         except (OSError, ValueError, OverflowError):
             return "—"
 
-    def to_dict(self) -> dict:
+    def to_dict(self, *, for_storage: bool = False) -> dict:
+        """Display-ready dict; *for_storage* leaves out what is only for display.
+
+        Saving a scan strips why, recommendation, last_access and first_seen
+        (session_store._DERIVED_FINDING_KEYS) — and the two dates alone were
+        more than half the time spent building them, on the UI thread, for
+        every finding of a scan that just finished.
+        """
         from app.models.risk import reclaimable_bytes
         reclaimable = reclaimable_bytes(self.risk, self.size_bytes)
+        if for_storage:
+            return self._storage_dict(reclaimable)
         return {
             "category":        self.category,
             "semantic_label":  self.semantic_label,
@@ -1018,6 +1027,32 @@ class Finding:
             "last_access":     self._safe_date(self.accessed),
             "first_seen":      self._safe_date(self.modified),
             "recommendation":  self._recommendation(),
+            "ai_status":       self.ai_status,
+            "ai_explanation":  self.ai_explanation,
+            "ai_error":        self.ai_error,
+            "ai_model":        self.ai_model,
+            "ai_language":     self.ai_language,
+        }
+
+    def _storage_dict(self, reclaimable: int) -> dict:
+        return {
+            "category":        self.category,
+            "semantic_label":  self.semantic_label,
+            "owner_confidence":self.owner_confidence,
+            "path":            self.path,
+            "name":            self.name,
+            "is_dir":          self.is_dir,
+            "size":            self.size,
+            "size_bytes":      self.size_bytes,
+            "cloud_only":      self.cloud_only,
+            "scan_stamp":      self.scan_stamp.hex(),
+            "reclaimable_bytes": reclaimable,
+            "age":             self.age,
+            "modified":        self.modified,
+            "accessed":        self.accessed,
+            "risk":            self.risk,
+            "source_rule":     self.source_rule,
+            "risk_reason":     self.risk_reason,
             "ai_status":       self.ai_status,
             "ai_explanation":  self.ai_explanation,
             "ai_error":        self.ai_error,

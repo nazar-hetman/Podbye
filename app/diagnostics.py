@@ -19,11 +19,19 @@ Windows does not delete a file that is still open; so the next launch removes
 logs that ended normally with no error recorded, and empty ones. What remains
 are crashes and errors: at most KEEP files, each with at most MAX_BYTES of
 error text.
+
+Handled problems — a setting that could not be read, a model operation that
+failed — are logged as warnings, which also went nowhere. They are written
+here too, as ``=== WARNING`` entries: at most MAX_WARNINGS a run, and the same
+message at most REPEATS times. A run with warnings but no error keeps its log,
+but such logs never push out a crash: at most WARNING_KEEP of them stay, and
+only in room the error logs leave.
 """
 from __future__ import annotations
 
 import atexit
 import faulthandler
+import logging
 import os
 import re
 import sys
@@ -33,10 +41,14 @@ import traceback
 from pathlib import Path
 
 KEEP = 5
+WARNING_KEEP = 2
 MAX_BYTES = 256 * 1024
+MAX_WARNINGS = 50
+REPEATS = 3
 _PREFIX = "podbye-"
 _SUFFIX = ".log"
 _ERROR_HEADER = "\n=== ERROR "
+_WARNING_HEADER = "\n=== WARNING "
 _CLEAN_EXIT = "=== exited normally"
 
 _SECRET = re.compile(
@@ -67,34 +79,51 @@ def redact(text: str) -> str:
     return _SECRET.sub(lambda m: m.group(1) + m.group(2) + "***", text)
 
 
-def _uneventful(path: Path, size: int) -> bool:
-    """Empty, or a run that ended normally without recording an error."""
+def _kind(path: Path, size: int) -> str:
+    """"error" (a crash or an error), "warning" (handled problems only) or ""."""
     if size == 0:
-        return True
+        return ""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return False
-    return text.rstrip().endswith(_CLEAN_EXIT) and _ERROR_HEADER not in text
+        return "error"
+    if _ERROR_HEADER in text or not text.rstrip().endswith(_CLEAN_EXIT):
+        return "error"
+    return "warning" if _WARNING_HEADER in text else ""
+
+
+def _uneventful(path: Path, size: int) -> bool:
+    """Empty, or a run that ended normally without recording an error."""
+    return _kind(path, size) != "error"
 
 
 def _prune(directory: Path, keep: int) -> None:
-    """Remove uneventful logs of earlier runs and all but the newest *keep* others."""
-    logs = []
+    """Remove uneventful logs of earlier runs and all but the newest *keep* others.
+
+    Logs with errors come first; logs with only warnings fill what room is
+    left, at most WARNING_KEEP of them.
+    """
+    errors, warnings = [], []
     for path in directory.glob(f"{_PREFIX}*{_SUFFIX}"):
         try:
             info = path.stat()
         except OSError:
             continue
-        if _uneventful(path, info.st_size):
+        kind = _kind(path, info.st_size)
+        if not kind:
             try:
                 path.unlink()      # a file still open in another instance stays
             except OSError:
                 pass
             continue
-        logs.append((info.st_mtime, path))
-    logs.sort(reverse=True)
-    for _mtime, path in logs[max(0, keep):]:
+        (errors if kind == "error" else warnings).append((info.st_mtime, path))
+    errors.sort(reverse=True)
+    warnings.sort(reverse=True)
+    keep = max(0, keep)
+    kept_errors = errors[:keep]
+    room = min(WARNING_KEEP, keep - len(kept_errors))
+    doomed = errors[keep:] + warnings[max(0, room):]
+    for _mtime, path in doomed:
         try:
             path.unlink()
         except OSError:
@@ -125,6 +154,40 @@ def record_exception(exc_type, exc, tb, where: str = "") -> None:
     header = (f"{_ERROR_HEADER}{time.strftime('%Y-%m-%d %H:%M:%S')} Podbye {__version__}"
               f"{' — ' + where if where else ''}\n")
     _write(header + redact("".join(lines)))
+
+
+class _WarningHandler(logging.Handler):
+    """Handled problems, logged as warnings, into this run's log — bounded."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self._seen: dict = {}
+        self._written = 0
+
+    def emit(self, record):
+        # Already written by record_exception, with its traceback.
+        if getattr(record, "podbye_recorded", False):
+            return
+        try:
+            key = (record.name, str(record.msg))
+            seen = self._seen.get(key, 0) + 1
+            self._seen[key] = seen
+            if seen > REPEATS or self._written > MAX_WARNINGS:
+                return
+            self._written += 1
+            if self._written > MAX_WARNINGS:
+                _write(f"{_WARNING_HEADER}— further warnings this run are not recorded\n")
+                return
+            from app.version import __version__
+            text = record.getMessage()
+            if record.exc_info:
+                text += "\n" + "".join(traceback.format_exception(*record.exc_info))
+            if seen == REPEATS:
+                text += "\n(repeated; later copies of this warning are not recorded)"
+            _write(f"{_WARNING_HEADER}{time.strftime('%Y-%m-%d %H:%M:%S')} Podbye "
+                   f"{__version__} — {record.name}\n{redact(text)}\n")
+        except Exception:
+            pass        # a log line must never become an error of its own
 
 
 def install(directory: Path | None = None, keep: int = KEEP) -> Path | None:
@@ -160,6 +223,9 @@ def install(directory: Path | None = None, keep: int = KEEP) -> Path | None:
 
     sys.excepthook = excepthook
     threading.excepthook = threading_hook
+    handler = _WarningHandler()
+    logging.getLogger().addHandler(handler)
+    _state["log_handler"] = handler
     atexit.register(mark_clean_exit)
     return path
 
@@ -177,6 +243,8 @@ def uninstall() -> None:
     if handle is None:
         return
     atexit.unregister(mark_clean_exit)
+    if _state.get("log_handler") is not None:
+        logging.getLogger().removeHandler(_state["log_handler"])
     faulthandler.disable()
     if _state["was_enabled"]:
         faulthandler.enable(file=sys.__stderr__, all_threads=True)

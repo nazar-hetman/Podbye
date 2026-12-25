@@ -261,7 +261,31 @@ def test_whitespace_is_normalised(compact):
 
 
 def test_the_full_text_stays_in_the_tooltip(qapp):
-    """Shortening is a display choice; the answer must not be lost."""
+    """Shortening is a display choice; the text must not be lost.
+
+    beta.9 (Sol's View explanation work) shows a saved AI answer whole, when
+    the user opens it, so only the built-in explanation is still shortened
+    in the panel — and that one keeps its full text in the tooltip.
+    """
+    from app.screens.startups import StartupInspectorPanel
+    panel = StartupInspectorPanel()
+    try:
+        entry = _entry()
+        entry.ai_status = "none"
+        entry.explanation_fallback = THREE_SENTENCES
+        panel.set_entry(entry)
+
+        assert panel._explanation_lbl.toolTip() == THREE_SENTENCES
+        # A text document now, not a label: generated prose can hold a
+        # token no line break fits, and a wrapping QLabel demands its
+        # width. toPlainText() is the same string text() used to give.
+        assert len(panel._explanation_lbl.toPlainText()) < len(THREE_SENTENCES)
+    finally:
+        panel.deleteLater()
+        qapp.processEvents()
+
+
+def test_a_saved_answer_is_shown_whole(qapp):
     from app.screens.startups import StartupInspectorPanel
     panel = StartupInspectorPanel()
     try:
@@ -270,11 +294,8 @@ def test_the_full_text_stays_in_the_tooltip(qapp):
         entry.ai_explanation = THREE_SENTENCES
         panel.set_entry(entry)
 
-        assert panel._explanation_lbl.toolTip() == THREE_SENTENCES
-        # A text document now, not a label: generated prose can hold a
-        # token no line break fits, and a wrapping QLabel demands its
-        # width. toPlainText() is the same string text() used to give.
-        assert len(panel._explanation_lbl.toPlainText()) < len(THREE_SENTENCES)
+        assert panel._explanation_lbl.toPlainText() == THREE_SENTENCES
+        assert panel._explanation_lbl.toolTip() == ""
     finally:
         panel.deleteLater()
         qapp.processEvents()

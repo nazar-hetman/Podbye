@@ -49,6 +49,17 @@ def _fresh_refresh_clock():
 
 
 @pytest.fixture
+def production_font(qapp):
+    """The font Podbye runs with. Without it the filter widths depended on
+    whether an earlier test in the same process had loaded the bundled fonts."""
+    from app.fonts import apply_ui_font
+    previous = qapp.font()
+    apply_ui_font(qapp)
+    yield
+    qapp.setFont(previous)
+
+
+@pytest.fixture
 def screen(qapp):
     s = st.StartupsScreen()
     s._settings_store = _Store()
@@ -439,19 +450,65 @@ def test_the_assessment_section_is_named_like_findings(qapp):
         panel.deleteLater()
 
 
+@pytest.mark.parametrize("language", ["English", "Ukrainian", "Spanish", "German", "French", "Polish"])
+def test_filters_wrap_keep_their_state_and_compose(production_font, screen, qapp, monkeypatch,
+                                                  language):
+    from app.i18n import get_language, set_language
+
+    previous = get_language()
+    set_language(language)
+    qapp.setStyleSheet(build_qss("forest"))
+    entries = [_entry("Alpha", risk="Safe"), _entry("Alpha backup", enabled=False, risk="Optional"),
+               _entry("Beta", enabled=False, risk="Review")]
+    monkeypatch.setattr(det, "detect_startup_entries", lambda: entries)
+    try:
+        screen._entries = entries
+        screen.resize(904, 662)
+        screen._show_results()
+        screen.show()
+        qapp.processEvents()
+        toolbar = screen.findChild(st._StartupFilters)
+        assert toolbar._stacked
+        screen._risk_btns["Review"].click()
+        screen._status_btns["Disabled"].click()
+        screen._search_input.setText("Alpha")
+        screen._search_timer.stop()
+        screen._reapply_filters()
+        assert [e.name for e in screen._filtered] == ["Alpha backup"]
+
+        screen.resize(1680, 900)
+        qapp.processEvents()
+        assert not toolbar._stacked
+        assert screen._status_btns["Disabled"].isChecked()
+        assert not screen._risk_btns["Review"].isChecked()
+        assert [e.name for e in screen._filtered] == ["Alpha backup"]
+        screen._all_risks_btn.click()
+        screen._status_btns["Disabled"].click()
+        screen._search_input.clear()
+        assert screen._filtered == entries
+    finally:
+        set_language(previous)
+
+
 # -- asking again ---------------------------------------------------
 
 def test_a_startup_with_an_answer_can_be_asked_again(qapp):
-    """It used to hide the button the moment an answer arrived, so the point
-    at which re-asking becomes useful was the point the control went away."""
     entry = _entry("Grammarly", ai="ready")
-    panel = st.StartupInspectorPanel(ask_ai_cb=lambda e: "")
+    entry.ai_explanation = "A saved answer. " * 35
+    requests = []
+    panel = st.StartupInspectorPanel(ask_ai_cb=lambda e: requests.append(e))
     try:
         panel.set_entry(entry)
-
-        assert panel._ask_ai_btn.isVisible() or panel._ask_ai_visible_for(entry)
+        assert panel._ask_ai_btn.text() == "View explanation"
+        assert panel._explanation_lbl.isHidden()
+        panel._ask_ai_btn.click()
+        assert requests == []
+        assert not panel._explanation_lbl.isHidden()
+        assert panel._explanation_lbl.toPlainText() == entry.ai_explanation
         assert panel._ask_ai_btn.text() == "Ask again"
         assert "replace" in panel._ask_ai_btn.toolTip().lower()
+        panel._ask_ai_btn.click()
+        assert requests == [entry]
     finally:
         panel.deleteLater()
 

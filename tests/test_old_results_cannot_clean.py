@@ -106,6 +106,37 @@ def test_outdated_wins_over_stale():
     assert cleanup_gate(_State(current=False, age=10 * 86400)) == OUTDATED
 
 
+@pytest.mark.parametrize("current, unchecked", [(False, False), (True, True)])
+def test_findings_rescan_notice_is_read_only_and_survives_drill_down(qapp, current, unchecked):
+    from types import SimpleNamespace
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QPushButton
+    from app.screens.findings_dashboard import FindingsDashboard
+
+    dashboard = FindingsDashboard()
+    dashboard._scan_state = SimpleNamespace(
+        current_phase="complete", is_running=False,
+        classifier_is_current=lambda: current,
+        restored_without_file_checks=lambda: unchecked)
+    try:
+        for view in ("dashboard", "category", "tree"):
+            dashboard._current_view = view
+            dashboard._sync_partial_notice()
+            assert not dashboard._outdated_notice.isHidden()
+            assert dashboard._outdated_status.text() == "Rescan required"
+            assert dashboard._outdated_status.focusPolicy() == Qt.NoFocus
+            assert not dashboard._outdated_notice.findChildren(QPushButton)
+            expected = (result_freshness.unchecked_results_message() if current
+                        else result_freshness.outdated_results_message())
+            assert dashboard._outdated_text.text() == expected
+        dashboard._current_view = "loading"
+        dashboard._sync_partial_notice()
+        assert dashboard._outdated_notice.isHidden()
+    finally:
+        dashboard.deleteLater()
+        qapp.processEvents()
+
+
 # ── the Findings entry point obeys it ─────────────────────────────
 
 @pytest.fixture

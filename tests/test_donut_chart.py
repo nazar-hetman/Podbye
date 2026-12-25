@@ -90,6 +90,22 @@ def test_the_centre_still_reports_every_category(donut):
     assert donut._category_count == len(REAL_SCAN)
 
 
+def test_the_total_returns_after_hovering_a_selected_category(donut, monkeypatch):
+    drawn = []
+    monkeypatch.setattr(donut, "_draw_center_text",
+                        lambda painter, x, y, primary, *rest: drawn.append(primary))
+    donut.set_data(_cats([600, 400]), 1000)
+    donut.set_selected("Cat0")
+    donut.set_hovered("Cat0")
+    donut.grab()
+    assert drawn[-1] == "60.0%"
+
+    donut.set_hovered("")
+    donut.grab()
+    assert drawn[-1] == "1000 B"
+    assert "1000 B" in donut.accessibleDescription()
+
+
 # ── the wedges still add up ───────────────────────────────────────
 
 def test_the_wedges_fill_the_circle(donut):

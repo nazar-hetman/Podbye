@@ -59,14 +59,62 @@ def translate_reason(entity: dict) -> str:
     Falls back to the stored English for sessions saved before reasons carried
     their template — those cannot be re-rendered, and showing the English is
     better than showing nothing.
+
+    A row the age pass flagged as stale (``age_boost``) gets its age added
+    here, in the reader's language. Scans saved before beta.9 carry it baked
+    into the English text instead (" · 3y 2m old"); that suffix is lifted off,
+    and the rest translated when it is a fixed sentence.
     """
     from app.i18n import tr
 
     key = (entity.get("reason_key") or "").strip()
-    if not key:
-        return entity.get("risk_reason", "") or ""
-    args = entity.get("reason_args") or {}
-    try:
-        return tr(key, **args) if args else tr(key)
-    except Exception:
-        return entity.get("risk_reason", "") or key
+    stored = entity.get("risk_reason", "") or ""
+    if key:
+        args = entity.get("reason_args") or {}
+        try:
+            text = tr(key, **args) if args else tr(key)
+        except Exception:
+            text = stored or key
+    else:
+        text = stored
+        legacy = _LEGACY_AGE_SUFFIX.match(stored)
+        if legacy:
+            base = legacy.group(1)
+            translated = tr(base)
+            # Only a sentence the locale knows is swapped; one that had its
+            # values filled in stays the English it was saved as.
+            text = translated if translated != base else base
+    if text and entity.get("age_boost") and entity.get("age"):
+        text += tr(" · {age} old", age=display_age(entity["age"]))
+    return text
+
+
+import re as _re
+
+# What the detector used to append: " · 3y 2m old", " · 7y old".
+_LEGACY_AGE_SUFFIX = _re.compile(r"^(.*?) · \d+[dmy](?: \d+[dmy])? old$", _re.S)
+_AGE_PART = _re.compile(r"^(\d+)([dmy])$")
+
+
+def display_age(age: str) -> str:
+    """``3y 2m`` (how ages are stored) in the active language.
+
+    Stored ages are compact English ("5d", "4m", "3y 2m"): saved scans keep
+    them, so they are read back here rather than changed. Anything that is not
+    in that form is returned unchanged.
+    """
+    from app.i18n import tr, tr_count
+
+    text = (age or "").strip()
+    parts = text.split()
+    if not parts or len(parts) > 2:
+        return age or ""
+    out = []
+    for part in parts:
+        match = _AGE_PART.match(part)
+        if not match:
+            return age
+        n, unit = int(match.group(1)), match.group(2)
+        key = {"d": "{n}d", "m": "{n}m", "y": "{n}y"}[unit]
+        out.append(tr_count(key, n, n=n))
+    return " ".join(out)

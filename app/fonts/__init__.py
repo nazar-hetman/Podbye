@@ -24,3 +24,13 @@ def load_fonts():
         if font_id < 0:
             print(f"[podbye] WARNING: failed to load font: {ttf}")
     _loaded = True
+
+
+def apply_ui_font(app) -> None:
+    """Give *app* the font Podbye runs with: the bundled Inter, 10 pt, fully
+    hinted. Layout depends on it, so tests that measure text use this too."""
+    from PySide6.QtGui import QFont
+    load_fonts()
+    font = QFont(FONT_UI, 10)
+    font.setHintingPreference(QFont.PreferFullHinting)
+    app.setFont(font)

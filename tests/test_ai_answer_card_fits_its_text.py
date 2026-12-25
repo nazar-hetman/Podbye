@@ -49,6 +49,8 @@ def sidebar(qapp):
 
 def _answer(qapp, side, text):
     side.populate({**ENTITY, "ai_status": "ready", "ai_explanation": text})
+    if side.detail_widget._ai_ask_btn.text() == "View explanation":
+        side.detail_widget._ai_ask_btn.click()
     for _ in range(3):
         qapp.processEvents()
     return side.detail_widget._ai_text

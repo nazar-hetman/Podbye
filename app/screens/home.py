@@ -304,6 +304,7 @@ class HomeScreen(QWidget):
     def _rebuild_dynamic(self):
         self._clear_dynamic()
         self._btn_header_new.hide()
+        self._header_sub.show()
 
         # All-time impact banner sits above every state so the user always
         # sees the cumulative space Podbye has reclaimed for them.
@@ -331,7 +332,7 @@ class HomeScreen(QWidget):
                 self._update_header_session(session, paused=False)
         else:
             self._build_empty_state()
-            self._header_sub.setText(tr("No analysis sessions"))
+            self._header_sub.hide()
 
     # ─── All-time impact banner ──────────────────────────────
 
@@ -468,9 +469,6 @@ class HomeScreen(QWidget):
     # ─── Empty state (NO ANALYSIS YET) ──────────────────────
 
     def _build_empty_state(self):
-        self._build_metrics_row(total_size=0, findings=0, ai_ready=0,
-                                risk_totals={}, cat_totals={})
-
         panel = Panel()
         lay = panel.with_layout(vertical=True, margins=(20, 24, 20, 24), spacing=16)
 

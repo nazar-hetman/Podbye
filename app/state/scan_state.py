@@ -209,6 +209,19 @@ def _measure_paths(paths: list, limit: int = 5000) -> int | None:
     return total
 
 
+def _take_save_failure() -> str:
+    from app.state.session_store import take_last_save_failure
+    return take_last_save_failure()
+
+
+def _storage_dict(finding) -> dict:
+    """What a saved scan keeps of *finding* — see Finding.to_dict(for_storage=True)."""
+    try:
+        return finding.to_dict(for_storage=True)
+    except TypeError:       # a stand-in without the storage form
+        return finding.to_dict()
+
+
 def _on_disk_bytes(finding) -> int:
     """What a finding takes on disk: its size, plus the subtree the scanner
     measured but did not walk (.git). Entity sizes count those bytes, because
@@ -261,6 +274,10 @@ class ScanState(QObject):
 
     # Emitted when new skipped/protected entries arrive from ScanWorker
     skipped_entries_updated = Signal()
+    # A scan could not be saved: (status, error text). At most once per scan
+    # and kind ("progress" for autosaves, "result" for the final save), so a
+    # full disk does not raise the same warning every autosave.
+    save_failed = Signal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -342,6 +359,9 @@ class ScanState(QObject):
         # save that was already started actually lands on disk.
         self._save_lock = threading.Lock()
         self._save_threads: set = set()
+        # (session id, kind) pairs already reported through save_failed.
+        self._save_failures_announced: set = set()
+        self.last_save_failure = ""     # error text of the latest failed save
         # Reserve a place on the caller's thread, before dispatching work.
         # Each save releases its successor only after the whole write/history
         # operation, including failure handling, has finished.
@@ -1482,8 +1502,8 @@ class ScanState(QObject):
         # already prevents re-walking finished directories — so above the
         # threshold they are omitted and the snapshot says so.
         findings_omitted = len(findings) > _LARGE_SCAN_THRESHOLD
-        findings_dicts = [] if findings_omitted else [f.to_dict() for f in findings]
-        # The measured .git subtree is not part of Finding.to_dict; without it
+        findings_dicts = [] if findings_omitted else [_storage_dict(f) for f in findings]
+        # The measured .git subtree is not part of a finding's stored form; without it
         # a restored scan's total lost those bytes again. Only the few findings
         # that have one carry the keys.
         for f, fd in zip(() if findings_omitted else findings, findings_dicts):
@@ -1536,19 +1556,45 @@ class ScanState(QObject):
             self._save_tail = done
         return previous, done
 
-    def _save_session(self, status: str):
-        from app.state.session_store import save_session, append_to_history
+    def _save_session(self, status: str) -> bool:
+        """Save now, on this thread. False when the scan was not (fully) saved."""
+        from app.state.session_store import (
+            append_to_history, report_save_failure, save_session)
         previous, done = self._reserve_save()
         previous.wait()
+        ok = False
+        session_id = self._session_id
         try:
             data = self._build_snapshot(status)
-            save_session(data)
+            ok = save_session(data) is not False
             if status in ("completed", "stopped"):
-                append_to_history(data)
-        except Exception:
-            pass  # best-effort
+                ok = (append_to_history(data) is not False) and ok
+        except Exception as exc:
+            # Best-effort: this runs on Stop and while the app closes, so it
+            # must never raise. But it must not vanish either; see
+            # report_save_failure. Disk errors are reported by the store.
+            report_save_failure(f"saving the {status} scan", exc)
+            ok = False
         finally:
+            # Taken before the next save may start and overwrite it.
+            detail = "" if ok else _take_save_failure()
             done.set()
+        if not ok:
+            self._announce_save_failure(status, session_id, detail)
+        return ok
+
+    def _announce_save_failure(self, status: str, session_id: str, detail: str) -> None:
+        """Tell the UI, once per scan and kind. Safe from any thread."""
+        self.last_save_failure = detail
+        kind = "progress" if status == "running" else "result"
+        with self._save_lock:
+            if (session_id, kind) in self._save_failures_announced:
+                return
+            self._save_failures_announced.add((session_id, kind))
+        try:
+            self.save_failed.emit(status, detail)
+        except RuntimeError:
+            pass    # ScanState already deleted at exit
 
     def _autosave_session(self):
         """Periodic auto-save during active scan — always off the UI thread.
@@ -1590,6 +1636,7 @@ class ScanState(QObject):
 
         def _bg_save():
             previous.wait()
+            ok = False
             try:
                 from app.state.session_store import save_session, append_to_history
                 data = self._build_snapshot(status, lightweight=lightweight,
@@ -1598,15 +1645,20 @@ class ScanState(QObject):
                                             frontier=frontier_snap,
                                             aggregates=aggregates_snap)
                 data.update(metadata_snap)
-                save_session(data)
+                ok = save_session(data) is not False
                 if append_history and status in ("completed", "stopped"):
-                    append_to_history(data)
-            except Exception:
-                _log.exception("[session] background save failed")
+                    ok = (append_to_history(data) is not False) and ok
+            except Exception as exc:
+                from app.state.session_store import report_save_failure
+                report_save_failure(f"saving the {status} scan in the background", exc)
+                ok = False
             finally:
+                detail = "" if ok else _take_save_failure()
                 done.set()
                 with self._save_lock:
                     self._save_threads.discard(threading.current_thread())
+            if not ok:
+                self._announce_save_failure(status, metadata_snap["session_id"], detail)
 
         t = None
         try:
@@ -1651,8 +1703,8 @@ class ScanState(QObject):
         """
         if background_large and len(self._findings) > _LARGE_SCAN_THRESHOLD:
             self._save_session_background(status, lightweight=False, append_history=True)
-        else:
-            self._save_session(status)
+            return None
+        return self._save_session(status)
 
     def restore_saved_results(self, data: dict):
         """Replace the displayed results after the caller has stopped the outgoing run."""

@@ -192,7 +192,10 @@ class Sidebar(QFrame):
                 sec_lbl,
                 font_size=8,
                 letter_spacing=3,
-                padding="14px 16px 6px 16px",
+                # Left-aligned, so the right padding never shows; at 16px
+                # the Spanish "ESTACIÓN DE TRABAJO" was 5px too wide for the
+                # fixed-width sidebar and lost its last letter.
+                padding="14px 8px 6px 16px",
             )
             sec_lbl.setStyleSheet(sec_lbl.styleSheet() + " background: transparent; border: none;")
             sec_lbl.setFixedHeight(32)

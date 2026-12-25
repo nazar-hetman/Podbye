@@ -312,38 +312,81 @@ def _build_recommendation(risk: str, role: str) -> str:
     return "Review the publisher and path before changing this startup entry."
 
 
-def _build_explanation(name: str, publisher: str, role: str, risk: str) -> str:
-    product = name or "This startup entry"
-    maker = publisher or "an unknown publisher"
+# Templates, not finished sentences: the Startups panel renders them in the
+# reader's language (startup_explanation_text), the way Findings renders its
+# Reason templates. The English built here is what explanation_fallback holds.
+_ROLE_TEXT = {
+    "Security component": "{product} from {maker} starts with Windows to keep security or secure connectivity active.",
+    "Hardware utility": "{product} from {maker} launches at sign-in to manage hardware controls, drivers, or vendor features.",
+    "Background sync": "{product} from {maker} launches at sign-in so files stay synchronized in the background.",
+    "Remote access service": "{product} from {maker} starts automatically so remote access is available after login.",
+    "Communication app": "{product} from {maker} starts at login so messages, calls, or meeting notifications are ready right away.",
+    "Game launcher": "{product} from {maker} starts with Windows to keep game services, updates, or quick launch features ready.",
+    "Creative helper": "{product} from {maker} launches at sign-in to keep companion features available for creative or writing workflows.",
+    "Update helper": "{product} from {maker} starts with Windows to check for updates and background maintenance tasks.",
+    "Light utility": "{product} from {maker} is a small convenience utility that opens at login for faster access.",
+    "Startup item": "{product} from {maker} is configured to launch automatically at login.",
+}
+_ROLE_DEFAULT = _ROLE_TEXT["Startup item"]
 
-    role_text = {
-        "Security component": f"{product} from {maker} starts with Windows to keep security or secure connectivity active.",
-        "Hardware utility": f"{product} from {maker} launches at sign-in to manage hardware controls, drivers, or vendor features.",
-        "Background sync": f"{product} from {maker} launches at sign-in so files stay synchronized in the background.",
-        "Remote access service": f"{product} from {maker} starts automatically so remote access is available after login.",
-        "Communication app": f"{product} from {maker} starts at login so messages, calls, or meeting notifications are ready right away.",
-        "Game launcher": f"{product} from {maker} starts with Windows to keep game services, updates, or quick launch features ready.",
-        "Creative helper": f"{product} from {maker} launches at sign-in to keep companion features available for creative or writing workflows.",
-        "Update helper": f"{product} from {maker} starts with Windows to check for updates and background maintenance tasks.",
-        "Light utility": f"{product} from {maker} is a small convenience utility that opens at login for faster access.",
-        "Startup item": f"{product} from {maker} is configured to launch automatically at login.",
-    }.get(role, f"{product} from {maker} is configured to launch automatically at login.")
+_EFFECT_TEXT = {
+    "Security component": "Disabling it can reduce active protection or delay secure connections until you open it manually.",
+    "Hardware utility": "Disabling startup usually only stops automatic launch, but some vendor controls or notifications may not appear until you open it yourself.",
+    "Background sync": "Disabling startup pauses automatic sync until the app is opened manually.",
+    "Remote access service": "Disabling startup means remote access will not be ready until the app is launched manually.",
+    "Communication app": "Disabling startup only stops it from opening automatically and delays notifications until you launch it.",
+    "Game launcher": "Disabling startup only prevents automatic launch at login; games can still be started manually.",
+    "Creative helper": "Disabling startup removes background convenience features until the app is opened manually.",
+    "Update helper": "Disabling startup mainly delays automatic update checks until the app runs manually.",
+    "Light utility": "Disabling startup usually only removes the convenience of having it ready immediately after sign-in.",
+    "Startup item": "Its exact purpose at startup is less clear, so review the path and publisher before changing it.",
+}
+_EFFECT_DEFAULT = _EFFECT_TEXT["Startup item"]
 
-    effect_text = {
-        "Security component": "Disabling it can reduce active protection or delay secure connections until you open it manually.",
-        "Hardware utility": "Disabling startup usually only stops automatic launch, but some vendor controls or notifications may not appear until you open it yourself.",
-        "Background sync": "Disabling startup pauses automatic sync until the app is opened manually.",
-        "Remote access service": "Disabling startup means remote access will not be ready until the app is launched manually.",
-        "Communication app": "Disabling startup only stops it from opening automatically and delays notifications until you launch it.",
-        "Game launcher": "Disabling startup only prevents automatic launch at login; games can still be started manually.",
-        "Creative helper": "Disabling startup removes background convenience features until the app is opened manually.",
-        "Update helper": "Disabling startup mainly delays automatic update checks until the app runs manually.",
-        "Light utility": "Disabling startup usually only removes the convenience of having it ready immediately after sign-in.",
-        "Startup item": "Its exact purpose at startup is less clear, so review the path and publisher before changing it.",
-    }.get(role, "Its exact purpose at startup is less clear, so review the path and publisher before changing it.")
+_NO_PRODUCT = "This startup entry"
+_NO_MAKER = "an unknown publisher"
 
-    recommendation = _build_recommendation(risk, role)
+
+def _compose_explanation(name: str, publisher: str, role: str, risk: str,
+                         translate=None) -> str:
+    """The three sentences, each passed through *translate* (identity: English)."""
+    t = translate or (lambda text, **kw: text.format(**kw) if kw else text)
+    product = name or t(_NO_PRODUCT)
+    maker = publisher or t(_NO_MAKER)
+    if translate is not None and publisher == "Unknown publisher":
+        # The detector fills a missing publisher in as this label. A
+        # translation puts the maker in "(publisher: …)", where the word
+        # for "unknown" fits and a capitalised label does not.
+        maker = t(_NO_MAKER)
+    role_text = t(_ROLE_TEXT.get(role, _ROLE_DEFAULT), product=product, maker=maker)
+    effect_text = t(_EFFECT_TEXT.get(role, _EFFECT_DEFAULT))
+    recommendation = t(_build_recommendation(risk, role))
     return f"{role_text} {effect_text} {recommendation}"
+
+
+def _build_explanation(name: str, publisher: str, role: str, risk: str) -> str:
+    return _compose_explanation(name, publisher, role, risk)
+
+
+def startup_explanation_text(entry) -> str:
+    """*entry*'s built-in explanation in the active language.
+
+    explanation_fallback is English, assembled when the entry was detected.
+    When it is exactly what the detector would assemble from the entry's own
+    fields, the same sentences are rendered again through tr(); anything else
+    (an explanation from elsewhere) is shown as stored.
+    """
+    stored = getattr(entry, "explanation_fallback", "") or ""
+    publisher = getattr(entry, "publisher", "") or "Unknown publisher"
+    name = getattr(entry, "name", "") or ""
+    role = getattr(entry, "impact", "") or ""
+    risk = getattr(entry, "risk", "") or ""
+    if not stored or stored != _build_explanation(name, publisher, role, risk):
+        return stored
+    from app.i18n import get_language, tr
+    if get_language() == "English":
+        return stored
+    return _compose_explanation(name, publisher, role, risk, translate=tr)
 
 
 # ── Publisher lookup via file version info ────────────────────────

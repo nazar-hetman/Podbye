@@ -285,7 +285,10 @@ class FindingsTableModel(QAbstractTableModel):
                 return _AI_SYMBOL.get(entity.get("ai_status", "none"), "—")
             if col == COL_AGE:
                 age = entity.get("age", "")
-                return age if age and age != "0d" else "—"
+                if not age or age == "0d":
+                    return "—"
+                from app.models.reasons import display_age
+                return display_age(age)
             return None
 
         if role == Qt.UserRole:

@@ -39,8 +39,6 @@ ENTITY = {
 def _sidebar(qapp, height):
     from app.screens.findings_dashboard import RightSidebar
     side = RightSidebar(open_cb=lambda p: None, copy_cb=lambda p: None,
-                        # Takes the regenerate flag: the same button is
-                        # "Ask AI" with no answer and "Ask again" with one.
                         ask_ai_cb=lambda e, regenerate=False: "")
     side.resize(500, height)
     side.show()
@@ -62,6 +60,7 @@ def test_an_ai_answer_never_adds_a_second_scrollbar(qapp, height):
     """At every window height, the panel is the only thing that scrolls."""
     side = _sidebar(qapp, height)
     side.populate({**ENTITY, "ai_status": "ready", "ai_explanation": LONG_ANSWER})
+    side.detail_widget._ai_ask_btn.click()
 
     bars = _visible_vbars(side, qapp)
 
@@ -74,6 +73,7 @@ def test_asking_ai_from_a_default_explanation_keeps_one_scrollbar(qapp):
     """The reported sequence, at a height where the page needs its own bar."""
     side = _sidebar(qapp, 560)
     side.populate({**ENTITY, "ai_status": "none"})
+    side.detail_widget._ai_ask_btn.click()
     side.populate({**ENTITY, "ai_status": "ready", "ai_explanation": LONG_ANSWER})
 
     assert len(_visible_vbars(side, qapp)) <= 1
@@ -109,6 +109,8 @@ def test_no_inspector_state_stacks_two_scrollbars(qapp, state, height):
     """
     side = _sidebar(qapp, height)
     side.populate(state)
+    if state.get("ai_status") == "ready":
+        side.detail_widget._ai_ask_btn.click()
 
     bars = _visible_vbars(side, qapp)
 

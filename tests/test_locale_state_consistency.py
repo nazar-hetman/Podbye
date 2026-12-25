@@ -141,7 +141,9 @@ def test_legacy_ai_prose_is_preserved_but_marked_as_language_unknown(qapp):
         assert panel._ai_state_badge.toolTip() == "KI-Antwort · Originalsprache unbekannt"
         assert panel._ai_text.toPlainText() == answer
         assert panel._ai_ask_btn.isVisible()
-        assert panel._ai_ask_btn.text() == "Erneut fragen"
+        # beta.9: a saved answer is opened with "View explanation"; asking
+        # again is offered inside that window.
+        assert panel._ai_ask_btn.text() == "Erklärung anzeigen"
     finally:
         sidebar.deleteLater()
         qapp.processEvents()

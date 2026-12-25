@@ -230,6 +230,41 @@ def test_the_detail_panel_sits_below_the_table_surface(screen):
         assert p["panel_alt"] not in area.styleSheet()
 
 
+def test_wide_history_keeps_sections_aligned_across_selection_and_resize(screen, qapp):
+    def top(widget):
+        return widget.mapTo(screen, widget.rect().topLeft()).y()
+
+    screen._toggle_cleanup_detail(1)
+    screen._toggle_sess_detail(0)
+    qapp.processEvents()
+    assert top(screen._cleanup_table) == top(screen._sess_table)
+    assert top(screen._cleanup_detail_area) == top(screen._sess_detail_area)
+    screen._toggle_cleanup_detail(2)
+    qapp.processEvents()
+    assert top(screen._cleanup_detail_area) == top(screen._sess_detail_area)
+
+    screen.resize(904, 662)
+    qapp.processEvents()
+    assert screen._is_stacked
+    screen.resize(1500, 950)
+    qapp.processEvents()
+    assert (screen._cleanup_expanded_row, screen._sess_expanded_row) == (2, 0)
+    assert top(screen._cleanup_detail_area) == top(screen._sess_detail_area)
+
+
+def test_lifetime_disclosure_only_shows_additional_figures(screen, qapp, monkeypatch):
+    monkeypatch.setattr(ss, "load_summary", lambda: {
+        "analyze_sessions": 3, "total_scanned_bytes": screen._sessions[0]["total_size"],
+    })
+    screen.refresh()
+    qapp.processEvents()
+    toggle = next(b for b in screen.findChildren(QPushButton) if b.text() == "Lifetime totals")
+    cumulative = next(l for l in screen.findChildren(QLabel) if l.text() == "3 analyses")
+    assert not cumulative.isVisible()
+    toggle.click()
+    assert cumulative.isVisible()
+
+
 # ── Ukrainian presentation of stored session values ───────────────
 
 def _visible_texts(widget):
@@ -296,7 +331,7 @@ def test_ukrainian_history_localizes_known_stored_values_and_preserves_paths(qap
         assert "Images" in text and "Зображення" not in text
         assert "на перевірку: 838 · захищених: 52 · необов’язкових: 59" in text
         assert "Повторити аналіз" in text
-        assert "сканувань:" not in text and "аналізів:" in text
+        assert "2 сесій" in text and "сканувань:" not in text
         assert _fit_faults(screen._sess_detail_widget) == []
 
         # The table still contains an untouched actual path from the same

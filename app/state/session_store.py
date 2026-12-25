@@ -11,6 +11,7 @@ Paths:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tempfile
@@ -22,6 +23,35 @@ from typing import Any
 
 MAX_ANALYZE_HISTORY = 10
 _CLEANUP_WRITE_LOCK = threading.Lock()
+_log = logging.getLogger("podbye.sessions")
+
+
+def report_save_failure(what: str, exc: BaseException) -> None:
+    """Leave a trace of a scan that could not be saved.
+
+    Saving stays best-effort and callers still get False, but a full disk or
+    a locked file must not lose a scan without a word. The packaged app has no
+    console, so the warning alone reaches nobody: the local diagnostics log
+    (redacted, never sent anywhere) is the one place the user or a bug report
+    can find it.
+    """
+    _log.warning("[session] %s failed: %s", what, exc, exc_info=exc,
+                 extra={"podbye_recorded": True})
+    from app import diagnostics
+    diagnostics.record_exception(type(exc), exc, exc.__traceback__, what)
+    with _LAST_FAILURE_LOCK:
+        _LAST_FAILURE[0] = str(exc) or type(exc).__name__
+
+
+_LAST_FAILURE: list = [""]
+_LAST_FAILURE_LOCK = threading.Lock()
+
+
+def take_last_save_failure() -> str:
+    """The error behind the latest failed save, once ("" if none since)."""
+    with _LAST_FAILURE_LOCK:
+        text, _LAST_FAILURE[0] = _LAST_FAILURE[0], ""
+    return text
 
 # Above this size a session is read with _read_skipping_findings() instead of
 # json.load(). Sessions written before Podbye stopped persisting raw findings
@@ -39,6 +69,36 @@ _FINDINGS_KEY = b'"findings":'
 # found the key within this much of the file, the layout is not what we expect.
 _MAX_FINDINGS_KEY_OFFSET = 8 * 1024 * 1024
 _READ_CHUNK = 8 * 1024 * 1024
+
+
+def _dumps_layout(data: Any) -> str:
+    """JSON with the outline of ``indent=2`` but each element on one line.
+
+    ``json.dump(indent=2)`` runs the pure-Python encoder: 0.9 s for a session
+    of 50,000 findings, written twice on the UI thread when a scan finishes.
+    Here every top-level value — and every element of a top-level array — is
+    encoded by the C encoder in one call each, at a fraction of that.
+
+    The outline is kept on purpose. _read_skipping_findings finds the end of
+    the "findings" array as the first newline + two spaces + "]" after its
+    key; an element on its own line, indented four spaces, can never contain
+    that (a newline inside a string is written as \\n). So files written here
+    open on the fast path, and earlier builds read them as plain JSON.
+    """
+    if not isinstance(data, dict) or not all(isinstance(k, str) for k in data):
+        return json.dumps(data, indent=2, default=str)
+    encode = json.JSONEncoder(separators=(",", ":"), default=str).encode
+    lines = []
+    for key, value in data.items():
+        name = encode(key)
+        if isinstance(value, list) and value:
+            body = ",\n    ".join(encode(item) for item in value)
+            lines.append(f"  {name}: [\n    {body}\n  ]")
+        else:
+            lines.append(f"  {name}: {encode(value)}")
+    if not lines:
+        return "{}"
+    return "{\n" + ",\n".join(lines) + "\n}"
 
 
 def _write_json_atomic(path: Path, data: Any, *, compact: bool = False) -> None:
@@ -69,7 +129,7 @@ def _write_json_atomic(path: Path, data: Any, *, compact: bool = False) -> None:
             if compact:
                 tmp.write(json.dumps(data, separators=(",", ":"), default=str))
             else:
-                json.dump(data, tmp, indent=2, default=str)
+                tmp.write(_dumps_layout(data))
             tmp.flush()
             os.fsync(tmp.fileno())
         os.replace(tmp_name, path)
@@ -353,7 +413,8 @@ def save_session(data: dict) -> bool:
         _write_json_atomic(path, data)
         _save_last_run_summary(_build_last_run_summary(data))
         return True
-    except OSError:
+    except OSError as exc:
+        report_save_failure("saving the scan", exc)
         return False
 
 
@@ -675,7 +736,8 @@ def append_to_history(data: dict) -> bool:
         summary["total_analyzed_items"] += int(analyzed_count)
         _save_summary(summary)
         return True
-    except OSError:
+    except OSError as exc:
+        report_save_failure("adding the scan to History", exc)
         return False
 
 

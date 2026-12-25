@@ -739,7 +739,9 @@ class QuickCleanupScreen(QWidget):
         ]:
             g_row = QHBoxLayout()
             g_row.setSpacing(8)
-            g_row.setAlignment(Qt.AlignTop)
+            # Only the tick is pinned to the top. Aligning the whole row
+            # gave it its one-line height instead of the height its wrapped
+            # text needs: the French guarantee lost its last line.
             check_dot = QLabel("✓")
             check_dot.setStyleSheet(
                 f"font-size: 11px; color: {get_palette().get('safe', '#7cc596')}; "
@@ -747,7 +749,7 @@ class QuickCleanupScreen(QWidget):
             )
             check_dot.setFixedWidth(14)
             self._theme_checks.append(check_dot)
-            g_row.addWidget(check_dot)
+            g_row.addWidget(check_dot, 0, Qt.AlignTop)
             g_text = QLabel(text)
             g_text.setStyleSheet("font-size: 12px;")
             g_text.setWordWrap(True)

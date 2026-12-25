@@ -866,6 +866,7 @@ class HistoryScreen(QWidget):
         self._scan_state = None
         self._sessions: list = []
         self._cleanup_records: list = []
+        self._show_lifetime_totals = False
 
         # Cleanup panel state
         self._cleanup_expanded_row: int = -1
@@ -978,17 +979,18 @@ class HistoryScreen(QWidget):
             f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; letter-spacing: 1px; }}"
         )
 
-    def _section_header(self, title: str, subtitle: str) -> QHBoxLayout:
-        hdr = QHBoxLayout()
-        hdr.setSpacing(8)
+    def _section_header(self, title: str, subtitle: str) -> QVBoxLayout:
+        hdr = QVBoxLayout()
+        hdr.setSpacing(4)
         t = QLabel(title)
         apply_tactical_label(t, font_size=10, letter_spacing=2)
         hdr.addWidget(t)
         s = QLabel(subtitle)
         s.setObjectName("Muted")
-        s.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 9px;")
+        s.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 10px;")
+        s.setWordWrap(True)
+        s.setMinimumHeight(s.fontMetrics().height())
         hdr.addWidget(s)
-        hdr.addStretch()
         return hdr
 
     def _placeholder(self, eyebrow: str, hint: str) -> QWidget:
@@ -1061,22 +1063,21 @@ class HistoryScreen(QWidget):
         return t
 
     def _cap_table_height(self, table: QTableWidget):
-        """Size the table to five visible rows; older rows scroll into view."""
+        """Match visible row slots across parallel lists; cap long histories."""
         if table.rowCount() > self._MAX_VISIBLE_ROWS:
             table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        visible = self._MAX_VISIBLE_ROWS
+        longest = (table.rowCount() if self._is_stacked else
+                   max(len(self._cleanup_records), len(self._sessions)))
+        visible = min(longest, self._MAX_VISIBLE_ROWS)
         header_h = table.horizontalHeader().sizeHint().height()
         row_h = table.verticalHeader().defaultSectionSize()
         frame_h = table.frameWidth() * 2
         table.setFixedHeight(header_h + visible * row_h + frame_h + 1)
 
-    def _limited_history_note(self, total: int, noun: str) -> QLabel | None:
-        """`noun` is an English key — it is translated here, not by the caller,
-        which used to hand a raw English word into a translated sentence."""
+    def _limited_history_note(self, total: int) -> QLabel | None:
         if total <= self._MAX_VISIBLE_ROWS:
             return None
-        lbl = QLabel(tr("{total} {noun} · scroll the list for older ones.",
-                        total=total, noun=tr(noun)))
+        lbl = QLabel(tr("Scroll for older records"))
         lbl.setObjectName("Muted")
         lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 9px;")
         return lbl
@@ -1101,21 +1102,33 @@ class HistoryScreen(QWidget):
         root.setContentsMargins(18, 8, 18, 10)
         root.setSpacing(8)
 
-        # ── Top bar: title + compact inline summary ───────────────
+        self._is_stacked = self._stacked_layout()
         topbar = QHBoxLayout()
         title = QLabel(tr("HISTORY"))
         apply_tactical_label(title, font_size=15, letter_spacing=4)
         topbar.addWidget(title)
         topbar.addStretch()
-        topbar.addWidget(self._summary_label())
+        lifetime = self._lifetime_summary()
+        if lifetime:
+            toggle = QPushButton(tr("Lifetime totals"))
+            toggle.setObjectName("Subtle")
+            toggle.setCursor(Qt.PointingHandCursor)
+            toggle.setCheckable(True)
+            toggle.setChecked(self._show_lifetime_totals)
+            lifetime.setVisible(self._show_lifetime_totals)
+            toggle.toggled.connect(lifetime.setVisible)
+            toggle.toggled.connect(self._set_lifetime_totals_visible)
+            topbar.addWidget(toggle)
         root.addLayout(topbar)
+        if lifetime:
+            root.addWidget(lifetime)
 
         # ── Dual workspaces — equal weight ────────────────────────
         # Side by side when there is room, stacked when there is not. Each
         # panel carries a four-column table, and two of them abreast in the
         # 1100px minimum window left the stretch column 15px wide: the TARGET
         # heading and every path under it collapsed to a single letter.
-        if self._stacked_layout():
+        if self._is_stacked:
             workspaces = QVBoxLayout()
             workspaces.setSpacing(10)
             workspaces.addWidget(self._build_cleanup_workspace())
@@ -1123,11 +1136,16 @@ class HistoryScreen(QWidget):
         else:
             workspaces = QHBoxLayout()
             workspaces.setSpacing(10)
-            workspaces.addWidget(self._build_cleanup_workspace(),
-                                 stretch=1, alignment=Qt.AlignTop)
-            workspaces.addWidget(self._build_sessions_workspace(),
-                                 stretch=1, alignment=Qt.AlignTop)
-        self._is_stacked = self._stacked_layout()
+            workspaces.addWidget(self._build_cleanup_workspace(), stretch=1)
+            workspaces.addWidget(self._build_sessions_workspace(), stretch=1)
+            if self._cleanup_table is not None and self._sess_table is not None:
+                tables = (self._cleanup_table, self._sess_table)
+                height = max(table.height() for table in tables)
+                header_height = max(table.horizontalHeader().sizeHint().height()
+                                    for table in tables)
+                for table in tables:
+                    table.horizontalHeader().setFixedHeight(header_height)
+                    table.setFixedHeight(height)
         root.addLayout(workspaces, stretch=0)
         root.addStretch(1)
 
@@ -1140,24 +1158,28 @@ class HistoryScreen(QWidget):
         scroll.setWidget(content)
         self._outer.addWidget(scroll)
 
-    def _summary_label(self) -> QLabel:
+    def _set_lifetime_totals_visible(self, visible: bool):
+        self._show_lifetime_totals = visible
+
+    def _lifetime_summary(self) -> QLabel | None:
         from app.state.session_store import cleanup_totals, load_summary
-        s = load_summary()
-        totals = cleanup_totals(getattr(self, "_cleanup_records", None))
-        lbl = QLabel(
-            tr("{recycled} recycled  ·  {deleted} permanently deleted  ·  {cleanups} cleanups"
-               "  ·  {scanned} scanned  ·  {analyses} analyses",
-               recycled=_format_size(totals["recycled_bytes"]),
-               deleted=_format_size(totals["permanent_bytes"]),
-               cleanups=totals["cleanups"],
-               scanned=_format_size(s.get('total_scanned_bytes', 0)),
-               analyses=s.get('analyze_sessions', 0))
-        )
+        summary = load_summary()
+        totals = cleanup_totals(self._cleanup_records)
+        parts = []
+        if totals["cleanups"] != len(self._cleanup_records):
+            parts.append(tr("{n} cleanup operations", n=totals["cleanups"]))
+        analyses = summary.get("analyze_sessions", 0)
+        scanned = summary.get("total_scanned_bytes", 0)
+        if analyses > len(self._sessions):
+            parts.append(tr("{n} analyses", n=analyses))
+        if scanned > sum(session.get("total_size", 0) for session in self._sessions):
+            parts.append(tr("{size} scanned in total", size=_format_size(scanned)))
+        if not parts:
+            return None
+        lbl = QLabel("  ·  ".join(parts))
         lbl.setWordWrap(True)
-        lbl.setToolTip(tr("Recycled files still use disk space until the Recycle Bin is "
-                          "emptied. Podbye does not re-measure the drive after a cleanup."))
-        lbl.setObjectName("Muted")
-        lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 10px;")
+        lbl.setObjectName("Dim")
+        lbl.setContentsMargins(12, 6, 12, 6)
         return lbl
 
     # ── Cleanup workspace ─────────────────────────────────────────
@@ -1179,8 +1201,13 @@ class HistoryScreen(QWidget):
                           n=len(records), recycled=_format_size(totals["recycled_bytes"]),
                           deleted=_format_size(totals["permanent_bytes"]))
         else:
-            subtitle = tr("// no cleanup operations yet")
-        v.addLayout(self._section_header(tr("CLEANUP SESSIONS"), subtitle))
+            subtitle = ""
+        header = self._section_header(tr("CLEANUP SESSIONS"), subtitle)
+        if records:
+            header.itemAt(1).widget().setToolTip(tr(
+                "Recycled files still use disk space until the Recycle Bin is "
+                "emptied. Podbye does not re-measure the drive after a cleanup."))
+        v.addLayout(header)
 
         if not records:
             v.addWidget(self._placeholder(
@@ -1242,7 +1269,7 @@ class HistoryScreen(QWidget):
         # clicked and the details it opened, so the two stopped reading as
         # connected. It is a footnote about the table's length; it belongs at
         # the end of the section.
-        note = self._limited_history_note(len(records), "cleanup records")
+        note = self._limited_history_note(len(records))
         if note:
             v.addWidget(note)
         v.addStretch(1)
@@ -1264,7 +1291,7 @@ class HistoryScreen(QWidget):
             subtitle = tr("// {n} sessions · {size} scanned",
                           n=len(sessions), size=_format_size(total_size))
         else:
-            subtitle = tr("// no analysis sessions yet")
+            subtitle = ""
         v.addLayout(self._section_header(tr("ANALYZE SESSIONS"), subtitle))
 
         if not sessions:
@@ -1281,7 +1308,7 @@ class HistoryScreen(QWidget):
         hdr = table.horizontalHeader()
         # ITEMS holds a formatted count plus an optional "(partial)" tag; give it
         # room so it isn't clipped to "26182 …". TARGET (Stretch) absorbs the space.
-        for col, w in ((0, 128), (2, 120), (3, 132)):
+        for col, w in ((0, 128), (2, 146), (3, 132)):
             hdr.setSectionResizeMode(col, QHeaderView.Fixed)
             table.setColumnWidth(col, w)
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -1310,10 +1337,12 @@ class HistoryScreen(QWidget):
                 item.setTextAlignment(align)
                 if col == 1:
                     item.setToolTip(s.get("target", ""))
-                elif col == 3:
-                    item.setToolTip(items_str)  # full text on hover if ever clipped
+                elif col in (2, 3):
+                    item.setToolTip(val)
                 table.setItem(i, col, item)
 
+        table.ensurePolished()
+        table.setColumnWidth(2, max(146, min(188, table.sizeHintForColumn(2) + 8)))
         table.cellClicked.connect(self._on_sess_cell_clicked)
         self._sess_table = table
         self._cap_table_height(table)
@@ -1326,7 +1355,7 @@ class HistoryScreen(QWidget):
         # clicked and the details it opened, so the two stopped reading as
         # connected. It is a footnote about the table's length; it belongs at
         # the end of the section.
-        note = self._limited_history_note(len(sessions), "analysis sessions")
+        note = self._limited_history_note(len(sessions))
         if note:
             v.addWidget(note)
         v.addStretch(1)
@@ -1407,6 +1436,7 @@ class HistoryScreen(QWidget):
                 self._cleanup_table.clearSelection()
             self._clear_detail_widget(self._cleanup_detail_area, self._cleanup_detail_widget)
             self._cleanup_detail_widget = None
+            self._sync_detail_heights()
             return
 
         self._cleanup_expanded_row = row
@@ -1435,6 +1465,7 @@ class HistoryScreen(QWidget):
                 self._sess_table.clearSelection()
             self._clear_detail_widget(self._sess_detail_area, self._sess_detail_widget)
             self._sess_detail_widget = None
+            self._sync_detail_heights()
             return
 
         self._sess_expanded_row = row
