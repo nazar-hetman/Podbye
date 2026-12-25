@@ -83,18 +83,21 @@ def test_the_writer_only_ever_touches_startup_approved():
 
 # ── the row states, and does not act ──────────────────────────────
 
-def test_the_state_column_is_not_a_control(qapp):
+def test_the_state_is_not_a_control(qapp):
     row = st.StartupListRow(_entry(enabled=True))
 
-    assert not isinstance(row._state_badge, QAbstractButton)
+    assert not isinstance(row._state_dot, QAbstractButton)
 
 
 def test_the_row_reports_the_real_state(qapp):
     on = st.StartupListRow(_entry(enabled=True))
     off = st.StartupListRow(_entry(enabled=False))
 
-    assert on._state_badge.text() == "ON"
-    assert off._state_badge.text() == "OFF"
+    # In words too: the shape alone tells a screen reader nothing.
+    assert on._state_dot.toolTip() == on._state_dot.accessibleName() \
+        == "Starts with Windows: on"
+    assert off._state_dot.toolTip() == off._state_dot.accessibleName() \
+        == "Starts with Windows: off"
 
 
 def test_no_row_button_offers_to_change_windows(qapp):
@@ -149,6 +152,10 @@ def inspector(qapp):
 
 
 def test_the_inspector_points_at_task_manager(inspector):
+    """Where Podbye has no switch of its own. Beside a working switch it was a
+    second way to do one thing, and the page header carries it anyway."""
+    assert inspector._tm_btn.isHidden()
+    inspector.set_entry(_elevated_entry())
     labels = [b.text() for b in inspector.findChildren(QPushButton)
               if b.isVisibleTo(inspector) and b.text()]
 
@@ -216,36 +223,9 @@ def test_a_user_level_entry_does_offer_the_switch(inspector, qapp):
 
 # ── and the classification behind it is untouched ─────────────────
 
-def test_the_state_column_did_not_disturb_risk_or_ai(qapp):
+def test_the_state_did_not_disturb_risk_or_ai(qapp):
     row = st.StartupListRow(_entry(risk="Review"))
     entry = row._entry
 
     assert row._risk_badge.text() == "REVIEW"
     assert entry.ai_status == "none"
-
-
-@pytest.mark.parametrize("language", ["Ukrainian", "German", "Polish",
-                                      "Spanish", "French"])
-def test_the_state_fits_its_column_in_every_language(qapp, language):
-    from PySide6.QtGui import QFont
-
-    from app.fonts import FONT_UI, load_fonts
-    from app.i18n import set_language
-
-    previous = qapp.font()
-    load_fonts()
-    qapp.setFont(QFont(FONT_UI, 10))
-    set_language(language)
-    try:
-        for enabled in (True, False):
-            # Held: an unreferenced row is collected and its badge's C++
-            # object goes with it, mid-assertion.
-            row = st.StartupListRow(_entry(enabled=enabled))
-            badge = row._state_badge
-            needed = badge.fontMetrics().horizontalAdvance(badge.text())
-            assert needed <= st.StartupListRow._ACTION_W - 8, (
-                f"{language}: {badge.text()!r} needs {needed}px")
-            row.deleteLater()
-    finally:
-        set_language("English")
-        qapp.setFont(previous)

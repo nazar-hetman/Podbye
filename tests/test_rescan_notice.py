@@ -17,12 +17,19 @@ from app.state.result_freshness import outdated_results_message
 from app.state.scan_state import ScanState
 
 
+# One file with the scan check cleanup matches against. Without it the results
+# could not be cleaned from at all, and say so for that reason instead
+# (test_unchecked_results_notice.py); these tests are about the classifier.
+_CHECKED_FILE = {"path": "D:/cache/a.bin", "name": "a.bin", "size_bytes": 1,
+                 "risk": "Safe", "scan_stamp": "ab" * 32}
+
+
 def _snapshot(version, session_id="old00001"):
     data = session_store.build_snapshot(
         session_id=session_id, target="D:/", scan_mode="smart",
         status="completed", start_time=time.time(), scanned_count=1,
         total_size=1, category_totals={}, risk_totals={"Safe": 1},
-        findings_dicts=[], entities_dicts=[{
+        findings_dicts=[dict(_CHECKED_FILE)], entities_dicts=[{
             "path": "D:/cache", "name": "cache", "entity_type": "cache_folder",
             "size_bytes": 1, "risk": "Safe", "risk_reason": "cache"}],
         classifier_version=version)

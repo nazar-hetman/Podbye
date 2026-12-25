@@ -38,6 +38,7 @@ actually listed somewhere and can be removed on its own.
 from __future__ import annotations
 
 import os
+from app.models.duplicate_copies import inspection_only
 from app.services.path_safety import has_link_ancestor
 
 
@@ -53,6 +54,14 @@ def file_paths_of(entity: dict) -> list:
     """The files this entity stands for, if it stands for files."""
     paths = [p for p in (entity.get("removable_file_paths") or []) if p and p.strip()]
     if "cleanup_selected_paths" in entity:
+        # Ordinary folders enter this branch only via the verified file picker.
+        # Intersect with its snapshot as well as the original folder boundary.
+        if not paths and entity.get("_folder_members"):
+            folder = dict(entity)
+            folder.pop("cleanup_selected_paths")
+            inside = coverage(folder)
+            paths = [p for p in entity["_folder_members"]
+                     if _norm(p) != _norm(entity["path"]) and inside(p)]
         selected = {_norm(p) for p in entity["cleanup_selected_paths"] if p}
         return list(dict.fromkeys(p for p in paths if _norm(p) in selected))
     return paths
@@ -78,6 +87,37 @@ def excluded_paths(entity: dict) -> list:
     return [p for p in (entity.get("contained_paths") or []) if p and p.strip()]
 
 
+def files_listed_apart(items: list, world: list) -> int:
+    """How many files stay in the folders among *items* because a row that is
+    not among them lists them.
+
+    Counted from the rows of *world*, each file belonging to one: what a folder
+    leaves alone may be ticked as well, and then it does not stay.
+    """
+    from app.models.item_key import item_key
+
+    apart = {_norm(p) for item in items for p in excluded_paths(item)}
+    if not apart:
+        return 0
+
+    def stays(path):
+        path = _norm(path)
+        while path and path not in apart:
+            path = path.rpartition("/")[0]
+        return bool(path)
+
+    ticked = {item_key(item) for item in items}
+    count = 0
+    for row in world:
+        if row.get("entity_type") == "duplicate_group" or item_key(row) in ticked:
+            continue
+        if files := file_paths_of(row):
+            count += sum(map(stays, files))
+        elif stays(row.get("path")):
+            count += int(row.get("file_count", 0) or 0)
+    return count
+
+
 def own_bytes(entity: dict) -> int:
     """What this finding owns — the row, the total, and the deletion scope."""
     return int(entity.get("size_bytes", 0) or 0)
@@ -94,6 +134,8 @@ def deletion_scope_bytes(entity: dict) -> int:
     and "6.0 GB" beside the button that removes 4.0 GB.
     """
     if "cleanup_selected_paths" in entity:
+        if sizes := entity.get("_folder_members"):
+            return sum(sizes[p] for p in file_paths_of(entity) if p in sizes)
         total = 0
         for path in file_paths_of(entity):
             try:
@@ -101,6 +143,8 @@ def deletion_scope_bytes(entity: dict) -> int:
             except OSError:
                 pass
         return total
+    if inspection_only(entity):
+        return 0
     if entity.get("entity_type") == "duplicate_group":
         locations = entity.get("duplicate_locations") or []
         removable = {p for p in (entity.get("removable_duplicate_paths") or []) if p}
@@ -163,22 +207,77 @@ def covers(entity: dict, path: str) -> bool:
     finding that owns part of a folder from taking its siblings. A folder
     covers its subtree *except* the nested findings it does not own.
     """
-    target = _norm(os.path.abspath(path)) if path else ""
-    if not target:
-        return False
-    if entity.get("entity_type") == "duplicate_group":
-        return target in {_norm(os.path.abspath(p))
-                          for p in entity.get("removable_duplicate_paths", []) if p}
+    return coverage(entity)(path)
+
+
+def coverage(entity: dict):
+    """Compile a membership check once per immutable cleanup plan."""
+    def key(path):
+        return _norm(os.path.abspath(path)) if path else ""
+
     if not is_folder_backed(entity):
-        return target in {_norm(os.path.abspath(p)) for p in file_paths_of(entity)}
-    root = _norm(os.path.abspath(entity["path"])) if entity.get("path") else ""
-    if not root or not (target == root or target.startswith(root + "/")):
-        return False
-    for other in excluded_paths(entity):
-        keep = _norm(os.path.abspath(other))
-        if target == keep or target.startswith(keep + "/"):
-            return False
-    return True
+        paths = (entity.get("removable_duplicate_paths") or []
+                 if entity.get("entity_type") == "duplicate_group" else file_paths_of(entity))
+        allowed = {key(p) for p in paths if p}
+        return lambda path: key(path) in allowed
+
+    root = key(entity.get("path"))
+    excluded = tuple(key(p) for p in excluded_paths(entity))
+
+    def inside(path):
+        target = key(path)
+        return bool(root and (target == root or target.startswith(root + "/"))
+                    and not any(target == p or target.startswith(p + "/") for p in excluded))
+    return inside
+
+
+def covered_paths(items: list, paths) -> list[list]:
+    """For each of *items*, the *paths* it removes, in their order.
+
+    What ``filter(coverage(item), paths)`` gives for each, without asking every
+    item about every path: a path is only put to the items that name it or that
+    are one of the folders above it, and coverage() decides.
+    """
+    def key(path):
+        return _norm(os.path.abspath(path)) if path else ""
+
+    folders: dict[str, list[int]] = {}
+    files: dict[str, list[int]] = {}
+    for index, item in enumerate(items):
+        if is_folder_backed(item):
+            folders.setdefault(key(item.get("path")), []).append(index)
+            continue
+        named = (item.get("removable_duplicate_paths") or []
+                 if item.get("entity_type") == "duplicate_group" else file_paths_of(item))
+        for spot in {key(p) for p in named if p}:
+            files.setdefault(spot, []).append(index)
+
+    checks: dict = {}
+    found: list[list] = [[] for _ in items]
+    for path in paths:
+        spot = key(path)
+        near = list(files.get(spot, ()))
+        while spot:
+            near += folders.get(spot, ())
+            spot = spot.rpartition("/")[0]
+        for index in near:
+            if index not in checks:
+                checks[index] = coverage(items[index])
+            if checks[index](path):
+                found[index].append(path)
+    return found
+
+
+def folder_members(entity, observations):
+    """Only individually observed files belonging to this folder."""
+    from app.models.finding_case import can_tick
+    if (not is_folder_backed(entity) or entity.get("is_group")
+            or entity.get("is_dir") is False or not can_tick(entity)):
+        return {}
+    inside = coverage(entity)
+    root = _norm(os.path.abspath(entity["path"]))
+    return {f.path: f.size for f in observations if f.stamp
+            and inside(f.path) and _norm(os.path.abspath(f.path)) != root}
 
 
 def union_scope_bytes(entities: list) -> int:

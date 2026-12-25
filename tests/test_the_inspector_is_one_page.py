@@ -23,9 +23,7 @@ Replaces tests/test_one_inspector_not_two_windows.py and
 tests/test_parts_pane_fits_its_rows.py, whose subjects - a splitter, a second
 pane and its height - no longer exist.
 """
-import tempfile
 import time
-from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
@@ -44,9 +42,9 @@ def _entity(path, name, size, files=4, folders=2):
             "actionability": "recycle", "children_sample": []}
 
 
-def _view(qapp, count, root_name="TypeScript"):
+def _view(qapp, count, tmp_path, root_name="TypeScript"):
     qapp.setStyleSheet(build_qss("forest"))
-    root = Path(tempfile.mkdtemp()) / root_name
+    root = tmp_path / root_name
     entities = []
     for i in range(count):
         d = root / f"part-{i:02d}" / "node_modules"
@@ -68,8 +66,8 @@ def _view(qapp, count, root_name="TypeScript"):
 
 
 @pytest.fixture
-def view(qapp):
-    v = _view(qapp, 4)
+def view(qapp, tmp_path):
+    v = _view(qapp, 4, tmp_path)
     yield v
     v.deleteLater()
     qapp.processEvents()
@@ -182,19 +180,25 @@ def test_the_repeated_half_of_the_subtitle_is_on_the_tooltip(view):
     assert "Dependencies" in tip or "folders" in tip
 
 
-def test_both_lists_are_boxed_and_the_prose_is_not(view):
-    panel = view._detail_widget
+def test_two_cards_and_never_a_card_in_a_card(view):
+    from app.widgets.detail import DetailCard
 
-    assert "1px solid" in panel._parts_section.styleSheet()
-    assert "1px solid" in panel._contents_section.styleSheet()
-    assert "border: none" in panel._ai_frame.styleSheet()
+    panel = view._detail_widget
+    cards = panel.findChildren(DetailCard)
+    assert cards == [panel._ai_frame, panel._action_card]
+    for card in cards:
+        assert "1px solid" in card.styleSheet()
+        assert not card.findChildren(DetailCard)
+    for section in (panel._parts_section, panel._contents_section):
+        assert panel._action_card.isAncestorOf(section)
+        assert "1px solid" not in section.styleSheet()
 
 
 # -- long lists ----------------------------------------------------
 
-def test_a_long_list_folds_its_tail(qapp):
+def test_a_long_list_folds_its_tail(qapp, tmp_path):
     """57 parts between the identity and the classification would bury both."""
-    view = _view(qapp, 20)
+    view = _view(qapp, 20, tmp_path)
     try:
         assert len(_parts(view)) == view._detail_widget._PART_ROWS_SHOWN
         assert "more" in view._detail_widget._btn_parts_more.text()
@@ -203,8 +207,8 @@ def test_a_long_list_folds_its_tail(qapp):
         qapp.processEvents()
 
 
-def test_the_tail_can_be_unfolded(qapp):
-    view = _view(qapp, 20)
+def test_the_tail_can_be_unfolded(qapp, tmp_path):
+    view = _view(qapp, 20, tmp_path)
     try:
         view._detail_widget._btn_parts_more.click()
         qapp.processEvents()
@@ -215,9 +219,9 @@ def test_the_tail_can_be_unfolded(qapp):
         qapp.processEvents()
 
 
-def test_a_folded_list_still_states_the_whole_count(qapp):
+def test_a_folded_list_still_states_the_whole_count(qapp, tmp_path):
     """What is armed by Select all parts is all of them, not the eight shown."""
-    view = _view(qapp, 20)
+    view = _view(qapp, 20, tmp_path)
     try:
         assert "20 parts" in view._detail_widget._parts_meta.text()
     finally:

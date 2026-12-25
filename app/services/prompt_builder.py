@@ -63,9 +63,28 @@ _DIRECTNESS = (
     "tool like GitHub Copilot'. Never define an item by repeating its own name "
     "('X contains files for X'), and do not use vague filler like 'contains files' "
     "or 'stores data'. State concrete impacts. "
+)
+_CARE = (
     "Never recommend deletion solely because a file is small, old, or unfamiliar. "
     "Review personal documents unless explicit evidence shows they are disposable; "
-    "metadata cannot establish contents or value."
+    "metadata cannot establish contents or value. "
+    "Never judge use by dates."
+)
+
+# The quick answer is written from a name. On a folder called gstreamer it went
+# on to describe what bin and lib held, which it could only have remembered.
+# Without this the detailed answer picked the largest folder of an installed
+# program and advised clearing it.
+_WHOLE_PROGRAM = (
+    "This is the folder of a program. Its parts work together, so never suggest "
+    "clearing some of them. If it is not needed it goes as a whole, through its "
+    "uninstaller or Windows' list of installed apps when it was installed."
+)
+
+_NOT_LOOKED_INSIDE = (
+    "You know only the facts listed below and have not looked inside. Do not "
+    "say what its files or subfolders contain, how large they are, or which "
+    "versions there are."
 )
 
 
@@ -197,6 +216,7 @@ def build_prompt(
     size_bytes: int = -1,
     file_count: int = 0,
     folder_count: int = 0,
+    contents_sample: str = "",
 ) -> str:
     """Build a complete prompt for one finding.
 
@@ -213,7 +233,10 @@ def build_prompt(
     length_key = length.lower().strip()
 
     preamble = _TONE_PREAMBLE.get(tone_key, _TONE_PREAMBLE["neutral"])
-    fmt = _FORMAT_RULES.get(length_key, _FORMAT_RULES["standard"])
+    fmt = (f"{_CONTENTS_LENGTH.get(length_key, _CONTENTS_LENGTH['standard'])} "
+           f"{_CONTENTS_FORMAT}" if contents_sample
+           else _FORMAT_RULES.get(length_key, _FORMAT_RULES["standard"]))
+    rules = _CARE if contents_sample else f"{_DIRECTNESS}{_CARE}"
     lang = _language_instruction(language)
 
     item_type = "folder" if is_dir else "file"
@@ -222,12 +245,14 @@ def build_prompt(
     size_str = _size_text(size, measured, is_dir)
     facts = _facts_line(is_dir=is_dir, measured=measured, size=size_str,
                         file_count=file_count, folder_count=folder_count)
-    facts_block = f"{facts}\n" if facts else ""
+    # Ahead of the facts line, which has to stay last: see above.
+    facts_block = (f"{contents_sample}\n" if contents_sample else "") + (
+        f"{facts}\n" if facts else "")
 
     # Compact
     if length_key == "compact":
         return (
-            f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
+            f"{preamble} {fmt} {rules} {lang}\n\n"
             f"{item_type.capitalize()}: {name}\n"
             f"Path: {display_path}\n"
             f"Size: {size_str}\n"
@@ -237,7 +262,7 @@ def build_prompt(
     # Standard
     if length_key == "standard":
         return (
-            f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
+            f"{preamble} {fmt} {rules} {lang}\n\n"
             f"{item_type.capitalize()}: {name}\n"
             f"Path: {display_path}\n"
             f"Size: {size_str} | Category: {category}\n"
@@ -246,7 +271,7 @@ def build_prompt(
 
     # Detailed
     return (
-        f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
+        f"{preamble} {fmt} {rules} {lang}\n\n"
         f"{item_type.capitalize()}: {name}\n"
         f"Path: {display_path}\n"
         f"Size: {size_str} | Category: {category}\n"
@@ -278,17 +303,43 @@ _ENTITY_FORMAT = {
     "detailed": (
         "Write exactly 4 sentences as plain prose in this order: "
         "(1) what it is — name and specific purpose, "
-        "(2) what it stores or does on this system, "
+        "(2) who usually needs it and for what, "
         "(3) what breaks if removed — be specific, not generic, "
-        "(4) a clear recommendation: keep, safe to remove, or review first. "
-        "Example: 'Discord stores the application, user settings and cached media for the gaming chat platform. "
-        "It contains the main executable, local database and downloaded assets. "
-        "Removing it will uninstall Discord but will not affect Windows or other applications. "
-        "Safe to remove if you do not use Discord.' "
+        "(4) a clear recommendation: keep, uninstall, safe to remove, or review first. "
+        "Example: 'Discord is a chat and voice app popular with gamers. "
+        "You need it to join voice calls and servers from this PC. "
+        "Removing it signs you out here but does not affect Windows or your account. "
+        "Uninstall it through Windows if you do not use it.' "
         "If you do not recognise the item, start with: 'Purpose unknown — limited information available.' "
         "No bullets, no numbers, no headings, no markdown."
     ),
 }
+
+
+# The detailed analysis asks a different question. With the quick one's format it
+# spent another half a minute saying the same thing: the reader already knows
+# what the folder is and wants to know what fills it and what of that can go.
+# The length is the user's setting, for this analysis as for the quick one.
+_CONTENTS_LENGTH = {
+    "compact": "Write 2 short sentences, at most 50 words in all,",
+    "standard": "Write 3 or 4 short sentences, at most 90 words in all,",
+    "detailed": "Write 5 or 6 short sentences, at most 140 words in all,",
+}
+_CONTENTS_FORMAT = (
+    "as plain prose. The reader already knows what this is and what it is for: "
+    "do not say it again, and start with what takes up the space. Report only what the measurements below show, in "
+    "this order: "
+    "(1) what takes up the space: the two or three largest subfolders, with "
+    "their sizes and what each one is for; name file types instead only if no "
+    "subfolders are listed, "
+    "(2) which of those can be downloaded or made again, and which may hold "
+    "something that cannot, "
+    "(3) what to do: name the subfolders worth clearing, or say that none are. "
+    "Never suggest removing files by type. "
+    "Use only names and sizes that appear below. If you do not recognise a part, "
+    "say so instead of guessing. "
+    "No bullets, no numbered list, no headings, no markdown."
+)
 
 
 def build_entity_prompt(
@@ -311,6 +362,7 @@ def build_entity_prompt(
     length: str = "standard",
     language: str = "English",
     size_bytes: int = -1,
+    contents_sample: str = "",
 ) -> str:
     """Build a prompt for a SmartEntity (grouped folder/content).
 
@@ -322,7 +374,15 @@ def build_entity_prompt(
     length_key = length.lower().strip()
 
     preamble = _TONE_PREAMBLE.get(tone_key, _TONE_PREAMBLE["neutral"])
-    fmt = _ENTITY_FORMAT.get(length_key, _ENTITY_FORMAT["standard"])
+    from app.services.ai_answer import ADVICE_RULE
+    fmt = (f"{_CONTENTS_LENGTH.get(length_key, _CONTENTS_LENGTH['standard'])} "
+           f"{_CONTENTS_FORMAT} {ADVICE_RULE}" if contents_sample
+           else f"{_ENTITY_FORMAT.get(length_key, _ENTITY_FORMAT['standard'])} "
+                f"{_NOT_LOOKED_INSIDE} {ADVICE_RULE}")
+    rules = _CARE if contents_sample else f"{_DIRECTNESS}{_CARE}"
+    from app.models.finding_case import PROGRAM_TYPES
+    if entity_type in PROGRAM_TYPES:
+        rules += " " + _WHOLE_PROGRAM
     lang = _language_instruction(language)
     display_path = _truncate_path(path)
 
@@ -331,7 +391,9 @@ def build_entity_prompt(
     # An entity always stands for a folder, so it always gets the constraint.
     facts = _facts_line(is_dir=True, measured=measured, size=size_str,
                         file_count=file_count, folder_count=folder_count)
-    facts_block = f"{facts}\n" if facts else ""
+    # Ahead of the facts line, which has to stay last: see above.
+    facts_block = (f"{contents_sample}\n" if contents_sample else "") + (
+        f"{facts}\n" if facts else "")
 
     sample_str = ""
     if children_sample:
@@ -351,7 +413,7 @@ def build_entity_prompt(
 
     if length_key == "compact":
         return (
-            f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
+            f"{preamble} {fmt} {rules} {lang}\n\n"
             f"Entity: {name}\n"
             f"Path: {display_path}\n"
             f"Type: {entity_type_label} | Size: {size_str} | Files: {file_count}\n"
@@ -361,7 +423,7 @@ def build_entity_prompt(
 
     if length_key == "standard":
         return (
-            f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
+            f"{preamble} {fmt} {rules} {lang}\n\n"
             f"Entity: {name}\n"
             f"Path: {display_path}\n"
             f"Type: {entity_type_label} | Size: {size_str} | {file_count} files, {folder_count} folders\n"
@@ -372,7 +434,7 @@ def build_entity_prompt(
 
     # Detailed
     return (
-        f"{preamble} {fmt} {_DIRECTNESS} {lang}\n\n"
+        f"{preamble} {fmt} {rules} {lang}\n\n"
         f"Entity: {name}\n"
         f"Path: {display_path}\n"
         f"Type: {entity_type_label} | Size: {size_str} | Files: {file_count} | Folders: {folder_count}\n"

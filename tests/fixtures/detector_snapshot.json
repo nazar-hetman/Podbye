@@ -9,6 +9,15 @@
     "size_bytes": 8002000
   },
   {
+    "entity_type": "dev_project",
+    "name": "tool",
+    "category": "Dev Artifacts",
+    "risk": "Review",
+    "file_count": 1,
+    "folder_count": 0,
+    "size_bytes": 300
+  },
+  {
     "entity_type": "document_folder",
     "name": "Reports",
     "category": "Documents",
@@ -64,7 +73,7 @@
   },
   {
     "entity_type": "venv",
-    "name": "Python Env – snap",
+    "name": "Python Env – tool",
     "category": "Dev Artifacts",
     "risk": "Safe",
     "file_count": 2,

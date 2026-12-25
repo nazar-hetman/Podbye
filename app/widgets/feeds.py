@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QFrame, QVBoxLayout, QLabel, QPlainTextEdit
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QTextCursor
 from app.i18n import tr
 
 # Maximum lines retained in the feed before old ones are discarded
@@ -10,6 +11,10 @@ _MAX_LINES = 1000
 
 # Batch append interval (ms) — buffer rapid-fire log lines
 _BATCH_MS = 120
+
+# How far back replace_line() looks for its line: other parts of the app write
+# in the feed in the meantime, but not that much.
+_LOOK_BACK = 200
 
 
 class OperatorFeed(QFrame):
@@ -68,6 +73,31 @@ class OperatorFeed(QFrame):
         self._buffer.append(text)
         if not self._flush_timer.isActive():
             self._flush_timer.start()
+
+    def replace_line(self, old: str, new: str):
+        """Let the latest line that reads *old* read *new*, wherever it is now.
+
+        One that is no longer there, because the feed has been cleared or is
+        full, is said again.
+        """
+        for i in range(len(self._buffer) - 1, -1, -1):
+            if self._buffer[i] == old:
+                self._buffer[i] = new
+                return
+        block = self._text.document().lastBlock()
+        for _ in range(_LOOK_BACK):
+            if not block.isValid():
+                break
+            if block.text() == old:
+                bar = self._text.verticalScrollBar()
+                at_end, place = bar.value() == bar.maximum(), bar.value()
+                cursor = QTextCursor(block)
+                cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+                cursor.insertText(new)
+                bar.setValue(bar.maximum() if at_end else place)
+                return
+            block = block.previous()
+        self.add_line(new)
 
     def load_lines(self, lines: list[str]):
         """Bulk-load lines (e.g. restoring from history)."""

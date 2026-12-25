@@ -46,7 +46,7 @@ def test_a_large_item_the_bin_absorbed_is_reported_as_recycled(tmp_path, bin_que
     path, size = _make(tmp_path, "big.bin", BIG)
     monkeypatch.setattr(ce, "_get_size", lambda p: size)
 
-    def _recycle_one(p):
+    def _recycle_one(p, verify, expected=None):
         os.remove(p)
         bin_queries["bin"] += size          # the bin absorbed it
         return None
@@ -61,7 +61,7 @@ def test_a_confirmed_receipt_is_not_overruled_by_another_bins_activity(tmp_path,
     path, size = _make(tmp_path, "huge.bin", BIG)
     monkeypatch.setattr(ce, "_get_size", lambda p: size)
 
-    def _recycle_one(p):
+    def _recycle_one(p, verify, expected=None):
         os.remove(p)
         return None  # The modern API only returns None with a recycle receipt.
     monkeypatch.setattr(ce, "_recycle_one", _recycle_one)
@@ -79,7 +79,7 @@ def test_small_items_are_not_queried(tmp_path, bin_queries, monkeypatch):
         p, _ = _make(tmp_path, f"small{i}.dat", SMALL)
         paths.append(p)
     monkeypatch.setattr(ce, "_get_size", lambda p: SMALL)
-    monkeypatch.setattr(ce, "_recycle_one", lambda p: (os.remove(p), None)[1])
+    monkeypatch.setattr(ce, "_recycle_one", lambda p, verify, expected=None: (os.remove(p), None)[1])
 
     result = ce.move_to_recycle_bin(paths)
     assert len(result.succeeded) == 5
@@ -93,7 +93,7 @@ def test_an_unavailable_bin_api_is_not_read_as_permanent_deletion(tmp_path, monk
     """(0, 0) means 'no answer' as well as 'empty' — never accuse on silence."""
     path, size = _make(tmp_path, "big.bin", BIG)
     monkeypatch.setattr(ce, "_get_size", lambda p: size)
-    monkeypatch.setattr(ce, "_recycle_one", lambda p: (os.remove(p), None)[1])
+    monkeypatch.setattr(ce, "_recycle_one", lambda p, verify, expected=None: (os.remove(p), None)[1])
     monkeypatch.setattr(ce, "_bin_size_for", lambda p: None)
 
     result = ce.move_to_recycle_bin([path])
@@ -113,10 +113,11 @@ def test_bin_size_for_returns_none_when_the_query_fails(monkeypatch):
 def test_the_worker_uses_receipts_instead_of_global_bin_growth(tmp_path, monkeypatch):
     path, size = _make(tmp_path, "huge.bin", BIG)
     monkeypatch.setattr(ce, "_get_size", lambda p: size)
-    monkeypatch.setattr(ce, "_recycle_one", lambda p: (os.remove(p), None)[1])
+    monkeypatch.setattr(ce, "_recycle_one", lambda p, *_: (os.remove(p), None)[1])
     monkeypatch.setattr(ce, "_bin_size_for", lambda p: 1_000_000)
 
-    worker = ce.CleanupWorker([path], mode=ce.CleanupWorker.MODE_RECYCLE)
+    worker = ce.CleanupWorker([path], mode=ce.CleanupWorker.MODE_RECYCLE,
+                              approved_scope=ce.capture_cleanup_scope([path]))
     captured = []
     worker.finished.connect(captured.append)
     worker.run()                      # run() directly — no thread needed

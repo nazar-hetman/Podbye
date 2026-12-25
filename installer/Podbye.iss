@@ -21,7 +21,7 @@
   #error AppVersion is not defined. Compile with /DAppVersion=<version>, using the value printed by: python tools\release_version.py
 #endif
 #define AppPublisher   "Nazar Hetman"
-; The copyright line of LICENSE; a test keeps the two equal.
+; The COPYRIGHT of app/version.py; a test keeps the two equal.
 #define AppCopyright   "Copyright (c) 2026 Nazar Hetman"
 ; The version resource's fixed part holds numbers only, so "1.0.0-beta.7"
 ; is written there as 1.0.0. The full version, label included, goes in the
@@ -85,7 +85,7 @@ SetupIconFile=..\app\assets\podbye.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; Shown before install: the user agrees to Podbye's own terms. The bundled
+; Shown before install: Podbye's own license, the GNU GPL v3. The bundled
 ; third-party licenses are installed alongside and linked from the app.
 LicenseFile=..\LICENSE
 InfoBeforeFile=Readme-before-install.txt
@@ -175,7 +175,6 @@ Type: files; Name: "{app}\_internal\api-ms-win-crt-time-l1-1-0.dll"
 Type: files; Name: "{app}\_internal\api-ms-win-crt-utility-l1-1-0.dll"
 Type: files; Name: "{app}\_internal\ucrtbase.dll"
 ; Qt modules and plugins the build stopped collecting (see podbye.spec).
-Type: files; Name: "{app}\_internal\PySide6\Qt6Network.dll"
 Type: files; Name: "{app}\_internal\PySide6\Qt6OpenGL.dll"
 Type: files; Name: "{app}\_internal\PySide6\Qt6Pdf.dll"
 Type: files; Name: "{app}\_internal\PySide6\Qt6Qml.dll"

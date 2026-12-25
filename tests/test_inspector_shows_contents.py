@@ -73,21 +73,16 @@ def test_the_property_table_is_gone(view):
         assert not hasattr(panel, gone), gone
 
 
-def test_last_active_is_only_claimed_when_it_is_a_fact(view):
-    """Windows disables last-access updates by default.
+def test_the_header_makes_no_claim_about_use(view):
+    """The date is when files last changed, and it is called that.
 
-    Measured on the reporting machine: fsutil reports DisableLastAccess=1 and
-    82% of entities have an access time within a day of their modification
-    time, median gap 0.0 days. Printing "last active" regardless dresses the
-    modification date up as something it is not.
+    "Last active" came from the access time, which Windows does not keep by
+    default and which a backup or a virus scan moves as well.
     """
-    same = _entity("C:/x/a", "A", modified=1_760_000_000.0,
-                   accessed=1_760_000_050.0, last_access="Oct 9")
-    assert "last active" not in _panel(view, same)._scale_lbl.text()
-
     later = _entity("C:/x/b", "B", modified=1_700_000_000.0,
                     accessed=1_760_000_000.0, last_access="Oct 9")
-    assert "last active" in _panel(view, later)._scale_lbl.text()
+    text = _panel(view, later)._scale_lbl.text()
+    assert "active" not in text and "Oct 9" not in text and "updated" in text
 
 
 # ── what is inside, on the page ───────────────────────────────────
@@ -102,10 +97,9 @@ def test_a_file_collection_lists_its_files_without_a_tab(view, tmp_path):
 
     panel = _panel(view, entity)
     assert not panel._contents_section.isHidden()
-    # The heading names the action now, not the shape of the list. The files
-    # really are what gets recycled, and no root row appears — a bucket takes
-    # the files it names and the folder they sit in stays.
-    assert panel._contents_title.text() == "WILL BE MOVED TO RECYCLE BIN"
+    # No root row appears — a bucket takes the files it names and the folder
+    # they sit in stays.
+    assert panel._contents_title.text() == "FILES"
     assert {r._name.text() for r in _rows(panel)} == {"big.zip", "small.zip"}
 
 
@@ -127,10 +121,7 @@ def test_the_folder_summary_arrives_without_being_asked(view, tmp_path):
     worker.wait(4000)
     QCoreApplication.processEvents()
 
-    # "CONTENTS" until the panel started saying what pressing the button
-    # does. The rows below it are unchanged, which is what this test is
-    # actually about.
-    assert panel._contents_title.text() == "WILL BE MOVED TO RECYCLE BIN"
+    assert panel._contents_title.text() == "CONTENTS"
     assert "Installed games" in {r._name.text() for r in _rows(panel)}
 
 

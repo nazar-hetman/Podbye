@@ -58,7 +58,7 @@ def _version_resource():
 
     Every value comes from a file that already holds it - the version from
     app/version.py (through tools/release_version.py, as the installer gets
-    it), the copyright from LICENSE - so the resource adds no copy to bump.
+    it), the copyright from there too - so the resource adds no copy to bump.
     """
     import importlib.util
     import re
@@ -74,9 +74,8 @@ def _version_resource():
     # The fixed part holds four numbers only; the pre-release label is in the
     # string fields, which are what Windows displays.
     numbers = tuple(int(n) for n in version.split("-", 1)[0].split(".")) + (0,)
-    with open("LICENSE", encoding="utf-8") as fh:
-        copyright_ = next(line.strip() for line in fh
-                          if re.match(r"Copyright \(c\) ", line))
+    with open(os.path.join("app", "version.py"), encoding="utf-8") as fh:
+        copyright_ = re.search(r'^COPYRIGHT = "([^"]+)"', fh.read(), re.M).group(1)
     strings = [
         StringStruct("CompanyName", "Nazar Hetman"),
         StringStruct("FileDescription", "Podbye"),
@@ -120,7 +119,15 @@ a = Analysis(
 # It is part of qtbase, so it adds no library and no licence.
 _plugins = {"qwindows.dll", "qsvg.dll", "qsvgicon.dll", "qmodernwindowsstyle.dll",
             "qico.dll"}
-_qt_dlls = {"qt6core.dll", "qt6gui.dll", "qt6widgets.dll", "qt6svg.dll"}
+#
+# qt6network.dll carries only the local pipe app/single_instance.py uses to
+# bring an open Podbye forward (QLocalServer/QLocalSocket, same Windows user
+# only). It is part of qtbase, so its notices and source are already shipped.
+# Its plugins stay out: without a TLS backend ("tls") Qt cannot open an
+# encrypted connection, and without "networkinformation" it does not watch
+# the network. Podbye's own network use is the local AI client, in Python.
+_qt_dlls = {"qt6core.dll", "qt6gui.dll", "qt6widgets.dll", "qt6svg.dll",
+            "qt6network.dll"}
 a.binaries = [entry for entry in a.binaries
               if ("/plugins/" not in entry[0].replace("\\", "/").lower()
                   or os.path.basename(entry[0].replace("/", os.sep)).lower() in _plugins)

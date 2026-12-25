@@ -146,17 +146,18 @@ def tr(key: str, **kwargs) -> str:
     return text
 
 
-def tr_count(key: str, count: int | float, **kwargs) -> str:
+def tr_count(key: str, count: int | float, /, *, singular: str = "", **kwargs) -> str:
     """Translate a count-bearing template, using a locale's singular form.
 
     Locale entries may add ``.__one`` beside an existing plural template when
     English's ``item(s)`` shape cannot produce natural grammar.  Locales that
     do not need or provide the alternate form continue to use ``key``.
+    English callers can supply a singular template directly.
     """
     code = LANGUAGES.get(_lang, "en")
     text = ""
-    if code != "en" and count == 1:
-        text = _load(code).get(f"{key}.__one", "")
+    if count == 1:
+        text = singular if code == "en" else _load(code).get(f"{key}.__one", "")
     if not text:
         text = _load(code).get(key, key) if code != "en" else key
     if kwargs:
@@ -177,11 +178,18 @@ QT_BUTTON_KEYS: dict[str, str] = {
     "Close": "Close",
 }
 
+_QT_DETAILS_KEYS = {
+    "Show Details...": "Show Details…",
+    "Hide Details...": "Hide Details…",
+    "Show Details…": "Show Details…",
+    "Hide Details…": "Hide Details…",
+}
+
 
 def qt_button_text(source: str) -> str | None:
     """The active language's text for one of Qt's standard buttons, or None
     to let Qt keep its own (English, or no translation available)."""
-    key = QT_BUTTON_KEYS.get(source)
+    key = QT_BUTTON_KEYS.get(source) or _QT_DETAILS_KEYS.get(source)
     if not key or LANGUAGES.get(_lang, "en") == "en":
         return None
     text = tr(key)
@@ -202,9 +210,10 @@ def install_qt_button_translator(app) -> None:
     class _ButtonTranslator(QTranslator):
         def translate(self, context, source, disambiguation=None, n=-1):
             # None, not "": Qt treats an empty string as the translation.
-            if context != "QPlatformTheme":
-                return None
-            return qt_button_text(source)
+            if (context == "QPlatformTheme"
+                    or (context == "QMessageBox" and source in _QT_DETAILS_KEYS)):
+                return qt_button_text(source)
+            return None
 
         def isEmpty(self):
             return False

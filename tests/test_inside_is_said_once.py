@@ -24,9 +24,7 @@ its real numbers. Dropping the repeated rows individually was rejected - they
 are usually the biggest thing in the folder, and a breakdown that omits 400 of
 405 MB is not shorter, it is wrong.
 """
-import tempfile
 import time
-from pathlib import Path
 
 import pytest
 
@@ -115,9 +113,9 @@ def _view(qapp, root, entities):
 
 
 @pytest.fixture
-def shallow(qapp):
+def shallow(qapp, tmp_path):
     """A container whose children sit directly inside it."""
-    root = Path(tempfile.mkdtemp()) / "VendorApp"
+    root = tmp_path / "VendorApp"
     for name, size in (("ProjectA", 4000), ("ProjectB", 2500)):
         (root / name / "src").mkdir(parents=True)
         (root / name / "src" / "big.bin").write_bytes(b"x" * size)
@@ -134,9 +132,9 @@ def shallow(qapp):
 
 
 @pytest.fixture
-def deep(qapp):
+def deep(qapp, tmp_path):
     """A container whose child entities are buried several levels down."""
-    root = Path(tempfile.mkdtemp()) / "Nsight"
+    root = tmp_path / "Nsight"
     for host in ("target-windows-x64", "host-windows-x64"):
         d = root / host / "python" / "Lib" / "venv"
         d.mkdir(parents=True)
@@ -202,12 +200,11 @@ def test_the_section_goes_away_rather_than_lying_about_the_size(shallow):
     assert not shallow._detail_widget._contents_section.isVisibleTo(shallow)
 
 
-def test_a_breakdown_that_says_something_new_still_appears(deep):
-    """The children are five levels down, so the top-level split is not a
-    repeat of anything."""
-    assert deep._detail_widget._contents_section.isVisibleTo(deep)
-    assert sorted(_section_rows(deep)) == ["host-windows-x64",
-                                           "target-windows-x64"]
+def test_a_group_never_measures_the_folder_its_parts_share(deep):
+    """It did, and put a second total under the first: Google read 4.5 GB in 31
+    parts and then "Chrome 6.7 GB", which was mostly the browser profile."""
+    assert not deep._detail_widget._contents_section.isVisibleTo(deep)
+    assert _section_rows(deep) == []
 
 
 def test_a_page_with_no_parts_suppresses_nothing(qapp):
@@ -235,4 +232,5 @@ def test_the_two_sections_are_different_questions(shallow):
 def test_the_selected_part_still_gets_its_own_breakdown(deep):
     """Suppression is about repetition, not about hiding the section: when it
     has something of its own to say it says it, under its own heading."""
+    _select_part(deep, "Nsight")
     assert deep._detail_widget._contents_title.text() == "CONTENTS"

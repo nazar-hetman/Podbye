@@ -20,3 +20,20 @@ def test_the_session_fallback_is_also_temporary(monkeypatch):
     monkeypatch.undo()
     root = os.path.normcase(os.path.realpath(os.environ["APPDATA"]))
     assert "podbye-test-profile-" in root
+
+
+def test_no_test_leaves_a_temporary_folder_behind():
+    """tmp_path is cleaned up by pytest; tempfile.mkdtemp() by nobody.
+
+    Two modules used it without removing anything, and 28 folders a run piled
+    up in the developer's Temp until a scan listed them as findings.
+    """
+    here = os.path.dirname(__file__)
+    left = []
+    for name in sorted(os.listdir(here)):
+        if name.startswith("test_") and name.endswith(".py"):
+            with open(os.path.join(here, name), encoding="utf-8") as handle:
+                source = handle.read()
+            if "mkdtemp" + "(" in source and "rmtree(" not in source:
+                left.append(name)
+    assert left == []

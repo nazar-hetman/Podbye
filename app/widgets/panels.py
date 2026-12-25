@@ -49,6 +49,18 @@ def apply_tactical_label(
     )
 
 
+def apply_section_header(label: QLabel) -> None:
+    """A section heading inside a detail panel: WHY, WHAT WILL HAPPEN.
+
+    The tactical style at 8px was the smallest, faintest text on the page and
+    it carried the structure. #Dim supplies the palette's readable secondary
+    colour and follows a theme change on its own.
+    """
+    label.setObjectName("Dim")
+    label.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px; "
+                        "font-weight: 700; letter-spacing: 1px;")
+
+
 def meta_caption(text: str = "") -> QLabel:
     """The muted "// 12 visible" caption that sits beside a section title.
 

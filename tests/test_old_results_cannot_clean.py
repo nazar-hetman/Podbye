@@ -3,9 +3,9 @@
 A saved session carries every row's risk and actionability as they were when
 it was scanned. Reopened from History, those rows are offered for cleanup
 exactly as saved - so the classifier fix that stopped D:/Temp and Blog being
-called Safe would not protect anyone reopening a scan made before it. And a
-session reopened days later recycles whole folders whose contents may have
-changed since anything looked at them.
+called Safe would not protect anyone reopening a scan made before it. And in a
+session reopened days later, files may have changed since anything looked at
+them.
 
 Sessions now record the classifier version that produced them. Cleanup from
 results made by an older classifier is refused with a request to scan again,
@@ -114,6 +114,8 @@ def dialogs(monkeypatch):
     from app.screens import findings_dashboard as fd
 
     class _Dialog:
+        for_good, pick_files = (), None
+
         def __init__(self, **kw):
             opened.append(kw)
 
@@ -136,6 +138,14 @@ class _Screen:
     def __init__(self, state):
         self._scan_state = state
         state.session_context = self._session_context = ("test", 1)
+
+    @staticmethod
+    def _fits_the_bin(_items):
+        return True
+
+    @staticmethod
+    def _show_cleaned(_result, _context):
+        return False
 
 
 ITEM = [{"path": "D:/Temp", "risk": "Safe", "entity_type": "temp_folder",

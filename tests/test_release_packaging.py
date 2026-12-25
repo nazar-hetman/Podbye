@@ -5,8 +5,11 @@ and the problem only surfaces as a licensing complaint or a user installing
 something labelled with the wrong version. These are cheap to check and
 expensive to notice any other way.
 """
+import os
 import pathlib
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -57,11 +60,23 @@ def test_every_required_licence_text_is_present(name):
 
 
 def test_the_project_licence_is_present_and_names_its_terms():
-    licence = _read("LICENSE")
-    assert "PolyForm Noncommercial License 1.0.0" in licence
-    assert "Required Notice:" in licence, "the notice PolyForm asks you to carry"
-    assert "reverse engineer it for debugging modifications" in licence
-    assert "regardless of commercial purpose" in licence
+    """The unchanged GPL text, and "or later" wherever Podbye states its terms:
+    the text itself cannot say which versions apply."""
+    assert _read("LICENSE") == _read("licenses/GPL-3.0.txt")
+    assert "GPL-3.0-or-later" in _read("README.md")
+    for name in ("README.md", "installer/Readme-before-install.txt",
+                 "CONTRIBUTING.md", "THIRD-PARTY-NOTICES.md",
+                 "DEPENDENCY-SOURCES.md", "app/screens/settings.py"):
+        said = " ".join(_read(name).replace('"', " ").split())
+        assert re.search(r"version 3(\]\(LICENSE\))? or (\(at your option\) )?"
+                         r"(any )?later", said), name
+
+
+def test_nothing_shipped_still_names_the_old_terms():
+    for name in ("installer/Readme-before-install.txt", "CONTRIBUTING.md",
+                 "THIRD-PARTY-NOTICES.md", "DEPENDENCY-SOURCES.md", "LICENSE"):
+        assert not re.search(r"polyform|non-?commercial (use|purpose|terms)",
+                             _read(name), re.I), name
 
 
 # ── version drift ─────────────────────────────────────────────────
@@ -185,13 +200,15 @@ def test_setup_tells_the_shell_to_drop_cached_icons():
 
 def test_the_version_resources_carry_the_project_copyright():
     """Podbye.exe and the setup program both carry a version resource; the
-    exe's copyright is read from LICENSE, the installer's is a copy that must
-    stay equal to it."""
+    exe's copyright is read from app/version.py, the installer's is a copy that
+    must stay equal to it."""
     spec = _read("podbye.spec")
     assert "version=_version_resource()" in spec
     iss = _read("installer/Podbye.iss")
     copyright_ = re.search(r'#define\s+AppCopyright\s+"([^"]+)"', iss).group(1)
-    assert copyright_ in _read("LICENSE").splitlines()
+    from app.version import COPYRIGHT
+    assert copyright_ == COPYRIGHT
+    assert '"version.py"' in spec and "COPYRIGHT" in spec
     for key in ("VersionInfoVersion", "VersionInfoTextVersion",
                 "VersionInfoProductName", "VersionInfoDescription",
                 "VersionInfoCompany", "VersionInfoCopyright"):
@@ -288,3 +305,100 @@ def test_the_release_workflow_checks_licence_compliance():
     assert "dependency-sources/*.tar.xz" in workflow
     assert "DEPENDENCY-SOURCES.md" in workflow
     assert "opengl32sw.dll" in workflow
+
+def test_ci_cannot_drop_the_destructive_tests_unnoticed():
+    """Without the variable run_tests.py left them out and still passed."""
+    env = {k: v for k, v in os.environ.items() if k != "PODBYE_DISPOSABLE_TESTS"}
+    ran = subprocess.run(
+        [sys.executable, os.path.join("tools", "run_tests.py"), "--selection", "qt"],
+        cwd=ROOT, env={**env, "CI": "true"}, capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 2 and "PODBYE_DISPOSABLE_TESTS=1" in ran.stderr
+    assert "Testing" not in ran.stdout
+    assert 'PODBYE_DISPOSABLE_TESTS: "1"' in _read(".github/workflows/tests.yml")
+    # Linux: they are Windows tests.
+    assert "PODBYE_DISPOSABLE_TESTS:" not in _read(".woodpecker.yaml")
+
+
+def test_the_run_says_how_each_destructive_test_ended(tmp_path):
+    """All passed, or all left out, read the same in the log of a green job."""
+    (tmp_path / "test_some.py").write_text("""
+import os, pytest
+pytestmark = pytest.mark.destructive
+def test_good(): pass
+def test_bad(): assert False
+def test_left_out(): pytest.skip("no such drive")
+@pytest.fixture
+def broken(): raise OSError
+def test_no_setup(broken): pass
+@pytest.fixture
+def messy():
+    yield
+    raise OSError
+def test_no_teardown(messy): pass
+def test_crash(): os._exit(3)
+""", encoding="utf-8")
+    (tmp_path / "test_plain.py").write_text("def test_other(): pass", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = destructive", encoding="utf-8")
+    tools, counts = os.path.join(ROOT, "tools"), tmp_path / "counts.jsonl"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "-p", "count_destructive", str(tmp_path)], cwd=tmp_path, capture_output=True, timeout=60,
+        env={**os.environ, "PYTHONPATH": tools, "PODBYE_DESTRUCTIVE_COUNTS": str(counts)})
+    said = subprocess.run(
+        [sys.executable, "-c", "import sys, count_destructive as c; print(c.summary(*sys.argv[1:]))",
+         str(counts), "qt"], cwd=tools, capture_output=True, text=True, timeout=60).stdout
+
+    lines = said.splitlines()
+    assert lines[0] == ("Destructive tests (qt): 6 selected, 1 passed, 3 failed, "
+                        "1 skipped, 1 not finished")
+    assert [line.split("::")[1] for line in lines[1:]] == [
+        "test_bad", "test_crash", "test_left_out (Skipped: no such drive)",
+        "test_no_setup", "test_no_teardown"]
+    runner = _read("tools/run_tests.py")
+    assert '"-p", "count_destructive"' in runner and "count_destructive.summary(" in runner
+
+
+# ── Qt Network: shipped for the local single-instance pipe only ──────────
+
+def _workflow_qt_allowlist() -> set[str]:
+    workflow = _read(".github/workflows/release.yml")
+    line = re.search(r"\$qt\.Name \| Where-Object \{ \$_ -notin @\(([^)]*)\)", workflow).group(1)
+    return {name.lower() for name in re.findall(r"'([^']+)'", line)}
+
+
+def test_the_spec_and_the_release_check_name_the_same_qt_libraries():
+    """The release check is the gate that stops an unreviewed Qt module from
+    shipping; it must accept exactly what the spec keeps."""
+    assert _workflow_qt_allowlist() == {n.lower() for n in _spec_set("_qt_dlls")}
+    assert "qt6network.dll" in _spec_set("_qt_dlls")
+
+
+def test_qt_networks_plugins_stay_out_of_the_build():
+    """Without the TLS backend Qt cannot open an encrypted connection, and
+    without network information it does not watch the network."""
+    plugins = {n.lower() for n in _spec_set("_plugins")}
+    assert not {"qschannelbackend.dll", "qopensslbackend.dll", "qcertonlybackend.dll",
+                "qnetworklistmanager.dll"} & plugins
+    workflow = _read(".github/workflows/release.yml")
+    assert "@('tls', 'networkinformation')" in workflow
+
+
+def test_podbye_uses_qt_network_only_for_a_same_user_local_pipe():
+    """Podbye's privacy promise: its only network client is the local AI
+    client. Qt Network may carry the single-instance pipe and nothing else."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "app"
+    users = {}
+    for path in root.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "QtNetwork" in text:
+            users[path.relative_to(root).as_posix()] = text
+    assert set(users) == {"single_instance.py"}
+    text = users["single_instance.py"]
+    imported = set(re.findall(r"from PySide6\.QtNetwork import ([\w, ]+)", text))
+    assert {name.strip() for group in imported for name in group.split(",")} \
+        == {"QLocalServer", "QLocalSocket"}
+    assert "UserAccessOption" in text
+    for name in ("QNetworkAccessManager", "QTcpSocket", "QUdpSocket", "QSslSocket",
+                 "QHostInfo", "QNetworkInformation", "QDnsLookup", "QTcpServer"):
+        assert name not in text

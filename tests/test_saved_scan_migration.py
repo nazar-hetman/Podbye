@@ -143,9 +143,13 @@ def test_migration_keeps_identity_and_does_not_touch_the_saved_data(monkeypatch)
 def test_duplicate_groups_are_left_as_a_live_scan_leaves_them():
     from app.models.smart_entity import SmartEntity
     dup = SmartEntity(path="C:/Program Files/App/a.dll", name="a.dll · 2 copies",
-                      entity_type="duplicate_group", risk="Optional")
+                      entity_type="duplicate_group", risk="Optional",
+                      duplicate_locations=[{"path": "C:/Program Files/App/a.dll"},
+                                           {"path": "C:/Program Files/App/b/a.dll"}],
+                      removable_duplicate_paths=["C:/Program Files/App/b/a.dll"])
+    before = dup.to_dict()
     assert entity_detector.migrate_saved_verdicts(3, [dup], []) == 0
-    assert dup.risk == "Optional"
+    assert dup.to_dict() == before
 
 
 @pytest.mark.parametrize("version", [1, 2])

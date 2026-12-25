@@ -13,6 +13,7 @@ import pytest
 
 from PySide6.QtCore import QCoreApplication, QEvent
 
+from app.models.item_key import item_key
 from app.models.entity_contents import (
     MODE_ITEMS, child_entities, items_summary,
 )
@@ -197,24 +198,24 @@ def test_an_item_row_offers_no_checkbox(view):
 
 def test_clicking_an_item_inspects_it(view):
     view.select_by_path(WORKSPACE["path"])
-    _rows(_panel(view))[0].clicked.emit(ATLAS["path"])
+    _rows(_panel(view))[0].clicked.emit(item_key(_ui(ATLAS)))
     panel = _panel(view)
     assert panel._current_entity["path"] == ATLAS["path"]
-    assert view._inspected_path == ATLAS["path"]
+    assert view._inspected_key == item_key(_ui(ATLAS))
 
 
 def test_drilling_in_shows_the_way_back(view):
     view.select_by_path(WORKSPACE["path"])
     panel = _panel(view)
     assert panel._crumb_btn.isHidden()
-    view._drill_into(ATLAS["path"])
+    view._drill_into(item_key(_ui(ATLAS)))
     assert not panel._crumb_btn.isHidden()
     assert "Projects" in panel._crumb_btn.text()
 
 
 def test_the_way_back_goes_back(view):
     view.select_by_path(WORKSPACE["path"])
-    view._drill_into(ATLAS["path"])
+    view._drill_into(item_key(_ui(ATLAS)))
     _panel(view)._crumb_btn.click()
     assert _panel(view)._current_entity["path"] == WORKSPACE["path"]
     assert _panel(view)._crumb_btn.isHidden()
@@ -222,19 +223,19 @@ def test_the_way_back_goes_back(view):
 
 def test_the_trail_grows_and_shrinks_one_level_at_a_time(view):
     view.select_by_path(WORKSPACE["path"])
-    view._drill_into(ATLAS["path"])
-    view._drill_into(NODE_MODULES["path"])
+    view._drill_into(item_key(_ui(ATLAS)))
+    view._drill_into(item_key(_ui(NODE_MODULES)))
     assert view._trail_names() == ["Projects", "Atlas"]
     view._drill_back()
-    assert view._inspected_path == ATLAS["path"]
+    assert view._inspected_key == item_key(_ui(ATLAS))
     view._drill_back()
-    assert view._inspected_path == WORKSPACE["path"]
+    assert view._inspected_key == item_key(_ui(WORKSPACE))
     assert view._inspect_trail == []
 
 
 def test_selecting_something_else_leaves_the_drill(view):
     view.select_by_path(WORKSPACE["path"])
-    view._drill_into(ATLAS["path"])
+    view._drill_into(item_key(_ui(ATLAS)))
     view.select_by_path(ANSOMATIC["path"])
     assert view._inspect_trail == []
     assert _panel(view)._crumb_btn.isHidden()
@@ -244,16 +245,16 @@ def test_drilling_only_ever_reaches_a_finding(view):
     """Not a file browser. A path that is not an entity does nothing."""
     view.select_by_path(WORKSPACE["path"])
     view._drill_into("E:/Work/Projects/Atlas/app/main.py")
-    assert view._inspected_path == WORKSPACE["path"]
+    assert view._inspected_key == item_key(_ui(WORKSPACE))
     assert view._inspect_trail == []
 
 
 def test_the_tick_follows_the_inspector_down(view):
     """Armed inside Focus means Focus is armed, not the workspace."""
     view.select_by_path(WORKSPACE["path"])
-    view._drill_into(ATLAS["path"])
+    view._drill_into(item_key(_ui(ATLAS)))
     panel = _panel(view)
-    view._arm_path(ATLAS["path"], True)
+    view._arm_item(item_key(_ui(ATLAS)), True)
     view._sync_inspector_arm()
     assert panel._check_btn.isChecked()
     armed = {e["path"] for e in view._model.checked_entities()}
@@ -279,7 +280,7 @@ def test_drilling_into_something_empty_does_not_leave_the_last_list_behind(view)
     view.select_by_path(WORKSPACE["path"])
     assert _rows(_panel(view)), "the workspace has items to leave behind"
 
-    view._drill_into(ANSOMATIC["path"])
+    view._drill_into(item_key(_ui(ANSOMATIC)))
     panel = _panel(view)
     assert panel._contents_title.text() == ""
     assert panel._contents_meta.text() == ""

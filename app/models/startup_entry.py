@@ -1,7 +1,7 @@
 """StartupEntry model — a single Windows startup program entry."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -27,7 +27,7 @@ class StartupEntry:
     impact: str                 # Human-readable startup role / effect
     product_name: str = ""
     recommendation: str = ""
-    explanation_fallback: str = ""
+    explanation_fallback: str = ""     # empty: startup_detector.explain_entry()
 
     # mtime of the resolved executable, 0.0 when it could not be read (missing
     # target, permission denied). A startup entry pointing at a binary nothing
@@ -43,6 +43,11 @@ class StartupEntry:
     # pattern-matching on reason text.
     system_managed: bool = False
 
+    # Set when a shortcut's program or arguments could not be read: a digest of
+    # the file. The command is then not the whole story, so an edited shortcut
+    # must not pass for the one that was looked at.
+    unread: str = ""
+
     # AI fields
     # "unconfigured" is not a failure: no model is chosen, so nothing was
     # asked. Kept apart from "disabled" (startup AI switched off) and from
@@ -51,11 +56,25 @@ class StartupEntry:
     ai_status: str = "none"     # none | pending | analyzing | ready | failed | disabled | unconfigured
     ai_explanation: str = ""
     ai_error: str = ""
+    ai_language: str = ""
+    # The detailed answer, kept beside the quick one; see app/models/ai_answers.py.
+    ai_detailed: dict = field(default_factory=dict)
 
     @property
     def key(self) -> str:
         """Stable dedup key."""
         return f"{self.source}|{self.name.lower()}"
+
+    @property
+    def identity(self) -> tuple:
+        """What has to match before anything said or done about one reading of
+        this entry may be carried to another: same registration, same program.
+
+        ``key`` names the registration. An installer can put another program
+        behind it, and an answer or a switch meant for the old one must not
+        reach the new one. The command holds the arguments, also a shortcut's.
+        """
+        return self.key, self.command, self.path, self.unread
 
     @property
     def status_label(self) -> str:

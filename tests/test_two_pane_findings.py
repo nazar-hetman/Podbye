@@ -14,12 +14,16 @@ The single list was reported as an unfinished feature, in four parts:
 * *"we are grouping up items and it can be unclear for the user what exactly
   he is deleting"*.
 
-So arming moved off the left pane entirely. A **thing** (an app, a folder, a
-group of both) is a place to look and carries no checkbox; a **part** is a
-concrete thing on disk and is the only unit that can be armed. Every thing
-states how much of itself is armed, so nothing can be selected out of sight.
+So arming moved off the left pane entirely, and then nothing on the left said
+how to select anything: you opened each item and found a box beside its title.
+
+A **thing** (an app, a folder, a group of both) now has a box again, without
+the old fault. It shows a dash while only some of the thing is ticked, says how
+many beside it, and ticking a group opens it, so nothing is selected out of
+sight. What gets armed is still the **part**, a concrete thing on disk.
 """
 import pytest
+from PySide6.QtCore import Qt
 
 from PySide6.QtCore import QCoreApplication, QEvent
 
@@ -89,14 +93,46 @@ def test_a_lone_folder_is_a_thing_with_one_part(view):
     assert len(_thing(view, "holiday-photos")["parts"]) == 1
 
 
-def test_nothing_on_the_left_can_be_armed(view):
-    """The left pane carries no checkbox at all — that is the redesign."""
-    view.set_category("Cache & Temp", APP_PARTS + [LONE])
-    view._select_thing(_thing(view, "Contoso")["key"])
-    box = type(_live(_parts_pool(view))[0]._check_btn)
+def test_a_row_has_a_box_only_where_it_can_be_ticked(view):
+    locked = dict(LONE, path="C:/Windows/locked", name="locked", risk="Protected",
+                  actionability="protected")
+    view.set_category("Cache & Temp", APP_PARTS + [LONE, locked])
+    boxes = {r.thing()["name"]: not r._check.isHidden() for r in _live(view._row_pool)}
+    assert boxes == {"Contoso": True, "holiday-photos": True, "locked": False}
 
-    for row in _live(view._row_pool):
-        assert not row.findChildren(box)
+
+def test_the_box_on_a_group_shows_none_some_and_all(view):
+    """A collapsed group once could not say how much of it was ticked."""
+    view.set_category("Cache & Temp", APP_PARTS + [LONE])
+    row = next(r for r in _live(view._row_pool) if r.thing()["name"] == "Contoso")
+    assert row._check.checkState() == Qt.Unchecked
+    view._set_checked_state(row.thing()["rows"][0], True)
+    assert row._check.checkState() == Qt.PartiallyChecked
+    row._check.click()
+    assert row._check.checkState() == Qt.Checked
+    assert len(view._model.checked_entities()) == len(APP_PARTS)
+    row._check.click()
+    assert row._check.checkState() == Qt.Unchecked
+    assert view._model.checked_entities() == []
+
+
+def test_ticking_a_group_puts_what_was_ticked_on_screen(view):
+    view.set_category("Cache & Temp", APP_PARTS + [LONE])
+    view._select_thing(_thing(view, "holiday-photos")["key"])
+    next(r for r in _live(view._row_pool)
+         if r.thing()["name"] == "Contoso")._check.click()
+    assert view._current_thing()["name"] == "Contoso"
+
+
+def test_an_item_is_ticked_in_one_place(view):
+    """On its row. The panel has a box only for what has no row of its own."""
+    view.set_category("Cache & Temp", APP_PARTS + [LONE])
+    panel = view._detail_widget
+    view._select_thing(_thing(view, "holiday-photos")["key"])
+    assert panel._check_btn.isHidden()
+    view._select_thing(_thing(view, "Contoso")["key"])
+    view._select_source_row(_thing(view, "Contoso")["rows"][0])
+    assert not panel._check_btn.isHidden()
 
 
 # ── the right pane is where deciding happens ──────────────────────
@@ -168,7 +204,8 @@ def test_the_button_says_how_many_it_will_arm(view):
     view.set_category("Cache & Temp", APP_PARTS + [LONE])
     view._btn_select_all.setVisible(True)
     view._refresh_select_all_label()
-    assert "4" in view._btn_select_all.text()
+    safe = [e for e in APP_PARTS + [LONE] if e["risk"] == "Safe"]
+    assert str(len(safe)) in view._btn_select_all.text()
 
 
 # ── switching things keeps the panes in step ──────────────────────

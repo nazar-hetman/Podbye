@@ -5,6 +5,7 @@ per test module duplicated boilerplate and previously let a plain
 QCoreApplication clash with a QApplication (a hard crash, exit code 9,
 depending on module collection order). Create exactly one, once, here.
 """
+import gc
 import os
 
 # Must be set before any QApplication is constructed.
@@ -16,6 +17,47 @@ import tempfile
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
+
+
+@pytest.fixture
+def recording_batch(monkeypatch):
+    """Drive the real batch adapter with an intercepted Shell in folder tests."""
+    import pythoncom
+    from win32com.shell import shell
+    from app.services import cleanup_engine as engine
+
+    class Item:
+        def __init__(self, path):
+            self.path = path
+
+        def GetDisplayName(self, _):
+            return self.path
+
+    class Operation:
+        def __init__(self):
+            self.items = []
+
+        def SetOperationFlags(self, flags):
+            assert flags & 0x80000 and flags & 0x100000
+
+        def DeleteItem(self, item, sink):
+            self.items.append((item, sink))
+
+        def PerformOperations(self):
+            for item, sink in self.items:
+                sink.PreDeleteItem(0x282, item)
+                assert engine._recycle_one(item.path) is None
+                # The receipt must carry a real identity (path -> lstat) so
+                # the batch's identity check can confirm it.
+                sink.PostDeleteItem(0x282, item, 0x270008, item)
+
+        def GetAnyOperationsAborted(self):
+            return False
+
+    monkeypatch.setattr(pythoncom, "CoCreateInstance", lambda *_: Operation())
+    monkeypatch.setattr(pythoncom, "WrapObject", lambda sink, *_: sink)
+    monkeypatch.setattr(shell, "SHCreateItemFromParsingName", lambda path, *_: Item(path))
+    monkeypatch.setattr(engine, "_recycle_one", lambda *_: pytest.fail("unexpected file"))
 
 
 # The per-test fixture below redirects the profile only while a test runs.
@@ -42,6 +84,41 @@ def pytest_configure(config):
 def pytest_unconfigure(config):
     if _session_profile_root:
         shutil.rmtree(_session_profile_root, ignore_errors=True)
+
+
+# pytest keeps the temporary folders of the last three runs, and of every run
+# that was killed. A scan of the developer's disk found 60 "installed games" in
+# them, all from tests/test_entity_contents.py. A passing test now takes its
+# folder with it, and a run without failures takes everything.
+#
+# Not pytest's own "tmp_path_retention_policy = failed": that deletes while the
+# test's monkeypatches are still in place, and two tests replace os.scandir and
+# os.lstat.
+_PASSED = pytest.StashKey[bool]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.when == "call":
+        item.stash[_PASSED] = report.passed
+    return report
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item):
+    folder = (getattr(item, "funcargs", None) or {}).get("tmp_path")
+    result = yield
+    if folder is not None and item.stash.get(_PASSED, False):
+        shutil.rmtree(folder, ignore_errors=True)
+    return result
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _a_clean_run_leaves_nothing(request, tmp_path_factory):
+    yield
+    if not request.session.testsfailed and not request.config.option.basetemp:
+        shutil.rmtree(tmp_path_factory.getbasetemp(), ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
@@ -73,6 +150,110 @@ def _never_touch_the_real_session_store(tmp_path_factory, monkeypatch):
     reset_for_tests()
     yield
     reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _fixtures_live_on_a_qualified_filesystem(monkeypatch):
+    """Report NTFS for every path, so cleanup tests do not depend on where
+    pytest's temporary folders happen to live.
+
+    Cleanup refuses volumes whose file system is not qualified (T0). Fixtures
+    sit under the user's temp folder, which can be a ReFS Dev Drive or an
+    exFAT disk; there every cleanup test would fail for a reason it is not
+    about. tests/test_unsupported_filesystem.py overrides this and also
+    exercises the real lookup.
+    """
+    from app.services import recycle_bin
+    monkeypatch.setattr(recycle_bin, "volume_filesystem", lambda _path: "NTFS")
+    monkeypatch.setattr(recycle_bin, "drive_kind", lambda _path: 3)     # fixed
+
+
+@pytest.fixture(autouse=True)
+def _invented_paths_count_as_there(request, monkeypatch):
+    """Findings asks whether what it lists is still on disk.
+
+    Nearly every fixture path is invented, so all of them would be marked
+    "not found" the moment a background thread got round to it. The tests of
+    that check ask for the fixture ``real_presence``.
+    """
+    if "real_presence" not in request.fixturenames:
+        from app.state.scan_state import ScanState
+        monkeypatch.setattr(ScanState, "look_for_missing", lambda self, keys=None: None)
+
+
+@pytest.fixture
+def real_presence():
+    """Let results be checked against the disk in this test."""
+
+
+def _local_ai_ports():
+    from urllib.parse import urlsplit
+    from app.services.ollama_client import LOCAL_CANDIDATE_ENDPOINTS
+    return frozenset(urlsplit(ep).port for ep in LOCAL_CANDIDATE_ENDPOINTS)
+
+
+def _is_loopback(host) -> bool:
+    host = str(host).strip("[]").lower()
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
+@pytest.fixture(autouse=True)
+def _the_panel_does_not_read_this_machines_recycle_bin(monkeypatch):
+    """The detail panel asks how much the drive's Recycle Bin can hold.
+
+    That is a registry setting of whoever runs the tests, so a developer with
+    a small or disabled bin would see different buttons. Only the panel's own
+    lookup is replaced; cleanup keeps asking the real one.
+    tests/test_detail_actions.py sets the answer it needs.
+    """
+    from types import SimpleNamespace
+    from app.models import detail_actions
+    monkeypatch.setattr(
+        detail_actions, "_policy",
+        lambda _path: SimpleNamespace(max_bytes=1 << 60, refuses=lambda _size: ""))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_local_ai_server():
+    """Refuse connections to the ports real local AI runtimes listen on.
+
+    The Settings screen probes this machine for Ollama, LM Studio and the like
+    as soon as it opens. With LM Studio running on the developer's machine, a
+    language test failed: the probe found it, saved the endpoint, and that save
+    re-applied the stored language. Ports nothing listens on also cost time:
+    on Windows a loopback connection to them can wait for its full timeout.
+
+    Each such connection is refused at once, as if nothing were running.
+    Tests that need a server start their own on a port the OS assigns
+    (ThreadingHTTPServer(("127.0.0.1", 0), ...)), which this never touches;
+    tests that stub the probe (oc._port_is_open, urlopen) are unaffected.
+
+    Session-wide, not per test: the probe runs on daemon threads that can
+    outlive the test that opened the screen, and a per-test patch let them
+    reach the real ports once it was undone.
+    """
+    import errno
+    import socket
+    ports = _local_ai_ports()
+    real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
+
+    def blocked(address):
+        return (isinstance(address, tuple) and len(address) >= 2
+                and address[1] in ports and _is_loopback(address[0]))
+
+    def connect(self, address):
+        if blocked(address):
+            raise ConnectionRefusedError(
+                errno.ECONNREFUSED, "test run: no real local AI server")
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        return errno.ECONNREFUSED if blocked(address) else real_connect_ex(self, address)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket.socket, "connect", connect)
+        patch.setattr(socket.socket, "connect_ex", connect_ex)
+        yield
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -110,7 +291,7 @@ def qapp():
 
 
 @pytest.fixture(autouse=True)
-def _drain_deferred_deletes(qapp):
+def _drain_deferred_deletes(qapp, request):
     """Actually destroy the widgets each test built.
 
     deleteLater() only *posts* a DeferredDelete event, and Qt holds those back
@@ -140,6 +321,18 @@ def _drain_deferred_deletes(qapp):
                     pass
         qapp.processEvents()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        # Then free what the test left in reference cycles, here rather than
+        # whenever the collector next runs. Tests build their own ScanState
+        # (a QObject with two QTimers, no parent) and connect widgets to it;
+        # collected in the middle of a later test's processEvents(), a timer
+        # was destroyed while being dispatched: an access violation that
+        # took down a whole batch at random. The app makes one ScanState,
+        # owned by its main window for the session, so it never meets this.
+        # Only tests that can build widgets run the event loop; elsewhere a
+        # collection costs time (~50 ms a test) and prevents nothing.
+        if request.node.get_closest_marker("qt") is not None:
+            gc.collect()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qapp.processEvents()
     except Exception:
         # Best-effort cleanup: a widget whose C++ side vanished mid-sweep, or
@@ -235,7 +428,26 @@ def _module_can_build_widgets(path: str) -> bool:
     return cached
 
 
+# These modules move, rename or delete fixtures, exercise permanent cleanup,
+# or intentionally change files during a cleanup. test_duplicate_shutdown opens
+# and closes the real window and starts processes. Keep even targeted pytest
+# invocations safe. Mark new destructive tests with @pytest.mark.destructive.
+_DISPOSABLE_MODULES = frozenset("""
+test_a_fixed_drive_has_its_bin test_a_refused_file_stays test_bound_cleanup
+test_cleanup_beta_safeguards test_cleanup_settings_integrity
+test_duplicate_shutdown test_file_recycling test_partial_cleanup_size
+test_permanent_cancel test_permanent_retry test_recycle_never_escalates
+test_recycle_verification test_resume_frontier test_scan_cleanup_identity
+test_walkthrough_selection_safety test_what_is_no_longer_there
+""".split())
+
+
 def pytest_collection_modifyitems(items):
     for item in items:
+        if item.path.stem in _DISPOSABLE_MODULES:
+            item.add_marker(pytest.mark.destructive)
+        if (item.get_closest_marker("destructive") is not None
+                and os.environ.get("PODBYE_DISPOSABLE_TESTS") != "1"):
+            item.add_marker(pytest.mark.skip(reason="Requires a disposable test environment"))
         if _module_can_build_widgets(str(item.path)):
             item.add_marker(pytest.mark.qt)

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QPointF, QRect, QSize
+from PySide6.QtCore import Qt, QPointF, QRect, QRectF, QSize
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QLabel, QPushButton,
+                               QSizePolicy, QWidget)
 
 from app.themes.theme_manager import get_palette
 
@@ -72,8 +73,10 @@ def ask_ai_button_qss() -> str:
     border = p.get("border", "#213028")
     return (
         f"QPushButton {{ background: {soft}; color: {accent}; "
-        f"border: 1px solid {accent}; border-radius: 3px; "
-        f"padding: 3px 12px; font-size: 11px; font-weight: 600; }}"
+        f"border: 1px solid {accent}; border-radius: 2px; "
+        # Stated, or the app-wide 28px minimum makes it 36px tall.
+        f"min-height: 24px; max-height: 24px; "
+        f"padding: 0px 10px; font-size: 11px; font-weight: 600; }}"
         f"QPushButton:hover {{ background: {accent}; color: {bg}; }}"
         f"QPushButton:pressed {{ background: {accent}; color: {bg}; }}"
         f"QPushButton:disabled {{ background: transparent; color: {faint}; "
@@ -103,6 +106,72 @@ def ask_ai_quiet_qss() -> str:
         f"border-color: {accent}; }}"
         f"QPushButton:pressed {{ background: {soft}; color: {accent}; }}"
     )
+
+
+class ToggleSwitch(QPushButton):
+    """An on/off switch that shows a state it is told, not one it decides.
+
+    Clicking only asks. The caller makes the change, reads the result back and
+    calls :meth:`set_on`, so a refused change never leaves the switch lying.
+    The button text is the action ("Disable at startup"): it is not painted,
+    but it is what a screen reader and the tooltip announce.
+
+    Outlined like the app's checkboxes: the accent marks "on", never the green
+    that means Safe.
+    """
+
+    _TRACK = QSize(38, 20)
+    _SIZE = QSize(38, 28)       # taller than the track, so it is easy to hit
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._on = False
+        self.setCursor(Qt.PointingHandCursor)
+        # The app-wide button rule adds a minimum height and padding, and a
+        # stylesheet beats setFixedSize: 28px was drawn as 44.
+        self.setStyleSheet("min-height: 0px; padding: 0px; border: none; "
+                           "background: transparent;")
+        self.setFixedSize(self._SIZE)
+
+    def set_on(self, on: bool):
+        self._on = bool(on)
+        self.update()
+
+    def is_on(self) -> bool:
+        return self._on
+
+    def sizeHint(self) -> QSize:
+        # The text is announced, not drawn, so it asks for no width.
+        return QSize(self._SIZE)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def setText(self, text: str):
+        super().setText(text)
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+
+    def paintEvent(self, _event):
+        p = get_palette()
+        accent = p.get("accent", "#7cc596")
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        track = QRectF(0.75, (self.height() - self._TRACK.height()) / 2 + 0.75,
+                       self._TRACK.width() - 1.5, self._TRACK.height() - 1.5)
+        edge = (p.get("text", "#d6e2da") if self.hasFocus() else accent
+                if self._on else p.get("text_faint", "#57685e"))
+        painter.setPen(QPen(QColor(edge), 1.5))
+        painter.setBrush(QColor(p.get("accent_soft" if self._on else "bg_deep",
+                                      "#080d0a")))
+        painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
+        knob = track.height() - 8
+        left = track.right() - knob - 4 if self._on else track.left() + 4
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(accent if self._on
+                                else p.get("text_dim", "#8a9b8f")))
+        painter.drawEllipse(QRectF(left, track.top() + 4, knob, knob))
+        painter.end()
 
 
 class TacticalCheckBox(QCheckBox):
@@ -155,25 +224,32 @@ class TacticalCheckBox(QCheckBox):
         checked, enabled = self.isChecked(), self.isEnabled()
         hovered = self.underMouse()
 
-        border = p.get("border_alt", "#2b3d33")
-        fill = p.get("bg_deep", "#080d0a")
+        # Empty is an outline and nothing else. Filled with the darkest colour
+        # there is, an empty box read as a black block that was already on.
+        partial = self.checkState() == Qt.PartiallyChecked
+        checked = checked and not partial
+        border, fill = p.get("text_faint", "#57685e"), ""
         if checked:
+            border = fill = p.get("accent", "#7cc596")
+        elif partial:
             border = p.get("accent", "#7cc596")
-            fill = p.get("accent_soft", "#1b2e22")
         elif hovered:
-            border = p.get("border_hover", "#3a5648")
-            fill = p.get("panel_hover", "#1d2c25")
+            border = p.get("text", "#d6e2da")
         if not enabled:
-            border = p.get("border", "#213028")
-            fill = p.get("bg_deep", "#080d0a")
+            border, fill = p.get("border", "#213028"), ""
 
         box = self._box_rect()
         painter.setPen(QPen(QColor(border), 1))
-        painter.setBrush(QColor(fill))
+        painter.setBrush(QColor(fill) if fill else Qt.NoBrush)
         painter.drawRect(box.adjusted(1, 1, -1, -1))
 
+        if partial:
+            # Some of what this box stands for, not all of it.
+            painter.fillRect(box.adjusted(5, 8, -5, -7),
+                             QColor(p.get("accent" if enabled else "text_faint", "#7cc596")))
         if checked:
-            tick = p.get("text", "#d6e2da") if enabled else p.get("text_faint", "#57685e")
+            tick = (p.get("on_accent", "#080d0a") if enabled
+                    else p.get("text_faint", "#57685e"))
             painter.setPen(QPen(QColor(tick), 2))
             x, y = box.left(), box.top()
             painter.drawLine(x + 4, y + 9, x + 7, y + 12)

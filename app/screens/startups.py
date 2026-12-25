@@ -11,8 +11,8 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QScrollArea, QLineEdit, QSizePolicy, QTextEdit,
 )
-from PySide6.QtCore import Qt, Signal, QThread, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QRectF, QSize, Qt, Signal, QThread, QTimer
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 from app.models.risk import RISK_ORDER
 
@@ -22,10 +22,15 @@ from app.models.risk import RISK_ORDER
 # never refuse to. Everything Windows or a vendor owns is Review with a reason
 # that says so. RISK_ORDER stays as Findings' vocabulary.
 STARTUP_RISK_ORDER = tuple(r for r in RISK_ORDER if r != "Protected")
+from app.models.ai_answers import DETAILED, QUICK, is_stand_in, land, stand_in
 from app.models.startup_entry import StartupEntry
-from app.widgets.controls import (ask_ai_button_qss, ElidedLabel,
+from app.widgets.controls import (ElidedLabel, ToggleSwitch,
                                   restyle_needed, style_container)
-from app.widgets.panels import Panel, apply_tactical_label, meta_caption
+from app.widgets.detail import (BLOCK_GAP, LINE_GAP, PANEL_MARGINS, PANEL_MAX_WIDTH,
+                                AnswerBox, DetailCard, FactsRow, FlowRow, VerdictLine,
+                                style_button, text_qss)
+from app.widgets.panels import (Panel, apply_section_header,
+                                apply_tactical_label, meta_caption)
 from app.widgets.pills import Badge
 from app.themes.theme_manager import get_palette, theme_signaller
 from app.i18n import tr
@@ -97,16 +102,77 @@ def _separator() -> QFrame:
     return line
 
 
-def _state_pill_style(enabled: bool) -> str:
-    p = get_palette()
-    fg = p.get("safe", "#7cc596") if enabled else p.get("text_dim", "#8a9b8f")
-    bg = p.get("tint_bg", "#0f1914") if enabled else "transparent"
-    border = p.get("border_alt", "#2b3d33") if enabled else p.get("border", "#213028")
-    return (
-        "font-family: 'JetBrains Mono'; font-size: 9px; letter-spacing: 1px; "
-        f"padding: 2px 7px; border-radius: 2px; border: 1px solid {border}; "
-        f"color: {fg}; background: {bg};"
-    )
+def _verdict_basis(entry: StartupEntry) -> str:
+    """Whether Podbye knows what the program is, and from what.
+
+    Not a grade. Nothing measures how sure a startup verdict is, and a meter
+    here would be an invented number. The publisher itself is in the facts above.
+    """
+    return (tr("Not identified")
+            if (entry.impact or "Startup item") == "Startup item"
+            else tr("Identified by name, path or publisher"))
+
+
+def _why_title(entry: StartupEntry) -> str:
+    """What Podbye found, without the advice the stored reason ends in.
+
+    The line under the name gives the advice. "Useful convenience startup — can
+    be opened manually when needed" said it a second time.
+    """
+    from app.services.startup_detector import (
+        REMOTE_ACCESS_REASON, REMOTE_EVIDENCE_REASON, UNREAD_SHORTCUT_REASON)
+    if _target_missing(entry):
+        # "It manages a device" is about a program that is not there.
+        return tr("There is no file at this path any more.")
+    reason = entry.risk_reason or ""
+    return {
+        "Windows system component — leave managed by Windows":
+            tr("A Microsoft program that runs from the Windows folder."),
+        "Windows security component — leaving it enabled is recommended":
+            tr("Its name belongs to Windows' own protection."),
+        "Security component — disabling can reduce active protection":
+            tr("Its name belongs to a security program."),
+        "Hardware-sensitive utility — manages device or driver features":
+            tr("It manages a device or its driver."),
+        "Starts from an unusual location — verify before changing it":
+            tr("It starts from a folder where programs are not usually installed."),
+        REMOTE_ACCESS_REASON: tr("It matches a remote-access program Podbye knows."),
+        REMOTE_EVIDENCE_REASON: tr(
+            "Its name, path or command points to remote access or a VPN."),
+        UNREAD_SHORTCUT_REASON: tr(
+            "Podbye could not read everything this shortcut starts."),
+        "No publisher is named in the program file — review before changing it":
+            tr("The program file does not say who made it."),
+        "Useful convenience startup — can be opened manually when needed":
+            tr("A convenience, not something Windows needs."),
+        "Convenience utility — disabling only affects automatic launch":
+            tr("A small utility, not something Windows needs."),
+        "Purpose is not fully clear — review before changing it":
+            tr("Its name and path match no kind of program Podbye knows."),
+    }.get(reason) or tr(reason) or tr(
+        "Podbye does not have enough confidence to mark this as safe.")
+
+
+def _program_folder(entry: StartupEntry | None) -> str:
+    """The folder a detailed analysis may sample, or "" when none is the program's.
+
+    An executable sitting directly in Windows, in Program Files or in a drive
+    root shares that folder with everything else, so measuring it would
+    describe the wrong thing.
+    """
+    path = getattr(entry, "path", "") or ""
+    if not path or not os.path.isfile(path):
+        return ""
+    folder = os.path.normcase(os.path.dirname(os.path.abspath(path)))
+    windows = os.path.normcase(os.environ.get("SystemRoot", r"C:\Windows"))
+    shared = {os.path.normcase(os.environ[name]) for name in (
+        "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData",
+        "APPDATA", "LOCALAPPDATA", "USERPROFILE") if os.environ.get(name)}
+    if (folder in shared or folder == windows
+            or folder.startswith(windows + os.sep)
+            or os.path.dirname(folder) == folder):
+        return ""
+    return os.path.dirname(os.path.abspath(path))
 
 
 _HIGH_BOOT_IMPACT_ROLES = {
@@ -122,16 +188,6 @@ _HIGH_BOOT_IMPACT_ROLES = {
 def _startup_unknown_publisher(entry: StartupEntry) -> bool:
     publisher = (entry.publisher or "").strip().lower()
     return not publisher or publisher in {"unknown", "unknown publisher"}
-
-
-def _startup_high_boot_impact(entry: StartupEntry) -> bool:
-    impact = (entry.impact or "").strip()
-    impact_l = impact.lower()
-    return (
-        "high" in impact_l
-        or "heavy" in impact_l
-        or impact in _HIGH_BOOT_IMPACT_ROLES
-    )
 
 
 def _rgba(hex_color: str, alpha: int) -> str:
@@ -191,73 +247,74 @@ def _rail_tooltip(entry: StartupEntry) -> str:
     return tr(entry.impact) if entry.impact else ""
 
 
-def _startup_recommendation(entry: StartupEntry) -> tuple[str, str, str, str]:
-    """Return (status, recommendation, evidence, accent_color)."""
-    p = get_palette()
-    unknown = _startup_unknown_publisher(entry)
-    high_impact = _startup_high_boot_impact(entry)
-    accent_safe = p.get("safe", "#7cc596")
-    accent_review = p.get("review", "#d8b46a")
-    accent_risk = p.get("risk", "#d68a78")
-    accent_info = p.get("accent", "#7ab8d4")
+def _target_missing(entry: StartupEntry) -> bool:
+    """True when the program this starts is gone.
 
-    if not entry.enabled:
-        return (
-            tr("Disabled"),
-            tr("This entry is already disabled. No startup change is needed."),
-            tr(entry.risk_reason),
-            accent_info,
-        )
+    Only for a full path to a program file. A path cut short while reading an
+    unquoted command would be missing too, and would prove nothing.
+    """
+    from app.services.still_there import MISSING, look
+    path = entry.path or ""
+    return (os.path.isabs(path)
+            and os.path.splitext(path)[1].lower() in (".exe", ".com", ".bat", ".cmd", ".scr")
+            and look(path) == MISSING)
+
+
+def _what_it_does(entry: StartupEntry) -> str:
+    """Podbye's own text about the entry, for when no model has said more."""
+    if not _target_missing(entry):
+        from app.services.startup_detector import explain_entry
+        return entry.explanation_fallback or explain_entry(
+            entry.name, entry.publisher, entry.impact, entry.risk)
+    if entry.source == "scheduled_task":
+        return tr("This task was set up to run it. A task can do other things as "
+                  "well, and Podbye shows only the first program it names.")
+    return tr("This entry was set up to start it. Usually that is what a program "
+              "leaves behind when it is uninstalled or moved.")
+
+
+def _bottom_line(entry: StartupEntry) -> str:
+    """What to do about this entry, in one plain line under its name.
+
+    From Podbye's rules, like the line in Findings (app/models/bottom_line.py).
+    """
+    if _target_missing(entry):
+        if entry.source == "scheduled_task" and entry.enabled:
+            return tr("The program this task runs is no longer there. Look at the "
+                      "task in Task Scheduler before you change it.")
+        return (tr("Its program is no longer there, so this entry does nothing. "
+                   "You can turn it off.") if entry.enabled else
+                tr("Its program is no longer there, and this is already off."))
     if getattr(entry, "system_managed", False):
-        return (
-            tr("SYSTEM-MANAGED"),
-            tr("Recommendation: keep this enabled unless you are deliberately changing a security, driver, or hardware workflow."),
-            tr(entry.risk_reason) or tr("This startup entry is tied to protected system or device behavior."),
-            accent_risk,
-        )
-    if unknown and high_impact:
-        return (
-            tr("NEEDS REVIEW"),
-            tr("Recommendation: check who made this program, and consider disabling it to reduce startup load."),
-            tr("Unknown publisher plus persistent startup behavior is worth checking before you leave it enabled."),
-            accent_review,
-        )
-    if unknown:
-        return (
-            tr("NEEDS REVIEW"),
-            tr("Recommendation: review the executable path and publisher before keeping this enabled at startup."),
-            tr("The program file does not name a publisher, so Podbye cannot say who made it."),
-            accent_review,
-        )
-    if high_impact:
-        return (
-            tr("BOOT IMPACT"),
-            tr("Recommendation: consider disabling this if you do not need it immediately after sign-in."),
-            tr("This role can add background work during login: {impact}.").format(
-                impact=tr(entry.impact)),
-            accent_review,
-        )
-    if entry.risk == "Safe":
-        return (
-            tr("LOW CONCERN"),
-            tr("Recommendation: safe to disable if automatic launch is just a convenience."),
-            tr(entry.risk_reason) or tr("This appears to be a non-critical convenience startup entry."),
-            accent_safe,
-        )
-    if entry.risk == "Optional":
-        return (
-            tr("OPTIONAL AT STARTUP"),
-            tr("Recommendation: keep enabled only if you use this immediately after Windows starts."),
-            tr(entry.recommendation) or tr(entry.risk_reason)
-            or tr("Manual launch is usually enough for this item."),
-            accent_info,
-        )
-    return (
-        tr("NEEDS REVIEW"),
-        tr("Recommendation: inspect the path and purpose before changing this startup entry."),
-        tr(entry.risk_reason) or tr("Podbye does not have enough confidence to mark this as safe."),
-        accent_review,
-    )
+        return (tr("Leave this on. Windows or your hardware may need it.")
+                if entry.enabled else
+                tr("This belongs to Windows or your hardware, and it is off. Turn "
+                   "it back on if something stopped working."))
+    if entry.impact == "Remote access service":
+        return (tr("Turn this off only if you never connect to this PC remotely.")
+                if entry.enabled else
+                tr("This is off. Turn it on if you need to reach this PC from "
+                   "somewhere else."))
+    if not entry.enabled:
+        return tr("This is already off. Nothing to do.")
+    if _startup_unknown_publisher(entry):
+        return tr("Podbye cannot tell who made this. Check the file before you "
+                  "leave it on.")
+    if entry.risk in ("Safe", "Optional"):
+        if entry.impact == "Update helper":
+            return tr("You can turn this off. Its updates then wait until you "
+                      "open the program.")
+        return tr("You can turn this off and open it yourself when you need it.")
+    return tr("Podbye is not sure what this is for. Look it up before you change it.")
+
+
+def _risk_help(risk: str) -> str:
+    """What a verdict means on this screen, for the badge's tooltip."""
+    return {
+        "Safe": tr("Safe: nothing you rely on stops when this is off."),
+        "Optional": tr("Optional: a convenience. Turn it off if you do not miss it."),
+        "Review": tr("Review: find out what it is for before you change it."),
+    }.get(risk, "")
 
 
 def _clear_layout(layout):
@@ -320,10 +377,24 @@ Rules:
 - Never say "can disable" or "may affect system performance" without naming the specific feature.
 - Do not be alarmist for vendor utilities that are purely optional. \
 Clearly separate Windows-critical from vendor-convenient.
-- If this is a security component (antivirus, VPN, firewall), state that disabling \
-reduces active protection.
+- If this is an antivirus or firewall, state that disabling it reduces protection.
+- If this is a VPN or remote-access tool, state that disabling it can cut off anyone \
+who connects to this PC from elsewhere, and do not call it safe to disable.
 - Tone: practical and direct, written for a knowledgeable home user.\
 """
+
+
+def _settle(entry, status: str, error: str = ""):
+    """End a request that produced no answer. Entries lock held.
+
+    The answer it was meant to replace stays, with the reason nothing changed.
+    """
+    entry.ai_error = error
+    if entry.ai_explanation:
+        entry.ai_status = "ready"
+        entry.ai_error = "cancelled" if status == "cancelled" else error
+    else:
+        entry.ai_status = status
 
 
 class StartupAIWorker(QThread):
@@ -333,9 +404,12 @@ class StartupAIWorker(QThread):
     queue_status = Signal(str)
     log_line = Signal(str)
 
-    def __init__(self, entries: list, settings_store, parent=None):
+    def __init__(self, entries: list, settings_store, parent=None,
+                 detailed: bool = False):
         super().__init__(parent)
         self._entries = entries
+        # Sample the program's own folder before asking.
+        self._detailed = detailed
         self._settings = settings_store
         self._cancel = threading.Event()
         self._publish_lock = threading.RLock()
@@ -350,7 +424,7 @@ class StartupAIWorker(QThread):
                     entry.ai_status = "stopping"
                     self.entry_updated.emit(entry)
                 elif entry.ai_status == "pending":
-                    entry.ai_status = "cancelled"
+                    _settle(entry, "cancelled")
                     self.entry_updated.emit(entry)
         from app.services.ollama_client import abort_requests
         abort_requests(self._cancel)
@@ -364,11 +438,11 @@ class StartupAIWorker(QThread):
                     return
                 if getattr(entry, "system_managed", False) or entry.ai_status in ("ready", "done"):
                     continue
-                entry.ai_status = "failed"
-                entry.ai_error = error
+                _settle(entry, "failed", error)
                 self.entry_updated.emit(entry)
 
     def run(self):
+        from app.services.ai_answer import checked
         from app.services.ollama_client import (
             AI_ERROR_OFFLINE, _port_is_open, ai_error_kind, detect_backend, generate)
         from app.services.ai_explainer import _AI_GLOBAL_LOCK
@@ -377,12 +451,13 @@ class StartupAIWorker(QThread):
         model = self._settings.get("ai_model", "")
         language = self._settings.get("ai_explanation_language", "English")
         timeout = int(self._settings.get("ai_timeout", 120))
+        if self._detailed:      # a longer answer, from a longer prompt
+            timeout *= 2
 
         if not model:
             self.log_line.emit("[startups] no AI model configured — skip AI analysis")
             for entry in self._entries:
-                entry.ai_status = "failed"
-                entry.ai_error = "No model configured"
+                _settle(entry, "failed", "No model configured")
                 self.entry_updated.emit(entry)
             return
 
@@ -422,7 +497,7 @@ class StartupAIWorker(QThread):
                     if getattr(entry, "system_managed", False):
                         entry.ai_status = "disabled"
                         entry.ai_explanation = (
-                            entry.explanation_fallback
+                            _what_it_does(entry)
                             or "Managed by Windows or the device vendor — the reason above is exact.")
                         self.entry_updated.emit(entry)
                         continue
@@ -435,28 +510,44 @@ class StartupAIWorker(QThread):
                     publisher=entry.publisher_display,
                     path=entry.path or "Unknown",
                     source=entry.source_label,
-                    status=entry.status_label,
+                    status=entry.status_label + (
+                        "; its program file no longer exists, so it starts nothing"
+                        if _target_missing(entry) else ""),
                     risk=entry.risk,
                     risk_reason=entry.risk_reason,
                     language=language,
                 )
+                folder = _program_folder(entry) if self._detailed else ""
+                if folder:
+                    from app.services.folder_sample import sample_folder
+                    sample = sample_folder(folder, should_stop=self._cancel.is_set)
+                    if sample:
+                        prompt += (f"\n\nInstall folder. {sample}\n"
+                                   "Add one or two sentences on what these measurements "
+                                   "show about the program and what takes the most space "
+                                   "in its folder. Do not judge whether the program is "
+                                   "used, and do not list the files.")
 
                 try:
-                    ok, text = generate(endpoint, model, prompt, timeout, self._cancel)
+                    ok, text = checked(
+                        lambda asked: generate(endpoint, model, asked, timeout, self._cancel),
+                        prompt, language)
                 except Exception as exc:
                     ok, text = False, str(exc)
 
                 with self._publish_lock:
                     if self._cancel.is_set():
                         if entry.ai_status == "stopping":
-                            entry.ai_status = "cancelled"
+                            _settle(entry, "cancelled")
                             self.entry_updated.emit(entry)
                         break
-                    entry.ai_status = "ready" if ok else "failed"
                     if ok:
+                        entry.ai_status = "ready"
                         entry.ai_explanation = text.strip()
+                        entry.ai_language = language
+                        entry.ai_error = ""
                     else:
-                        entry.ai_error = text
+                        _settle(entry, "failed", text)
                     self.log_line.emit(f"[startups] AI {'done' if ok else 'failed'}: {entry.name}")
                     self.entry_updated.emit(entry)
                 if not ok and ai_error_kind(text) == AI_ERROR_OFFLINE:
@@ -473,23 +564,45 @@ class StartupAIWorker(QThread):
                            else "[startups] AI analysis complete")
 
 
+def _state_pixmap(on: bool) -> QPixmap:
+    """A filled dot for on, a ring for off. Not green: that is Safe's colour."""
+    p = get_palette()
+    ratio = 3                       # drawn large, so it is round on any display
+    pixmap = QPixmap(10 * ratio, 10 * ratio)
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    colour = QColor(p.get("text", "#d6e2da") if on else p.get("text_dim", "#8a9b8f"))
+    painter.setPen(QPen(colour, 1.5))
+    painter.setBrush(colour if on else Qt.NoBrush)
+    painter.drawEllipse(QRectF(1.5, 1.5, 7, 7))
+    painter.end()
+    return pixmap
+
+
+class StateDot(QLabel):
+    """Whether an entry starts with Windows, beside its name.
+
+    The shape carries it, not the colour, and the filter chips above the list
+    show the same two dots with their words.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(10, 10)
+        self.on = None
+
+    def set_on(self, on: bool):
+        self.on = bool(on)
+        said = tr("Starts with Windows: on") if on else tr("Starts with Windows: off")
+        self.setToolTip(said)
+        self.setAccessibleName(said)
+        self.setPixmap(_state_pixmap(self.on))
+
+
 class StartupListRow(QFrame):
     clicked = Signal(str)
-
-    # “Optional at startup” describes the assessment, rather than a startup
-    # mechanism.  Its localized forms are deliberately longer than the old
-    # one-word label (Ukrainian needs 223px including badge chrome). Keep a
-    # single, locale-safe badge column instead of truncating a product state.
-    _BADGE_W = 230
-    # The column now holds the ON/OFF state badge, which needs far less. The
-    # width is kept because it is what aligns the badge column down the list,
-    # and because of what it was sized for: a Disable button needed 62px in
-    # English, 74 in Ukrainian and 80 in French once border and padding were
-    # counted. At 54 the styled button could not shrink to fit, so it
-    # overflowed its column and squeezed the name and meta labels beside it
-    # into ellipses - the button clipped, and took the row's text with it.
-    # German "Deaktivieren" requires more room than the English action label.
-    _ACTION_W = 100
 
     def __init__(self, entry: StartupEntry, parent=None):
         super().__init__(parent)
@@ -499,15 +612,7 @@ class StartupListRow(QFrame):
         self.setObjectName("StartupListRow")
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        # Wide enough for the longest label each column can hold, so the
-        # columns never resize with the content. "PROTECTED" is Findings'
-        # word; Startups tops out at "REVIEW" but shares the Badge.
-        # Two stacked lines on each side. The height was set when this column
-        # held a styled button whose padding made it taller than its
-        # unpolished sizeHint suggested — at 52 the rail text was drawn through
-        # it. The badge that replaced it is shorter, but the two-line rail
-        # still needs the room.
-        self.setMinimumHeight(64)
+        self.setMinimumHeight(56)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 14, 8)
@@ -524,22 +629,15 @@ class StartupListRow(QFrame):
         self._name_lbl = ElidedLabel("")
         self._name_lbl.setStyleSheet("font-size: 14px; font-weight: 760;")
         self._name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        center.addWidget(self._name_lbl)
+        # On or off is a fact about the entry, so it is beside the name.
+        self._state_dot = StateDot()
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        name_row.addWidget(self._state_dot, alignment=Qt.AlignVCenter)
+        name_row.addWidget(self._name_lbl, stretch=1)
+        center.addLayout(name_row)
 
         self._risk_badge = Badge("", "info")
-        # A statement, not a control. This was a Disable/Enable button whose
-        # handler set entry.enabled in memory and repainted: the row flipped
-        # to "Enable" and Windows was untouched. Podbye contains no registry
-        # write of any kind, so it cannot change a startup entry — and a
-        # button that reports a change it did not make is the worst thing a
-        # tool like this can do.
-        #
-        # "status" is the borderless Badge variant, added for exactly this:
-        # every other variant draws a border and reads as something you can
-        # press. Changing the entry is offered where the user is deciding —
-        # the inspector's "Open Task Manager" — not on every row.
-        self._state_badge = Badge("", "status")
-
         # Elides rather than clips. "Microsoft Corporation - System startup
         # registry (64-bit)" is longer than any row is wide, and an Ignored
         # size policy on a plain QLabel lets the layout squeeze it without the
@@ -555,28 +653,11 @@ class StartupListRow(QFrame):
         center.addWidget(self._meta_lbl)
         layout.addLayout(center, stretch=1)
 
-        # Fixed, stacked columns. This used to put the assessment and state
-        # side by side. That made the wide localized assessment compete with
-        # the state at the minimum window width. Stacking them retains the
-        # aligned rail while leaving every locale enough room for its full
-        # user-facing assessment.
-        right = QVBoxLayout()
-        right.setSpacing(2)
-        right.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
-        self._risk_badge.setFixedWidth(self._BADGE_W)
-        self._state_badge.setFixedWidth(self._ACTION_W)
-        right.addWidget(self._risk_badge, alignment=Qt.AlignRight)
-        right.addWidget(self._state_badge, alignment=Qt.AlignRight)
-        # Second line of the rail, mirroring the Findings rows' size/last-active
-        # column. A startup entry has no size, so it carries what it does have:
-        # the role it plays at login, and how old the binary behind it is.
-        #
-        # Nothing else goes in this column. It held the target date, then only
-        # a stale date, then AI status — three attempts at putting prose under
-        # a button, each of which read as a caption for the button. The row now
-        # has two places and one rule: prose on the left, controls on the
-        # right, and a status is prose.
-        layout.addLayout(right)
+        # The recommendation and nothing else. ON/OFF stood under it and read as
+        # part of the verdict: "REVIEW ON". As wide as its word, like the badges
+        # in Findings and in the panel: the 230px column that Ukrainian's longest
+        # label needs took the source and the kind away from every other row.
+        layout.addWidget(self._risk_badge, alignment=Qt.AlignVCenter)
 
         self.update_entry(entry)
         self._apply_style()
@@ -588,14 +669,10 @@ class StartupListRow(QFrame):
     def update_entry(self, entry: StartupEntry):
         self._entry = entry
         self._name_lbl.setText(entry.name)
-        # Its own keys. "Enabled"/"Disabled" are the state *filter* chips and
-        # read as plurals in several languages ("Увімкнені" = the enabled
-        # ones); this states one entry's state and has a 66px column.
-        self._state_badge.set_badge(
-            tr("On") if entry.enabled else tr("Off"), "status")
+        self._state_dot.set_on(entry.enabled)
         self._risk_badge.set_badge(_startup_risk_label(entry.risk),
                                    _RISK_VARIANT.get(entry.risk, "info"))
-        parts = [entry.publisher_display, _startup_source_text(entry.source_label), tr(entry.impact)]
+        parts = [tr(entry.publisher_display), _startup_source_text(entry.source_label), tr(entry.impact)]
         # Only while it is actually doing something. "AI disabled" on every row
         # is noise; the inspector states per-entry AI state and offers the
         # action. It goes on the prose line with everything else the row says,
@@ -667,8 +744,8 @@ class StartupListRow(QFrame):
         #
         # bg is the step between. Measured against the list's own surface:
         # forest 1.148, amber 1.145, mono 1.188, paper 1.076 — visible on all
-        # four, a hole on none. The dimmed name, the dimmed meta and the button
-        # reading "Enable" rather than "Disable" carry the rest of the signal.
+        # four, a hole on none. The name, the meta, the badge and the hollow dot
+        # carry the rest of the signal, all by the same step.
         idle_bg = "transparent" if self._entry.enabled else p.get("bg", "#0c1511")
         if self._selected:
             accent = p.get("accent", "#7cc596")
@@ -717,7 +794,9 @@ class StartupListRow(QFrame):
         self._meta_lbl.setStyleSheet(
             f"font-family: 'JetBrains Mono'; font-size: 10px; color: {secondary};"
         )
-        self._state_badge.refresh_style()
+        self._risk_badge.set_muted(not self._entry.enabled)
+        self._state_dot.set_on(self._entry.enabled)     # in this theme's colours
+
 
 class StartupInspectorPanel(QFrame):
     # Emitted when the user asks for the place the change is actually made.
@@ -738,8 +817,8 @@ class StartupInspectorPanel(QFrame):
         style_container(self, "background: transparent; border: none;")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 10)
-        layout.setSpacing(6)
+        layout.setContentsMargins(*PANEL_MARGINS)
+        layout.setSpacing(BLOCK_GAP)
 
         self._header_row = QWidget()
         hdr = QHBoxLayout(self._header_row)
@@ -747,7 +826,7 @@ class StartupInspectorPanel(QFrame):
         hdr.setSpacing(8)
 
         self._title_lbl = QLabel(tr("STARTUP INSPECTION"))
-        apply_tactical_label(self._title_lbl, font_size=8, letter_spacing=1)
+        apply_section_header(self._title_lbl)
         hdr.addWidget(self._title_lbl)
 
         self._selection_lbl = meta_caption(tr("// inspection"))
@@ -763,36 +842,23 @@ class StartupInspectorPanel(QFrame):
         # line in it at the right edge.
         self._name_lbl = ElidedLabel(tr("Select a startup entry"),
                                      mode=Qt.ElideMiddle)
-        self._name_lbl.setStyleSheet("font-size: 13px; font-weight: 700;")
-        # Keep the name on its own line. The assessment wording is localized
-        # product copy and can be much wider than a startup name at the
-        # minimum inspector width.
-        self._name_row = QHBoxLayout()
-        self._name_row.setSpacing(8)
-        self._name_row.addWidget(self._name_lbl, stretch=1)
-        layout.addLayout(self._name_row)
+        facts = QVBoxLayout()
+        facts.setSpacing(LINE_GAP)
+        layout.addLayout(facts)
+        facts.addWidget(self._name_lbl)
+        self._bottom_lbl = QLabel("")
+        self._bottom_lbl.setWordWrap(True)
+        facts.addWidget(self._bottom_lbl)
 
-        # A single horizontal badge row would require the longest localized
-        # assessment plus the state label to fit beside the name. Put the two
-        # read-only states on an aligned vertical rail instead, so no locale
-        # loses meaningful status text at the supported minimum width.
-        badge_column = QVBoxLayout()
-        badge_column.setSpacing(3)
-        badge_column.setAlignment(Qt.AlignRight)
-        self._state_lbl = QLabel()
-        self._state_lbl.setAlignment(Qt.AlignCenter)
-        badge_column.addWidget(self._state_lbl, alignment=Qt.AlignRight)
-        self._risk_badge = Badge("", "info")
-        badge_column.addWidget(self._risk_badge, alignment=Qt.AlignRight)
-        layout.addLayout(badge_column)
+        # The kind as one small label among the facts, as in Findings.
+        self._facts_row = FactsRow()
+        self._impact_lbl = self._facts_row.kind
+        self._meta_lbl = self._facts_row.figures
+        facts.addWidget(self._facts_row)
 
         self._publisher_lbl = QLabel(tr("Choose an entry on the left to inspect impact and recommendation."))
-        self._publisher_lbl.setObjectName("Dim")
         self._publisher_lbl.setWordWrap(True)
-        self._publisher_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-        )
-        layout.addWidget(self._publisher_lbl)
+        facts.addWidget(self._publisher_lbl)
 
         # ── Identity: name, who ships it, where it launches from ──
         #
@@ -806,106 +872,50 @@ class StartupInspectorPanel(QFrame):
         # executable both survive. Wrapping it would make it the panel's
         # minimum width — measured at 1056px against a ~500px sidebar.
         self._path_lbl = ElidedLabel("—", mode=Qt.ElideMiddle)
-        layout.addWidget(self._path_lbl)
+        facts.addWidget(self._path_lbl)
 
-        self._meta_lbl = ElidedLabel("")
-        layout.addWidget(self._meta_lbl)
-
-        # ── What it does at login ─────────────────────────────────
-        self._impact_frame = QFrame()
-        self._impact_frame.setObjectName("StartupDetailSection")
-        impact_l = QVBoxLayout(self._impact_frame)
-        impact_l.setContentsMargins(0, 6, 0, 0)
-        impact_l.setSpacing(3)
-        impact_hdr = QLabel(tr("IMPACT"))
-        apply_tactical_label(impact_hdr, font_size=8, letter_spacing=2)
-        impact_l.addWidget(impact_hdr)
-        self._impact_lbl = QLabel("—")
-        self._impact_lbl.setWordWrap(True)
-        impact_l.addWidget(self._impact_lbl)
-        self._reason_lbl = QLabel("")
-        self._reason_lbl.setWordWrap(True)
-        impact_l.addWidget(self._reason_lbl)
-        layout.addWidget(self._impact_frame)
-
-        # ── The verdict ───────────────────────────────────────────
-        self._recommendation_frame = QFrame()
-        self._recommendation_frame.setObjectName("StartupRecommendationSection")
-        rec_layout = QVBoxLayout(self._recommendation_frame)
-        rec_layout.setContentsMargins(0, 6, 0, 0)
-        rec_layout.setSpacing(3)
-
-        rec_hdr = QHBoxLayout()
-        rec_hdr.setSpacing(8)
-        # Not the model's. _startup_recommendation() reads the entry's risk,
-        # whether the publisher could be verified, and whether the role does
-        # work at login — rules, every one of them, and they answer whether AI
-        # ran or not. Headed "AI RECOMMENDATIONS" it claimed otherwise, and on
-        # an entry with AI switched off the panel said both things at once: a
-        # recommendation attributed to AI, above a line reading "AI disabled
-        # for this entry".
-        rec_title = QLabel(tr("RECOMMENDATION"))
-        apply_tactical_label(rec_title, font_size=8, letter_spacing=2)
-        rec_hdr.addWidget(rec_title)
-        self._rec_status_lbl = QLabel(tr("WAITING"))
-        rec_hdr.addWidget(self._rec_status_lbl)
-        rec_hdr.addStretch()
-        rec_layout.addLayout(rec_hdr)
-
-        self._rec_text_lbl = QLabel(tr("Select a startup entry to see Podbye's recommendation."))
-        self._rec_text_lbl.setWordWrap(True)
-        rec_layout.addWidget(self._rec_text_lbl)
-
-        self._rec_evidence_lbl = QLabel("")
-        self._rec_evidence_lbl.setWordWrap(True)
-        rec_layout.addWidget(self._rec_evidence_lbl)
-
-        # ── What was read into it ─────────────────────────────────
+        # ── On or off: the most important fact on this screen ─────
         #
-        # The same shape as the Findings inspector's reasoning block: a
-        # heading, a state beside it saying where the words came from, the
-        # on-demand button, and the prose. It used to be fenced off behind a
-        # left rule, which made it look like a component borrowed from another
-        # screen rather than the last section of this one.
-        self._explanation_host = QFrame()
-        self._explanation_host.setObjectName("StartupDetailReasoning")
-        expl_layout = QVBoxLayout(self._explanation_host)
-        expl_layout.setContentsMargins(0, 6, 0, 0)
-        expl_layout.setSpacing(3)
+        # Always here, whatever the verdict. The switch sits in this card when
+        # Podbye can work it and has no reason to slow the reader down; on a
+        # Review entry it waits in the action card, under the reasons.
+        self._state_frame = DetailCard()
+        self._state_row = QHBoxLayout()
+        self._state_row.setSpacing(10)
+        state_text = QVBoxLayout()
+        state_text.setSpacing(1)
+        self._state_caption = QLabel(tr("Starts with Windows"))
+        self._state_caption.setWordWrap(True)
+        state_text.addWidget(self._state_caption)
+        self._state_lbl = QLabel()
+        state_text.addWidget(self._state_lbl)
+        self._state_row.addLayout(state_text, stretch=1)
+        self._state_frame.body.addLayout(self._state_row)
+        layout.addWidget(self._state_frame)
 
-        expl_hdr_row = QHBoxLayout()
-        expl_hdr_row.setSpacing(8)
-        # The same heading Findings gives this section, for the same reason:
-        # what is under it may be the model's or may be the rules standing in
-        # for it, and the state beside it is what says which. "AI REASONING"
-        # would have been the mislabel above it in a smaller font.
-        expl_hdr = QLabel(tr("PODBYE ASSESSMENT"))
-        apply_tactical_label(expl_hdr, font_size=8, letter_spacing=2)
-        expl_hdr_row.addWidget(expl_hdr)
-        # Says which of the two wrote what is below: the model, or the rules
-        # standing in for it. Elided, because "AI unavailable · using fallback
-        # explanation" is 156px of fixed text in a header that also holds a
-        # caption and a button — three fixed widths that together set the
-        # panel's minimum above the sidebar it lives in.
-        self._ai_status_lbl = ElidedLabel()
-        self._ai_status_lbl.setObjectName("Muted")
-        expl_hdr_row.addWidget(self._ai_status_lbl)
-        expl_hdr_row.addStretch()
-        # On-demand "Ask AI" — explain this one entry even when startup AI is
-        # off. It has its own compact line: localized assessment headings plus
-        # localized action labels otherwise form three fixed-width controls in
-        # a narrow inspector header.
-        self._ask_ai_btn = QPushButton(tr("Ask AI"))
-        self._ask_ai_btn.setCursor(Qt.PointingHandCursor)
-        self._ask_ai_btn.setStyleSheet(ask_ai_button_qss())
-        self._ask_ai_btn.setVisible(False)
-        self._ask_ai_btn.clicked.connect(self._on_ask_ai_clicked)
-        expl_layout.addLayout(expl_hdr_row)
-        ask_ai_row = QHBoxLayout()
-        ask_ai_row.addStretch()
-        ask_ai_row.addWidget(self._ask_ai_btn)
-        expl_layout.addLayout(ask_ai_row)
+        # ── The verdict, once ─────────────────────────────────────
+        self._verdict_line = VerdictLine()
+        self._risk_badge = self._verdict_line.badge
+        self._rec_status_lbl = self._verdict_line.caption
+        layout.addWidget(self._verdict_line)
 
+        # ── Why ───────────────────────────────────────────────────
+        #
+        # One block, the same as the Findings inspector: Podbye's reason
+        # first, what it suggests, then the longer text. The label beside the
+        # heading says who wrote that text, the model or the rules.
+        self._explanation_host = DetailCard()
+        expl_layout = self._explanation_host.body
+        expl_hdr = QLabel(tr("WHY"))
+        apply_section_header(expl_hdr)
+        self._why_author = ElidedLabel(tr("Podbye's own rules, no AI"))
+        self._why_author.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self._why_author.setMinimumWidth(24)
+        self._explanation_host.add_header(expl_hdr, self._why_author)
+
+        self._rec_text_lbl = QLabel("")
+        self._rec_text_lbl.setWordWrap(True)
+        expl_layout.addWidget(self._rec_text_lbl)
         # A QTextEdit, as the Findings inspector uses for the same kind of
         # content, because generated prose can contain a token no line break
         # fits: this text opens with the entry's own name, and a wrapping
@@ -921,7 +931,7 @@ class StartupInspectorPanel(QFrame):
         self._explanation_lbl.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._explanation_lbl.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._explanation_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._explanation_lbl.document().setDocumentMargin(2)
+        self._explanation_lbl.document().setDocumentMargin(0)
         # A bound method, not a lambda: Qt drops the connection when this panel
         # is destroyed, and a lambda would keep firing into a dead widget. The
         # audit that builds and drops a screen per window width segfaulted on
@@ -929,9 +939,53 @@ class StartupInspectorPanel(QFrame):
         self._explanation_lbl.document().documentLayout().documentSizeChanged.connect(
             self._fit_explanation_height)
         expl_layout.addWidget(self._explanation_lbl)
-
-        layout.addWidget(self._recommendation_frame)
+        # The same box as in Findings, under Podbye's own words.
+        self._answers = AnswerBox(quick_reads=tr(
+            "Uses the name, publisher and path. Says what this program does at "
+            "sign-in."))
+        self._answers.asked.connect(self._on_ask_ai)
+        self._ask_ai_btn = self._answers.button
+        self._ai_status_lbl = self._answers.caption
+        expl_layout.addWidget(self._answers)
         layout.addWidget(self._explanation_host)
+
+        # ── How to change it ──────────────────────────────────────
+        self._control_frame = DetailCard()
+        control_layout = self._control_frame.body
+        self._control_title = QLabel("")
+        apply_section_header(self._control_title)
+        self._control_frame.add_header(self._control_title)
+        # Where the switch sits on a Review entry. The caption is the state the
+        # switch shows, never the click: "Disable at startup" beside a switch
+        # that is on says the opposite of what is true.
+        self._switch_row_host = QWidget()
+        self._switch_row = QHBoxLayout(self._switch_row_host)
+        self._switch_row.setContentsMargins(0, 0, 0, 0)
+        self._switch_row.setSpacing(10)
+        self._switch_caption = QLabel(tr("Starts with Windows"))
+        self._switch_caption.setWordWrap(True)
+        self._switch_row.addWidget(self._switch_caption, stretch=1)
+        control_layout.addWidget(self._switch_row_host)
+        # Podbye's own switch, for the sources it can change without asking
+        # for administrator rights. Everything else goes to Task Manager, and
+        # says why. The switch shows what Windows reported, never the click.
+        self._toggle_btn = ToggleSwitch()
+        self._toggle_btn.setVisible(False)
+        self._toggle_btn.clicked.connect(self._on_toggle_clicked)
+        self._switch_row.addWidget(self._toggle_btn, alignment=Qt.AlignVCenter)
+
+        # Set per entry: what Podbye may do here depends on where the entry
+        # lives, and one fixed sentence cannot be true for all of them.
+        self._change_note = QLabel("")
+        self._change_note.setWordWrap(True)
+        control_layout.addWidget(self._change_note)
+        # Only where Podbye has no switch of its own; the page header carries
+        # the same way out for everything else.
+        self._tm_btn = QPushButton(tr("Change in Task Manager ↗"))
+        self._tm_btn.setCursor(Qt.PointingHandCursor)
+        self._tm_btn.clicked.connect(self._on_change_clicked)
+        control_layout.addWidget(self._tm_btn)
+        layout.addWidget(self._control_frame)
 
         # Footer actions, matching the Findings inspector. There used to be a
         # "QUICK ACTION" frame here holding a second Open Task Manager button —
@@ -939,77 +993,14 @@ class StartupInspectorPanel(QFrame):
         # set_task_manager_handler wired a click nobody could make. The screen
         # header already carries that button; what was actually missing was any
         # way to act on the path this panel displays.
-        self._action_frame = QFrame()
-        self._action_frame.setObjectName("StartupDetailSection")
-        action_layout = QVBoxLayout(self._action_frame)
-        action_layout.setContentsMargins(0, 6, 0, 0)
-        action_layout.setSpacing(5)
-
-        # Three real actions do not fit side by side in the inspector at the
-        # application's minimum width (and translated Task Manager labels are
-        # wider still).  Keep the file actions together and give the Windows
-        # hand-off its own line instead of letting the whole scroll area demand
-        # more width than it has.
-        file_actions = QHBoxLayout()
-        file_actions.setSpacing(6)
+        self._action_frame = FlowRow()
         self._open_btn = QPushButton(tr("Open in Explorer"))
-        self._open_btn.setObjectName("Subtle")
-        self._open_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
         self._open_btn.setCursor(Qt.PointingHandCursor)
         self._open_btn.clicked.connect(self._on_open_location)
-        file_actions.addWidget(self._open_btn)
-
         self._copy_btn = QPushButton(tr("Copy path"))
-        self._copy_btn.setObjectName("Subtle")
-        self._copy_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
         self._copy_btn.setCursor(Qt.PointingHandCursor)
         self._copy_btn.clicked.connect(self._on_copy_path)
-        file_actions.addWidget(self._copy_btn)
-        file_actions.addStretch()
-
-        # The one route to an actual change. The row used to carry a
-        # Disable button that changed nothing outside Podbye's memory; this
-        # is where the change is really made, offered next to the entry the
-        # user has just read about.
-        # Podbye's own switch, for the two sources it can change without
-        # asking for administrator rights. Everything else still goes to
-        # Task Manager, and says why.
-        self._toggle_btn = QPushButton("")
-        self._toggle_btn.setObjectName("Subtle")
-        self._toggle_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
-        self._toggle_btn.setCursor(Qt.PointingHandCursor)
-        self._toggle_btn.setVisible(False)
-        self._toggle_btn.clicked.connect(self._on_toggle_clicked)
-
-        self._tm_btn = QPushButton(tr("Change in Task Manager ↗"))
-        self._tm_btn.setObjectName("Subtle")
-        self._tm_btn.setStyleSheet("font-size: 10px; padding: 3px 8px;")
-        self._tm_btn.setCursor(Qt.PointingHandCursor)
-        self._tm_btn.clicked.connect(self._on_change_clicked)
-        # Its own line, like the Task Manager hand-off below it. The comment
-        # on file_actions above says why: three actions do not fit side by side
-        # in this panel at the application's minimum width, and the translated
-        # labels are wider still. Putting the switch beside the hand-off gave
-        # the panel a 360px minimum inside a 279px viewport, in every language
-        # except English.
-        toggle_action = QHBoxLayout()
-        toggle_action.addWidget(self._toggle_btn)
-        toggle_action.addStretch()
-        task_manager_action = QHBoxLayout()
-        task_manager_action.addWidget(self._tm_btn)
-        task_manager_action.addStretch()
-        action_layout.addLayout(file_actions)
-        action_layout.addLayout(toggle_action)
-        action_layout.addLayout(task_manager_action)
-
-        # Set per entry: what Podbye may do here depends on where the entry
-        # lives, and one fixed sentence cannot be true for all of them.
-        self._change_note = QLabel("")
-        self._change_note.setObjectName("Muted")
-        self._change_note.setWordWrap(True)
-        self._change_note.setStyleSheet("font-size: 9px;")
-        action_layout.addWidget(self._change_note)
-
+        self._action_frame.add(self._open_btn, self._copy_btn)
         self._action_frame.setVisible(False)
         layout.addWidget(self._action_frame)
 
@@ -1034,19 +1025,44 @@ class StartupInspectorPanel(QFrame):
             return
         self.toggle_requested.emit(entry, not entry.enabled)
 
+    def _place_controls(self, with_state: bool):
+        """Put the switch and its note beside the state, or under the reasons."""
+        target, other = ((self._state_row, self._switch_row) if with_state
+                         else (self._switch_row, self._state_row))
+        if target.indexOf(self._toggle_btn) < 0:
+            other.removeWidget(self._toggle_btn)
+            target.addWidget(self._toggle_btn, alignment=Qt.AlignVCenter)
+        note_to, note_from = ((self._state_frame.body, self._control_frame.body)
+                              if with_state else
+                              (self._control_frame.body, self._state_frame.body))
+        if note_to.indexOf(self._change_note) < 0:
+            note_from.removeWidget(self._change_note)
+            note_to.insertWidget(2, self._change_note)
+
     def _sync_change_controls(self, entry):
         """Show the switch only where Podbye can really operate it."""
         from app.services import startup_control as sc
 
         supported = sc.is_supported(entry.source)
+        with_state = supported and entry.risk != "Review"
+        self._place_controls(with_state)
+        self._control_frame.setVisible(not with_state)
+        self._control_title.setText(tr("WHAT WILL HAPPEN") if supported
+                                    else tr("HOW TO CHANGE IT"))
         self._toggle_btn.setVisible(supported)
+        self._switch_row_host.setVisible(supported and not with_state)
+        self._tm_btn.setVisible(not supported)
+        self._toggle_btn.set_on(entry.enabled)
         if supported:
             self._toggle_btn.setText(
                 tr("Enable at startup") if not entry.enabled
                 else tr("Disable at startup"))
-            self._change_note.setText(tr(
-                "Podbye switches this the way Windows does - the entry is kept, "
-                "so turning it back on restores it exactly."))
+            self._change_note.setText(
+                tr("Turning it off only stops it opening at sign-in. Nothing "
+                   "is uninstalled, and you can turn it on again here.")
+                if entry.enabled else
+                tr("It opens only when you start it. Turn it on to let Windows "
+                   "open it at sign-in again."))
         else:
             self._change_note.setText(
                 tr(sc.describe_unsupported(entry.source)) + " "
@@ -1083,63 +1099,28 @@ class StartupInspectorPanel(QFrame):
         self._header_row.setVisible(visible)
 
     def _apply_section_styles(self):
-        """One grammar for the whole panel.
-
-        It carried four competing treatments at once: a two-column property
-        table with a phantom key column, a tinted bordered box around the
-        verdict, a left rule fencing off the reasoning, and plain rows for
-        everything else. Now every section is a tactical heading over its text,
-        and colour is the only thing that varies — carried by the risk badge
-        and the verdict chip, which is where Findings puts it too.
-        """
-        p = get_palette()
-        text = p.get("text", "#d6e2da")
-        dim = p.get("text_dim", "#8a9b8f")
-        faint = p.get("text_faint", "#57685e")
-        flat = "background: transparent; border: none;"
-        for frame in (self._impact_frame, self._recommendation_frame,
-                      self._action_frame):
-            frame.setStyleSheet(f"QFrame#{frame.objectName()} {{ {flat} }}")
-        # The assessment is the one block here whose text is generated rather
-        # than composed from the entry's own fields, and with every section
-        # drawn as a heading over prose it had nothing to separate it from the
-        # metadata above. It takes the box the Findings inspector gives its
-        # generated lists, which is the container the rest of the app already
-        # means by "this part was produced for you".
-        self._explanation_host.setStyleSheet(
-            f"QFrame#{self._explanation_host.objectName()} {{ "
-            f"background: transparent; border: 1px solid "
-            f"{p.get('border', '#213028')}; border-radius: 2px; }}")
-        if self._explanation_host.layout():
-            self._explanation_host.layout().setContentsMargins(10, 9, 10, 9)
-        self._name_lbl.setStyleSheet(
-            f"{flat} font-family: 'JetBrains Mono'; font-size: 15px; "
-            f"font-weight: bold; color: {text};")
-        self._publisher_lbl.setStyleSheet(
-            f"{flat} font-family: 'JetBrains Mono'; font-size: 12px; "
-            f"color: {dim};")
-        # The quiet pair under the name, exactly as the Findings identity block
-        # states a path and a scale.
-        for lbl in (self._path_lbl, self._meta_lbl):
-            lbl.setStyleSheet(
-                f"{flat} font-family: 'JetBrains Mono'; font-size: 11px; "
-                f"color: {faint};")
-        self._impact_lbl.setStyleSheet(
-            f"{flat} font-family: 'JetBrains Mono'; font-size: 12px; "
-            f"color: {text};")
-        for lbl in (self._reason_lbl, self._rec_evidence_lbl):
-            lbl.setStyleSheet(
-                f"{flat} font-family: 'JetBrains Mono'; font-size: 10px; "
-                f"color: {dim};")
+        """Dress every part from the shared set in app.widgets.detail."""
+        for card in (self._state_frame, self._explanation_host,
+                     self._control_frame):
+            card.restyle()
+        for label, role in (
+                (self._name_lbl, "title"), (self._bottom_lbl, "bottom"), (self._impact_lbl, "kind"),
+                (self._publisher_lbl, "caption"), (self._path_lbl, "path"),
+                (self._meta_lbl, "caption"), (self._state_caption, "note"),
+                (self._switch_caption, "prose"), (self._change_note, "note"),
+                (self._why_author, "caption"), (self._rec_text_lbl, "reason"),
+                ):
+            label.setStyleSheet(text_qss(role))
+        self._verdict_line.restyle()
         # padding: 0 — the app-wide sheet gives every QTextEdit 12px of it for
         # the input fields it was written for, and this is prose in a card.
         self._explanation_lbl.setStyleSheet(
-            f"QTextEdit {{ {flat} padding: 0; font-family: 'JetBrains Mono'; "
-            f"font-size: 12px; color: {text}; }}")
-        self._ai_status_lbl.setStyleSheet(
-            f"{flat} font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {dim};")
-        self._apply_recommendation_style(dim)
+            f"QTextEdit {{ {text_qss('prose')} }}")
+        self._answers.restyle()
+        style_button(self._tm_btn, "other")
+        for button in (self._open_btn, self._copy_btn):
+            style_button(button, "small")
+        self._apply_state_style()
 
     def _fit_explanation_height(self, _size=None):
         """Grow the assessment to its text, with a two-line floor.
@@ -1158,65 +1139,34 @@ class StartupInspectorPanel(QFrame):
             chrome = 0
         edit.setFixedHeight(max(int(doc.size().height()), two_lines) + chrome + 2)
 
-    def _apply_recommendation_style(self, accent: str):
-        """The verdict's colour, on the chip that states it.
+    def _apply_state_style(self):
+        """On or off by size and brightness. Green stays the word for Safe."""
+        entry = self._current_entry
+        on = bool(entry is not None and entry.enabled)
+        self._state_lbl.setStyleSheet(
+            text_qss("state", "" if on else "text_dim"))
 
-        The section used to be a panel tinted in this accent with a border
-        around it — the only filled box on the screen, louder than the entry's
-        own name, and unlike anything in Findings, which carries the same
-        verdict on a small outlined chip and leaves the prose plain. Nothing is
-        lost by dropping the fill: the chip was already the thing saying
-        BOOT IMPACT or NEEDS REVIEW, in this exact colour.
-        """
-        p = get_palette()
-        border = _rgba(accent, 130)
-        self._rec_status_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {accent}; padding: 1px 6px; border: 1px solid {border}; "
-            "border-radius: 2px; background: transparent;"
-        )
-        self._rec_text_lbl.setStyleSheet(
-            f"background: transparent; border: none; font-size: 12px; "
-            f"font-weight: 650; color: {p.get('text', '#d6e2da')};"
-        )
-    @staticmethod
-    def _has_ai_answer(entry: StartupEntry | None) -> bool:
-        return bool(entry is not None
-                    and entry.ai_status in ("ready", "done")
-                    and entry.ai_explanation)
+    def _show_answers(self, entry: StartupEntry):
+        self._answers.set_answers(
+            entry.key,
+            {QUICK: {"status": entry.ai_status, "text": entry.ai_explanation,
+                     "error": entry.ai_error, "language": entry.ai_language},
+             DETAILED: entry.ai_detailed},
+            deep=bool(_program_folder(entry)),
+            # Windows and vendor components are skipped by the AI on purpose:
+            # Podbye's reason for them is exact. A button that then declines
+            # to answer is worse than none.
+            can_ask=self._ask_ai_cb is not None and not entry.system_managed)
 
-    def _ask_ai_visible_for(self, entry: StartupEntry | None) -> bool:
-        """Offered whether or not an answer exists.
-
-        It used to disappear the moment one arrived, so the point at which
-        re-asking becomes useful — after switching model, tone or language, or
-        simply on an answer you do not believe — was the point the control went
-        away. The same reasoning, and the same two labels, as the Findings
-        inspector.
-        """
-        return (
-            self._ask_ai_cb is not None
-            and entry is not None
-            and entry.ai_status not in ("analyzing", "pending")
-        )
-
-    def _sync_ask_ai_button(self, entry: StartupEntry | None):
-        again = self._has_ai_answer(entry)
-        self._ask_ai_btn.setVisible(self._ask_ai_visible_for(entry))
-        self._ask_ai_btn.setText(tr("Ask again") if again else tr("Ask AI"))
-        self._ask_ai_btn.setToolTip(
-            tr("Generate a new explanation and replace the saved one")
-            if again else "")
-
-    def _on_ask_ai_clicked(self):
-        """Explain just the selected startup entry on demand."""
-        if not (self._current_entry and self._ask_ai_cb):
+    def _on_ask_ai(self, depth: str, _replace: bool):
+        """Ask for the answer the box is showing."""
+        entry = self._current_entry
+        if not (entry and self._ask_ai_cb):
             return
-        reason = self._ask_ai_cb(self._current_entry)
-        if reason:
-            return  # couldn't start (e.g. no model) — handled by the callback
-        self._ask_ai_btn.setVisible(False)
-        self._ai_status_lbl.setText(tr("Queued for AI explanation"))
+        # A reason means it could not start; the callback has already said so.
+        if not (self._ask_ai_cb(entry, True) if depth == DETAILED
+                else self._ask_ai_cb(entry)):
+            self._show_answers(entry)
 
     @staticmethod
     def _is_scheduled_task(entry) -> bool:
@@ -1235,29 +1185,29 @@ class StartupInspectorPanel(QFrame):
 
     def set_entry(self, entry: StartupEntry | None):
         self._current_entry = entry
-        self._sync_ask_ai_button(entry)
         self._sync_change_button(entry)
         if entry is None:
             # The invitation, and nothing else. It used to draw the whole
-            # skeleton with nothing in it — IMPACT over a dash, a WAITING chip
-            # over "select an entry", an assessment heading over a placeholder
-            # — while quietly hiding the two buttons, so the panel looked both
+            # skeleton with nothing in it, while quietly hiding the two buttons, so the panel looked both
             # full and broken at once. A section with no subject is not shown.
             self._selection_lbl.setText(tr("// inspection"))
             self._name_lbl.setText(tr("Select a startup entry"))
+            self._publisher_lbl.setVisible(True)
             self._publisher_lbl.setText(tr("Choose an entry on the left to inspect impact and recommendation."))
             self._state_lbl.setText("")
-            self._state_lbl.setStyleSheet("")
-            self._risk_badge.setVisible(False)
+            self._bottom_lbl.setText("")
+            self._bottom_lbl.setVisible(False)
+            self._impact_lbl.setText("")
             self._meta_lbl.setText("")
             self._path_lbl.setText("")
-            for section in (self._impact_frame, self._recommendation_frame,
+            for section in (self._facts_row, self._state_frame,
+                            self._control_frame, self._verdict_line,
                             self._explanation_host, self._action_frame):
                 section.setVisible(False)
             return
 
-        self._selection_lbl.setText(tr("// selected"))
-        for section in (self._impact_frame, self._recommendation_frame,
+        self._selection_lbl.setText("")
+        for section in (self._facts_row, self._state_frame, self._verdict_line,
                         self._explanation_host):
             section.setVisible(True)
         # Actions operate on the launch path, so they only make sense once
@@ -1265,85 +1215,42 @@ class StartupInspectorPanel(QFrame):
         self._action_frame.setVisible(bool(entry.path or entry.command))
         self._sync_change_controls(entry)
         self._name_lbl.setText(entry.name)
-        self._publisher_lbl.setText(entry.publisher_display)
-        self._state_lbl.setText(tr(entry.status_label).upper())
-        self._state_lbl.setStyleSheet(_state_pill_style(entry.enabled))
-        self._risk_badge.setVisible(True)
+        self._publisher_lbl.setVisible(False)       # only the empty panel's line
+        self._state_lbl.setText(
+            (tr("On") if entry.enabled else tr("Off")).upper())
+        # The list's own label, so one entry never carries two words for one
+        # verdict on the same screen.
         self._risk_badge.set_badge(_startup_risk_label(entry.risk),
                                    _RISK_VARIANT.get(entry.risk, "info"))
-        rec_status, rec_text, rec_evidence, rec_accent = _startup_recommendation(entry)
-        self._rec_status_lbl.setText(rec_status)
-        self._rec_text_lbl.setText(rec_text)
-        self._rec_evidence_lbl.setText(rec_evidence)
-        self._apply_recommendation_style(rec_accent)
-        self._ai_status_lbl.setText({
-            "pending": tr("Queued for AI explanation"),
-            "analyzing": tr("Analyzing startup behavior…"),
-            "stopping": tr("Stopping… waiting for the AI server to finish the request it is "
-                           "already working on."),
-            "failed": tr("AI unavailable · using fallback explanation"),
-            "disabled": tr("AI disabled for this entry"),
-            "unconfigured": tr("No AI model configured · not analyzed"),
-        }.get(entry.ai_status, ""))
-        if entry.ai_status == "failed" and entry.ai_error:
-            from app.services.ai_explainer import explain_ai_error
-            self._ai_status_lbl.setToolTip(explain_ai_error(entry.ai_error))
-        else:
-            self._ai_status_lbl.setToolTip("")
-        explanation = self._resolve_explanation(entry)
-        self._explanation_lbl.setText(self._compact_text(explanation))
-        # Shortening is a display choice; the whole answer stays reachable.
-        self._explanation_lbl.setToolTip(explanation)
-        # Where it is registered and how old the binary is: the two facts that
-        # were a property row and a rail column, now one quiet line under the
-        # path, the way Findings states size, count and last-updated together.
-        meta = [_startup_source_text(entry.source_label)]
+        self._rec_status_lbl.setText(_verdict_basis(entry))
+        self._rec_status_lbl.setToolTip(tr(
+            "The publisher is what the program file names. Podbye does not check "
+            "its signature."))
+        self._risk_badge.setToolTip(_risk_help(entry.risk))
+        self._bottom_lbl.setText(_bottom_line(entry))
+        self._bottom_lbl.setVisible(True)
+        self._rec_text_lbl.setText(_why_title(entry))
+        self._apply_state_style()
+        # What the program does at sign-in, until a model has said it better.
+        explanation = "" if entry.ai_explanation else _what_it_does(entry)
+        # Never as rich text: it opens with a name some program chose.
+        self._explanation_lbl.setPlainText(explanation)
+        self._explanation_lbl.setVisible(bool(explanation))
+        self._show_answers(entry)
+        # Where it is registered, who made it and how old the binary is, on one
+        # quiet line, the way Findings states size, count and last-updated.
+        # In the order of what must survive when the line is cut.
+        meta = [_startup_source_text(entry.source_label), tr(entry.publisher_display)]
         if entry.target_modified_display:
             meta.append(tr("updated {date}", date=entry.target_modified_display))
-        self._meta_lbl.setText("  ·  ".join(m for m in meta if m))
+        self._meta_lbl.setText(" · ".join(m for m in meta if m))
         self._meta_lbl.setToolTip(_rail_tooltip(entry) if _target_is_stale(entry) else "")
-        self._impact_lbl.setText(tr(entry.impact) if entry.impact else "—")
+        self._impact_lbl.setText(tr(entry.impact) if entry.impact else "")
+        self._impact_lbl.setVisible(bool(entry.impact))
         self._path_lbl.setText(entry.path or entry.command or "—")
-        self._reason_lbl.setText(
-            tr(entry.risk_reason) or tr(entry.recommendation) or "")
 
     def update_entry(self, entry: StartupEntry):
         self.set_entry(entry)
-
-    @staticmethod
-    def _resolve_explanation(entry: StartupEntry) -> str:
-        if entry.ai_status == "ready" and entry.ai_explanation:
-            return entry.ai_explanation
-        if entry.ai_status in ("disabled", "unconfigured") and entry.ai_explanation:
-            return entry.ai_explanation
-        if entry.ai_status == "failed":
-            return entry.explanation_fallback or entry.ai_error or tr("Startup explanation failed.")
-        if entry.ai_status in ("pending", "analyzing", "stopping"):
-            return entry.explanation_fallback or tr("Startup analysis is in progress.")
-        return entry.explanation_fallback or tr("Startup explanation not available yet.")
-
-    @staticmethod
-    def _compact_text(text: str, limit: int = 220) -> str:
-        """Shorten an explanation for the panel, ending on a whole word.
-
-        A hard slice cut mid-word — "Disabling startup removes background
-        features until the app is opened manually. Disabl..." — which reads as
-        corrupted text rather than as a summary. These explanations are written
-        as three sentences, so preferring the last sentence end that fits
-        usually yields a clean, complete thought; a word boundary is the
-        fallback. The untruncated text stays available as the tooltip.
-        """
-        text = " ".join((text or "").split())
-        if len(text) <= limit:
-            return text
-        window = text[:limit]
-        end = max(window.rfind(". "), window.rfind("! "), window.rfind("? "))
-        # Only if a sentence ends late enough to still say something.
-        if end >= limit // 2:
-            return window[:end + 1]
-        cut = window.rfind(" ")
-        return (window[:cut] if cut > 0 else window).rstrip(" ,;:") + "…"
-
 
 class StartupRightSidebar(QFrame):
     """Persistent right-side inspector for selected startup metadata."""
@@ -1361,8 +1268,9 @@ class StartupRightSidebar(QFrame):
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
+        # The same style as the list's title beside it: they are one level.
         title = QLabel(tr("STARTUP INSPECTION"))
-        apply_tactical_label(title, font_size=8, letter_spacing=1)
+        apply_tactical_label(title, font_size=9, letter_spacing=2)
         hdr.addWidget(title)
         self._meta = meta_caption(tr("// details"))
         hdr.addWidget(self._meta)
@@ -1381,7 +1289,8 @@ class StartupRightSidebar(QFrame):
 
         self.detail_widget = StartupInspectorPanel(compact=True, ask_ai_cb=ask_ai_cb)
         style_container(self.detail_widget, "background: transparent; border: none;")
-        self.detail_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        # As tall as its text needs at this width; see the Findings sidebar.
+        self.detail_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.detail_widget.set_embedded_header_visible(False)
         self._scroll.setWidget(self.detail_widget)
         layout.addWidget(self._scroll, stretch=1)
@@ -1413,7 +1322,7 @@ class StartupRightSidebar(QFrame):
 
     def set_entry(self, entry: StartupEntry):
         self.detail_widget.set_entry(entry)
-        self._meta.setText(tr("// selected"))
+        self._meta.setText("")
 
     def clear(self):
         self.detail_widget.set_entry(None)
@@ -1451,6 +1360,7 @@ class StartupsScreen(QWidget):
         # Rows are rebound, not rebuilt — see _rebuild_entry_list. The pool
         # outlives every filter change and every re-analysis.
         self._row_pool: list = []
+        self._summary_labels: list = []     # (number, unit) of each card
         # Set the first time the page is opened, so a detection that finds
         # nothing does not restart on every visit.
         self._first_detection_started = False
@@ -1524,6 +1434,10 @@ class StartupsScreen(QWidget):
         header.addWidget(self._queue_lbl)
 
         self._btn_analyze = QPushButton(tr("Re-analyze") if analyzing else tr("Analyze Startups"))
+        if analyzing:
+            self._btn_analyze.setToolTip(tr(
+                "Reads the startup list again. The AI is asked only about entries "
+                "that have no answer yet."))
         self._btn_analyze.setObjectName("Subtle")
         self._btn_analyze.setCursor(Qt.PointingHandCursor)
         self._btn_analyze.clicked.connect(self._analyze)
@@ -1593,24 +1507,38 @@ class StartupsScreen(QWidget):
         self._scroll.setWidget(content)
         self._reapply_filters(initial=True)
 
-    def _build_summary(self, layout: QVBoxLayout):
+    def _summary_figures(self) -> list:
+        """(number, what it counts) for each card, in their order."""
         entries = self._entries
         total = len(entries)
         enabled = sum(1 for e in entries if e.enabled)
         needs_review = sum(1 for e in entries if e.risk == "Review")
         optional_count = sum(1 for e in entries if e.risk == "Optional")
 
+        return [(str(total), tr("detected")),
+                (str(enabled), tr("of {total}", total=total)),
+                (str(needs_review), tr("need review")),
+                (str(optional_count), tr("manual launch is fine"))]
+
+    def _refresh_summary(self):
+        """The cards count the same list the rows are drawn from."""
+        for (number, unit), (value, said) in zip(self._summary_labels,
+                                                 self._summary_figures()):
+            number.setText(value)
+            unit.setText(said)
+
+    def _build_summary(self, layout: QVBoxLayout):
         p = get_palette()
         cards_row = QHBoxLayout()
         cards_row.setSpacing(8)
+        self._summary_labels = []
 
-        for hdr, val, unit, color in [
-            (tr("TOTAL ENTRIES"), str(total), tr("detected"), ""),
-            (tr("ENABLED"), str(enabled), tr("of {total}", total=total), ""),
-            (tr("NEEDS REVIEW"), str(needs_review),
-             tr("need review"), p.get("review", "#d8b46a")),
-            (tr("OPTIONAL AT STARTUP"), str(optional_count), tr("manual launch is fine"), p.get("accent", "#7ab8d4")),
-        ]:
+        for (hdr, color), (val, unit) in zip([
+            (tr("TOTAL ENTRIES"), ""),
+            (tr("ENABLED"), ""),
+            (tr("NEEDS REVIEW"), p.get("review", "#d8b46a")),
+            (tr("OPTIONAL AT STARTUP"), p.get("accent", "#7ab8d4")),
+        ], self._summary_figures()):
             card = Panel()
             cl = card.with_layout(vertical=True, margins=(14, 10, 14, 10), spacing=2)
 
@@ -1634,6 +1562,7 @@ class StartupsScreen(QWidget):
             vrow.addWidget(u)
             vrow.addStretch()
             cl.addLayout(vrow)
+            self._summary_labels.append((n, u))
             cards_row.addWidget(card, stretch=1)
 
         layout.addLayout(cards_row)
@@ -1676,7 +1605,7 @@ class StartupsScreen(QWidget):
         left_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         left_layout = left_panel.with_layout(vertical=True, margins=(0, 0, 0, 0), spacing=0)
         self._build_left_panel(left_layout)
-        body_layout.addWidget(left_panel, stretch=7)
+        body_layout.addWidget(left_panel, stretch=3)
 
         self._right_sidebar = StartupRightSidebar(ask_ai_cb=self._on_ask_ai_startup)
         self._right_sidebar.detail_widget.toggle_requested.connect(
@@ -1686,7 +1615,10 @@ class StartupsScreen(QWidget):
         self._right_sidebar.detail_widget.task_scheduler_requested.connect(
             self._open_task_scheduler)
         self._detail_widget = self._right_sidebar.detail_widget
-        body_layout.addWidget(self._right_sidebar, stretch=3)
+        # The same limit as in Findings. The share is larger than the 3/10 it
+        # was, which cut paths short beside a list that was mostly empty.
+        self._right_sidebar.setMaximumWidth(PANEL_MAX_WIDTH)
+        body_layout.addWidget(self._right_sidebar, stretch=2)
         self._apply_detail_widget_style()
 
         layout.addWidget(body, stretch=1)
@@ -1791,6 +1723,8 @@ class StartupsScreen(QWidget):
         bottom.addWidget(status_lbl)
         for key, display in [("Enabled", tr("Enabled")), ("Disabled", tr("Disabled"))]:
             btn = self._filter_btn(display, self._status_filter == key)
+            btn.setIcon(QIcon(_state_pixmap(key == "Enabled")))
+            btn.setIconSize(QSize(10, 10))
             btn.clicked.connect(lambda _=False, k=key: self._set_status_filter(k))
             self._status_btns[key] = btn
             bottom.addWidget(btn)
@@ -1861,7 +1795,7 @@ class StartupsScreen(QWidget):
         if self._status_filter == "Disabled" and entry.enabled:
             return False
         if self._search:
-            haystack = f"{entry.name} {entry.publisher_display} {entry.path} {entry.source_label} {entry.command}".lower()
+            haystack = f"{entry.name} {tr(entry.publisher_display)} {entry.path} {entry.source_label} {entry.command}".lower()
             if self._search.lower() not in haystack:
                 return False
         return True
@@ -1928,6 +1862,13 @@ class StartupsScreen(QWidget):
         if not selected_visible:
             self._selected_key = None
             self._clear_detail_sidebar()
+            return
+        # The list may have been read again since the panel was filled. What it
+        # says, and the entry its switch acts on, must be the row's own.
+        selected = next(e for e in self._filtered if e.key == self._selected_key)
+        panel = getattr(self._right_sidebar, "detail_widget", None)
+        if panel is not None and panel._current_entry is not selected:
+            self._right_sidebar.set_entry(selected)
 
     def _select_entry(self, key: str):
         entry = next((e for e in self._filtered if e.key == key), None)
@@ -1977,12 +1918,16 @@ class StartupsScreen(QWidget):
         """
         from app.services import startup_control as sc
 
+        if sc.is_supported(entry.source) and not self._still_registered(entry):
+            return
         code, detail = sc.set_enabled(entry, enable)
         if code == sc.OK:
             confirmed = sc.read_state(entry)
             if confirmed is not None:
                 entry.enabled = confirmed
             self._refresh_one_entry(entry)
+            self._refresh_summary()
+            self._reapply_filters()
             return
 
         if code == sc.UNSUPPORTED:
@@ -2000,6 +1945,38 @@ class StartupsScreen(QWidget):
         panel = getattr(self._right_sidebar, "detail_widget", None)
         if panel is not None:
             panel._change_note.setText(message)
+
+    def _still_registered(self, entry) -> bool:
+        """True when Windows still has *entry* as it was shown.
+
+        Windows switches a registration by its name, whatever program is behind
+        it by now. So the list is read again at the click. When something else
+        answers to that name, or nothing does, the new list is shown and
+        nothing is changed.
+        """
+        from app.services.startup_detector import detect_startup_entries
+        try:
+            found = detect_startup_entries()
+        except Exception:
+            found = None
+        if found is not None:
+            if any(e.identity == entry.identity for e in found):
+                return True
+            self._show_found(found)
+        panel = getattr(self._right_sidebar, "detail_widget", None)
+        if panel is not None:
+            note = (tr("Nothing was changed: another program is registered under "
+                       "this name now. Check what it is first.")
+                    if found and any(e.key == entry.key for e in found) else
+                    tr("Nothing was changed: Windows no longer lists this entry.")
+                    if found is not None else
+                    tr("Nothing was changed: Podbye could not read the startup "
+                       "list again."))
+            if panel._current_entry is None:
+                panel._publisher_lbl.setText(note)
+            else:
+                panel._change_note.setText(note)
+        return False
 
     def _refresh_one_entry(self, entry):
         """Redraw the row and the inspector for one entry, in place."""
@@ -2146,7 +2123,7 @@ class StartupsScreen(QWidget):
 
         Deliberately does not touch the model. An automatic refresh may not
         start work that costs money and minutes: Re-analyze is the action that
-        re-runs the AI, and it stays the only one that does. A newly appeared
+        asks about what has no answer, and Ask again replaces one. A newly appeared
         entry is listed immediately and carries no verdict until asked for.
         """
         if self._ai_worker and self._ai_worker.isRunning():
@@ -2170,27 +2147,43 @@ class StartupsScreen(QWidget):
         except Exception:
             return                      # a refresh nobody asked for must not break the page
 
-        # Carry the AI work across for entries that are still here. Matching is
-        # by key, which is what the row widgets and the selection are keyed on.
-        previous = {e.key: e for e in self._entries}
+        self._show_found(found)
+
+    def _show_found(self, found: list):
+        """Put a new reading of the list on screen, with everything drawn from
+        the old one: answers, cards, rows and the open entry.
+
+        Nothing is cleared first: the rows on screen are replaced by the
+        rebuilt list, so reopening does not blank a list mid-read.
+        """
+        self._carry_answers(found)
+        self._entries = found
+        self._refresh_summary()
+        self._reapply_filters()
+
+    _AI_FIELDS = ("ai_status", "ai_explanation", "ai_error", "ai_language",
+                  "ai_detailed")
+
+    def _carry_answers(self, found: list):
+        """Give freshly read entries the answers already held for them.
+
+        Not when the entry starts something else now: an answer about the old
+        program under the same name would vouch for the new one.
+        """
+        previous = {e.identity: e for e in self._entries}
         for entry in found:
-            old = previous.get(entry.key)
+            old = previous.get(entry.identity)
             if old is None:
                 continue
-            entry.ai_status = old.ai_status
-            entry.ai_explanation = old.ai_explanation
+            for name in self._AI_FIELDS:
+                setattr(entry, name, getattr(old, name))
             entry.recommendation = old.recommendation
 
-        self._entries = found
-        # Nothing is cleared first: the rows on screen are replaced by the
-        # rebuilt list, so reopening does not blank a list mid-read.
-        self._reapply_filters()
-        # The selected entry may have been uninstalled between visits.
-        if self._selected_key and self._selected_key not in {e.key for e in self._entries}:
-            self._selected_key = None
-            self._clear_detail_sidebar()
-
     def _analyze(self):
+        """Read the list again and ask about what has no answer yet.
+
+        It used to clear and rewrite every answer. Only "Ask again" does that.
+        """
         # retire_worker, not a bare wait(): a thread that will not stop in
         # time is disowned there, so dropping this reference cannot destroy a
         # QThread mid-run.
@@ -2199,7 +2192,9 @@ class StartupsScreen(QWidget):
         self._ai_worker = None
 
         from app.services.startup_detector import detect_startup_entries
-        self._entries = detect_startup_entries()
+        found = detect_startup_entries()
+        self._carry_answers(found)
+        self._entries = found
         self._filtered = [e for e in self._entries if self._passes_filter(e)]
         self._selected_key = None
         self._show_results()
@@ -2208,17 +2203,15 @@ class StartupsScreen(QWidget):
     def _start_ai(self, entries: list | None = None):
         """Run the model over *entries*, defaulting to the whole list.
 
-        The worker analyses everything it is handed - there is no skip for an
-        entry that already has a verdict - so the subset matters. Re-analyze
-        passes nothing and gets the full run it promises; the refresh on open
-        passes only what arrived since the last visit, or opening the page
-        would silently do the expensive thing the button is for.
+        Entries that already have an answer are left out: only "Ask again" on
+        the entry itself replaces one.
         """
         if not self._settings_store:
             return
-        if not self._settings_store.get("ai_startups_enabled", True):
+        if not self._settings_store.get("ai_startups_enabled", False):
             for e in self._entries:
-                e.ai_status = "disabled"
+                if not e.ai_explanation:
+                    e.ai_status = "disabled"
             self._reapply_filters()
             return
 
@@ -2232,11 +2225,13 @@ class StartupsScreen(QWidget):
         # failure, and it is not the same state.
         if not self._settings_store.get("ai_model", ""):
             for e in self._entries:
-                e.ai_status = "unconfigured"
+                if not e.ai_explanation:
+                    e.ai_status = "unconfigured"
             self._reapply_filters()
             return
 
-        targets = self._entries if entries is None else entries
+        targets = [e for e in (self._entries if entries is None else entries)
+                   if not e.ai_explanation]
         if not targets:
             return
 
@@ -2255,7 +2250,7 @@ class StartupsScreen(QWidget):
         self._ai_worker.start()
         self.background_work_changed.emit()
 
-    def _on_ask_ai_startup(self, entry: StartupEntry) -> str:
+    def _on_ask_ai_startup(self, entry: StartupEntry, detailed: bool = False) -> str:
         """On-demand AI for a single startup entry — runs even when startup AI
         is switched off. Returns "" when queued, or a reason code otherwise."""
         if not self._settings_store:
@@ -2268,14 +2263,19 @@ class StartupsScreen(QWidget):
             )
             return "no-model"
         for old in self._live_workers():
-            if old.isRunning() and any(e is entry for e in old._entries):
+            if old.isRunning() and any(
+                    e.identity == entry.identity and (detailed or not is_stand_in(e))
+                    for e in old._entries):
                 old.cancel()
         # Queued until the worker holds the AI slot; it says "analyzing" when
         # the request is actually sent.
-        entry.ai_status = "pending"
-        entry.ai_explanation = ""
-        entry.ai_error = ""
-        worker = StartupAIWorker([entry], self._settings_store, parent=self)
+        # The answer on screen stays until a new one is in.
+        request = stand_in(entry) if detailed else entry
+        request.ai_status = "pending"
+        request.ai_error = ""
+        land(request)
+        worker = StartupAIWorker([request], self._settings_store, parent=self,
+                                 detailed=detailed)
         worker.entry_updated.connect(self._on_ai_entry_updated)
         worker.queue_status.connect(self._on_queue_status)
         # Keep a reference so the QThread isn't collected mid-run, and drop it
@@ -2294,7 +2294,36 @@ class StartupsScreen(QWidget):
         worker.deleteLater()
         self.background_work_changed.emit()
 
-    def _on_ai_entry_updated(self, entry: StartupEntry):
+    def _asked_again(self, item: StartupEntry) -> bool:
+        """True when a later request for the same answer is under way."""
+        newest = None
+        for worker in self._live_workers():         # in the order they started
+            if worker._cancel.is_set():
+                continue
+            for other in worker._entries:
+                if (other.identity == item.identity
+                        and is_stand_in(other) == is_stand_in(item)):
+                    newest = other
+        return newest is not None and newest is not item
+
+    def _on_ai_entry_updated(self, item: StartupEntry):
+        """Give an answer, or word of one, to the entry it was asked about.
+
+        The list may have been read again while the model was answering. The
+        same entry is then another object, and takes over the one answer that
+        was asked for. An entry that is gone, or starts something else now,
+        gets nothing.
+        """
+        if self._asked_again(item):
+            return
+        entry = next((e for e in self._entries if e.identity == item.identity), None)
+        if entry is None:
+            return
+        asked = land(item)
+        if asked is not entry:
+            for name in (("ai_detailed",) if is_stand_in(item) else
+                         ("ai_status", "ai_explanation", "ai_error", "ai_language")):
+                setattr(entry, name, getattr(asked, name))
         row = self._row_widgets.get(entry.key)
         if row is not None:
             row.update_entry(entry)

@@ -107,6 +107,105 @@ class RecyclePolicy:
         return ""
 
 
+# ── Which drives have a Recycle Bin Podbye can check ──────────────
+#
+# Windows keeps a bin on every local fixed drive, whatever its file system:
+# a USB disk formatted exFAT has one. Memory sticks and network drives have
+# none, and there Windows deletes for good.
+#
+# Podbye confirms each recycle. On NTFS the file ID it checked survives the
+# move into $Recycle.Bin. exFAT and FAT32 derive that ID from where the
+# directory entry sits, so it changes; there the confirmation is the record
+# Windows writes beside the recycled file, which names the original path and
+# size. ReFS is confirmed the same way, because whether its IDs survive has
+# not been checked on real hardware. A file system that is not on the list, or
+# cannot be read, is refused: unknown is not the same as supported.
+FILE_ID_SURVIVES = frozenset({"NTFS"})
+QUALIFIED_FILESYSTEMS = FILE_ID_SURVIVES | {"EXFAT", "FAT32", "FAT", "REFS"}
+
+
+# File system by volume, keyed by the st_dev of a file on it. Cleanup asks for
+# every file it recycles, and finding the volume of a path
+# (GetVolumePathNameW) cost 2.3 ms each time, a third of the per-file check.
+# A volume's file system cannot change without reformatting, which gives the
+# volume a new serial number, so a verified entry never goes stale.
+_FILESYSTEM_BY_VOLUME: dict[int, str] = {}
+
+
+def volume_filesystem(path: str) -> str:
+    """File system name (e.g. ``"NTFS"``) of the volume holding *path*, or ""."""
+    import os
+
+    try:
+        target = os.path.abspath(path)
+        try:
+            volume = os.lstat(target).st_dev
+        except OSError:
+            volume = 0
+        if volume and volume in _FILESYSTEM_BY_VOLUME:
+            return _FILESYSTEM_BY_VOLUME[volume]
+        root = ctypes.create_unicode_buffer(max(len(target) + 2, 261))
+        if not ctypes.windll.kernel32.GetVolumePathNameW(
+                ctypes.c_wchar_p(target), root, len(root)):
+            return ""
+        name = ctypes.create_unicode_buffer(64)
+        serial = ctypes.c_uint32()
+        if not ctypes.windll.kernel32.GetVolumeInformationW(
+                ctypes.c_wchar_p(root.value), None, 0, ctypes.byref(serial), None, None,
+                name, len(name)):
+            return ""
+    except Exception:
+        return ""
+    # Remembered only when the volume queried is the one the file is on.
+    if name.value and volume and serial.value == volume & 0xFFFFFFFF:
+        _FILESYSTEM_BY_VOLUME[volume] = name.value
+    return name.value or ""
+
+
+# GetDriveTypeW: removable, network and optical drives have no Recycle Bin.
+_WITHOUT_A_BIN = frozenset({2, 4, 5})
+_KIND_BY_VOLUME: dict[int, int] = {}
+
+
+def drive_kind(path: str) -> int:
+    """GetDriveTypeW for the drive holding *path*; 0 when it cannot be read."""
+    import os
+
+    target = os.path.abspath(path)
+    try:
+        volume = os.lstat(target).st_dev
+    except OSError:
+        volume = 0
+    if volume in _KIND_BY_VOLUME:
+        return _KIND_BY_VOLUME[volume]
+    try:
+        from app.services.drives import volume_root
+        kind = int(ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(volume_root(target))))
+    except Exception:
+        return 0
+    if volume:
+        _KIND_BY_VOLUME[volume] = kind
+    return kind
+
+
+def filesystem_refusal(path: str) -> str:
+    """Why the drive holding *path* cannot recycle at all, or "".
+
+    "no_recycle_bin" where Windows has none, "filesystem_unsupported" where
+    Podbye could not confirm what Windows did.
+    """
+    if drive_kind(path) in _WITHOUT_A_BIN:
+        return "no_recycle_bin"
+    if volume_filesystem(path).upper() in QUALIFIED_FILESYSTEMS:
+        return ""
+    return "filesystem_unsupported"
+
+
+def file_id_survives(path: str) -> bool:
+    """True where a recycled file keeps the ID it had before the move."""
+    return volume_filesystem(path).upper() in FILE_ID_SURVIVES
+
+
 def _volume_guid(path: str) -> str:
     """``{guid}`` of the volume holding *path*, or ""."""
     import os
@@ -141,17 +240,19 @@ def recycle_bin_policy(path: str) -> RecyclePolicy:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _BITBUCKET + "\\" + guid) as key:
             nuke = max_mb = None
             try:
-                nuke = bool(winreg.QueryValueEx(key, "NukeOnDelete")[0])
+                value, kind = winreg.QueryValueEx(key, "NukeOnDelete")
+                if kind == winreg.REG_DWORD and value in (0, 1):
+                    nuke = bool(value)
             except OSError:
                 pass
             try:
-                max_mb = int(winreg.QueryValueEx(key, "MaxCapacity")[0])
+                value, kind = winreg.QueryValueEx(key, "MaxCapacity")
+                # winreg exposes the managed (-1) sentinel as an unsigned DWORD.
+                if kind == winreg.REG_DWORD and isinstance(value, int) and 0 <= value < 0xffffffff:
+                    max_mb = value
             except OSError:
                 pass
     except OSError:
         return RecyclePolicy()
-    # MaxCapacity is in megabytes; -1 means "let Windows manage it", which is
-    # a size we cannot predict, so it stays unknown rather than becoming a
-    # nonsensical negative limit.
-    max_bytes = max_mb * 1024 * 1024 if max_mb is not None and max_mb >= 0 else None
+    max_bytes = max_mb * 1024 * 1024 if max_mb is not None else None
     return RecyclePolicy(nuke_on_delete=nuke, max_bytes=max_bytes)

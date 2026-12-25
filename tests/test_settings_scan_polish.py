@@ -45,6 +45,32 @@ def test_safeguards_keeps_both_switches_on_the_control_column(scan):
     assert isinstance(s._cb_confirm_risky, QCheckBox)
 
 
+@pytest.mark.parametrize("language", ["English", "Ukrainian"])
+@pytest.mark.parametrize("width", [1000, 1400, 1700, 2300])
+def test_each_checkbox_is_level_with_the_label_that_names_it(qapp, width, language):
+    """Beside a five-line description the label sat 29 pixels too low."""
+    from app.i18n import get_language, set_language, tr
+    before = get_language()
+    set_language(language)
+    s = SettingsScreen()
+    try:
+        s.resize(width, 900)
+        s.show()
+        s._switch_section("scan")
+        qapp.processEvents()
+        qapp.processEvents()
+        labels = {label.text(): label for label in s.findChildren(QLabel)}
+        for name, box in ((tr("Confirm every cleanup"), s._cb_confirm_risky),
+                          (tr("Scan across drives"), s._cb_cross_volumes)):
+            label = labels[name]
+            middle = [w.mapTo(s, w.rect().center()).y() for w in (label, box)]
+            assert abs(middle[0] - middle[1]) <= 1, name
+    finally:
+        s.deleteLater()
+        set_language(before)
+        qapp.processEvents()
+
+
 def test_safeguards_still_defaults_to_confirming(scan):
     """A safety default, not a layout detail."""
     s, _page = scan

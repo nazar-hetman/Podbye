@@ -34,10 +34,10 @@ _FILE_ATTR_REPARSE_POINT = 0x400
 
 # ── Detection API ──────────────────────────────────────────────────
 
-def detect_cloud_roots() -> dict[str, str]:
+def detect_cloud_roots(*, strict=False) -> dict[str, str]:
     """Return {normalized_path: provider_name} for all cloud-sync roots found.
 
-    Windows-only. Returns empty dict on other platforms or on permission errors.
+    Cleanup requests strict reads. A missing optional provider is normal.
     """
     if sys.platform != "win32":
         return {}
@@ -56,7 +56,9 @@ def detect_cloud_roots() -> dict[str, str]:
             while True:
                 try:
                     name = winreg.EnumKey(accounts, index)
-                except OSError:
+                except OSError as exc:
+                    if strict and getattr(exc, "winerror", None) != 259:  # ERROR_NO_MORE_ITEMS
+                        raise
                     break
                 index += 1
                 try:
@@ -64,10 +66,16 @@ def detect_cloud_roots() -> dict[str, str]:
                         location, _ = winreg.QueryValueEx(account, "UserFolder")
                         if isinstance(location, str) and location:
                             roots[_norm(location)] = "OneDrive"
-                except OSError:
+                except FileNotFoundError:
                     continue
-    except OSError:
+                except OSError:
+                    if strict:
+                        raise
+    except FileNotFoundError:
         pass
+    except OSError:
+        if strict:
+            raise
     user_profile = os.environ.get("USERPROFILE", "")
     if not user_profile:
         return roots
@@ -75,14 +83,15 @@ def detect_cloud_roots() -> dict[str, str]:
     try:
         entries = os.listdir(user_profile)
     except OSError:
+        if strict:
+            raise
         return roots
     for entry in entries:
-        full = os.path.join(user_profile, entry)
-        if not os.path.isdir(full):
-            continue
-
         provider = _match_provider(entry)
         if provider:
+            full = os.path.join(user_profile, entry)
+            if not strict and not os.path.isdir(full):
+                continue
             norm = _norm(full)
             roots[norm] = provider
 
@@ -127,7 +136,7 @@ def is_cloud_placeholder(path: str) -> bool:
 # ── Internal helpers ───────────────────────────────────────────────
 
 def _norm(path: str) -> str:
-    return path.replace("\\", "/").lower().rstrip("/")
+    return os.path.normpath(path).replace("\\", "/").lower().rstrip("/") if path else ""
 
 
 def _match_provider(entry: str) -> str | None:

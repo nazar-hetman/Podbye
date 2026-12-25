@@ -10,9 +10,8 @@ Two things can make that unsafe, and the cleanup entry point asks here first:
   saved with, so a rule that has since made Podbye more careful does not
   apply to them. Cleanup is refused until the target is scanned again, and
   Home, History and Findings say so before anyone tries.
-* **Stale** - the scan is more than a day old. Folders are recycled whole,
-  and their contents may have changed since anything looked at them. The user
-  is asked before anything moves.
+* **Stale** - the scan is more than a day old. Files may have changed since
+  anything looked at them. The user is asked before anything moves.
 """
 from __future__ import annotations
 
@@ -44,6 +43,14 @@ def outdated_results_message() -> str:
               "scan this location again before cleaning up.")
 
 
+def unchecked_results_message() -> str:
+    """What to tell someone about saved results that hold no file checks."""
+    from app.i18n import tr
+    return tr("These are saved results: you can look through them, but nothing "
+              "can be removed yet. Scan this location again first, so Podbye "
+              "can check that every file is still the one it looked at.")
+
+
 def cleanup_gate(scan_state, now: float | None = None) -> str:
     """USABLE, STALE or OUTDATED for the results *scan_state* holds."""
     is_current = getattr(scan_state, "classifier_is_current", None)
@@ -53,3 +60,24 @@ def cleanup_gate(scan_state, now: float | None = None) -> str:
     if callable(age) and age(now) > STALE_AFTER_SECONDS:
         return STALE
     return USABLE
+
+
+def cleanup_block_reason(scan_state) -> str:
+    """One line for the detail panel when nothing may be removed, or "".
+
+    Only for results cleanup refuses. Results that are merely a day old can
+    still be cleaned from after the question _run_cleanup asks, so they are
+    not blocked here either.
+    """
+    from app.i18n import tr
+    if scan_state is None:
+        return ""
+    if cleanup_gate(scan_state) == OUTDATED:
+        return tr("Nothing can be removed from these results: an earlier "
+                  "version of Podbye made them, and its safety rules have "
+                  "changed since. Scan this location again first.")
+    unchecked = getattr(scan_state, "restored_without_file_checks", None)
+    if callable(unchecked) and unchecked() is True:
+        return tr("Nothing can be removed from saved results. Scan this "
+                  "location again first.")
+    return ""

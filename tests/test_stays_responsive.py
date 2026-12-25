@@ -36,9 +36,9 @@ import app.screens.findings_dashboard as fd
 from app.themes.theme_manager import build_qss
 
 
-def _entities(n):
+def _entities(n, kind="application"):
     return [{"path": f"C:/x/app_{i:05d}", "name": f"Application {i:05d}",
-             "entity_type": "application",
+             "entity_type": kind,
              "entity_type_label": "Installed application",
              "size_bytes": (i + 1) * 10 ** 6, "size": "10 MB",
              "file_count": 100 + i, "folder_count": 5,
@@ -52,12 +52,12 @@ def category(qapp):
     qapp.setStyleSheet(build_qss("forest"))
     made = []
 
-    def build(count):
+    def build(count, kind="application"):
         view = fd.CategoryDetailView()
         view._app_index_cache = {}
         view.resize(1500, 900)
         view.show()
-        view.set_category("Applications", _entities(count))
+        view.set_category("Applications", _entities(count, kind))
         for _ in range(4):
             qapp.processEvents()
         made.append(view)
@@ -110,7 +110,9 @@ def test_the_count_says_it_is_showing_a_subset(category):
     # what survived eliding.
     label = view._list_count_lbl.full_text()
 
-    assert "250" in label and "5,000" in label, label
+    assert "250" in label, label
+    # The whole number is said once, in the header above.
+    assert "5,000 items" in view._stats_lbl.text()
     assert "search or filter" in label
     assert view._list_count_lbl.width() > 0, "the caption rendered at zero width"
 
@@ -140,16 +142,15 @@ def test_search_still_finds_what_is_not_painted(category):
     assert len(found) == 1
 
 
-def test_select_all_still_arms_everything_filtered(category):
-    """_eligible_rows walks the proxy, not the painted rows. If it ever stops
-    doing that, a bulk action would quietly act on a quarter of what the
-    button offers."""
-    view = category(5000)
-
-    eligible = view._eligible_rows()
-
-    assert len(eligible) > fd.CategoryDetailView._ROW_RENDER_CAP
-    assert len(eligible) > 3000     # everything that is not Protected/Kept
+def test_select_all_reaches_every_safe_item_not_just_the_painted(category):
+    """If it ever took only the painted rows, a bulk action would quietly act
+    on a part of what the button says."""
+    view = category(5000, "cache_folder")      # programs cannot be ticked
+    safe = sum(e["risk"] == "Safe" for e in view._all_entities())
+    assert safe > fd.CategoryDetailView._ROW_RENDER_CAP
+    assert view._btn_select_all.text() == f"Select {safe:,} safe items"
+    view._select_all_visible()
+    assert len(view._model.checked_entities()) == safe
 
 
 def test_the_risk_filter_reaches_the_whole_set(category):

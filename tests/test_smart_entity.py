@@ -66,15 +66,16 @@ def test_to_dict_why_explains_type_reason_and_removal_impact():
 def test_duplicate_group_why_explains_identical_copies():
     d = _entity(
         "duplicate_group",
+        path="C:/keeper/report.pdf",
         size_bytes=3000,
         dup_reclaimable=2000,
         risk="Optional",
         risk_reason="",
         duplicate_locations=[
             {"path": "C:/keeper/report.pdf", "name": "report.pdf"},
-            {"path": "D:/copies/report.pdf", "name": "report.pdf"},
+            {"path": "C:/copies/report.pdf", "name": "report.pdf"},
         ],
-        removable_duplicate_paths=["D:/copies/report.pdf"],
+        removable_duplicate_paths=["C:/copies/report.pdf"],
     ).to_dict()
 
     assert "Duplicate File Group" in d["why"]
@@ -90,9 +91,11 @@ def test_safe_entity_is_fully_reclaimable():
 def test_duplicate_group_displays_reclaimable_size():
     d = _entity(
         "duplicate_group",
+        path="C:/dup/kept.bin",
         size_bytes=3000,
         dup_reclaimable=2000,
         risk="Optional",
+        duplicate_locations=[{"path": "C:/dup/kept.bin"}, {"path": "C:/dup/extra.bin"}],
         removable_duplicate_paths=["C:/dup/extra.bin"],
     ).to_dict()
 
@@ -104,6 +107,7 @@ def test_duplicate_group_displays_reclaimable_size():
 def test_duplicate_title_uses_representative_filename_and_copy_count():
     item = _entity(
         "duplicate_group",
+        path="C:/keeper/report.pdf",
         name="Duplicate Files",
         file_count=3,
         duplicate_locations=[
@@ -125,15 +129,15 @@ def test_duplicate_cleanup_targets_only_explicit_extra_files():
         risk="Optional",
         duplicate_locations=[
             {"path": "C:/keeper/file.bin", "size_bytes": 1000, "role": "keep candidate"},
-            {"path": "D:/copies/file.bin", "size_bytes": 1000, "role": "extra copy candidate"},
-            {"path": "E:/more/file.bin", "size_bytes": 1000, "role": "extra copy candidate"},
+            {"path": "C:/copies/file.bin", "size_bytes": 1000, "role": "extra copy candidate"},
+            {"path": "C:/more/file.bin", "size_bytes": 1000, "role": "extra copy candidate"},
         ],
-        removable_duplicate_paths=["D:/copies/file.bin", "E:/more/file.bin"],
+        removable_duplicate_paths=["C:/copies/file.bin", "C:/more/file.bin"],
     ).to_dict()
 
     targets = _cleanup_targets_for_item(item)
 
-    assert [t["path"] for t in targets] == ["D:/copies/file.bin", "E:/more/file.bin"]
+    assert [t["path"] for t in targets] == ["C:/copies/file.bin", "C:/more/file.bin"]
     assert "C:/keeper" not in [t["path"] for t in targets]
     assert "C:/keeper/file.bin" not in [t["path"] for t in targets]
     assert all(t["cleanup_source_type"] == "duplicate_group" for t in targets)

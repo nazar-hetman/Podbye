@@ -321,15 +321,14 @@ def test_an_undecidable_reparse_check_takes_nothing(tree, monkeypatch):
 
 # ── legacy sessions ───────────────────────────────────────────────
 
-def test_a_restored_legacy_entity_has_no_evidence_and_no_rule():
-    """Sessions saved before these fields existed must read as *absent*,
+def test_a_restored_legacy_entity_has_no_rule():
+    """Sessions saved before this field existed must read as *absent*,
     never as proven."""
     from app.models.smart_entity import SmartEntity
 
     e = SmartEntity(path="C:/x", name="x", entity_type="build_folder")
     row = e.to_dict()
 
-    assert row["evidence"] == ""
     assert row["component_rule_id"] == ""
 
 

@@ -94,6 +94,7 @@ class PodbyeWindow(QMainWindow):
         self._force_quit = False        # set by the tray "Quit" action
         self._shutting_down = False
         self._in_background = False     # window hidden, work continuing in tray
+        self.instance_guard = None      # set by main(): app/single_instance.py
         self._tray_intro_shown = False  # one-time "still running" balloon
         self._bg_done_notified = False  # completion notice fired for this stint
         self._pending_lang = None       # deferred UI language (set mid-analysis)
@@ -159,8 +160,9 @@ class PodbyeWindow(QMainWindow):
 
         A language change reconstructs every screen, and the screens are where
         results that were expensive to produce happen to live. The shared
-        ScanState survives because the window owns it, but two things did not:
+        ScanState survives because the window owns it, but these did not:
 
+        * **What the duplicate comparison read.** Hours, on a USB drive.
         * **Startup entries.** The new screen came up empty, so its showEvent
           re-read the registry and the Startup folders — 285ms of synchronous
           filesystem work inside the switch — and every AI explanation was
@@ -185,6 +187,10 @@ class PodbyeWindow(QMainWindow):
         if entries:
             carried["startups"] = (entries, getattr(startups, "_selected_key", None))
 
+        analyze = screens.get("Analyze")
+        if getattr(analyze, "_dup_memory", None):
+            carried["duplicates"] = analyze._dup_memory
+
         return carried
 
     def _restore_carried_state(self, carried: dict) -> None:
@@ -197,6 +203,7 @@ class PodbyeWindow(QMainWindow):
         if not carried:
             return
         try:
+            self._screens["Analyze"]._dup_memory = carried.get("duplicates")
             entries, selected = carried.get("startups", (None, None))
             startups = self._screens.get("Startups")
             if entries and startups is not None:
@@ -257,6 +264,7 @@ class PodbyeWindow(QMainWindow):
 
         quick_cleanup = QuickCleanupScreen()
         quick_cleanup.set_settings_store(self._settings_store)
+        quick_cleanup.set_scan_state(self._scan_state)
         self._add_screen("Quick Cleanup", quick_cleanup)
 
         analyze = AnalyzeScreen()
@@ -274,6 +282,7 @@ class PodbyeWindow(QMainWindow):
         self._add_screen("Startups", startups)
 
         history = HistoryScreen()
+        history.set_scan_state(self._scan_state)
         self._add_screen("History", history)
 
         settings = SettingsScreen(
@@ -305,6 +314,7 @@ class PodbyeWindow(QMainWindow):
         findings.ai_settings_requested.connect(self._navigate_to_ai_settings)
 
         analyze_screen = self._screens["Analyze"]
+        findings.set_comparison(analyze_screen)
         analyze_screen.duplicate_activity_changed.connect(self._refresh_shell_chrome)
         analyze_screen.duplicate_activity_changed.connect(self._maybe_apply_pending_language)
         analyze_screen.category_clicked.connect(
@@ -604,6 +614,10 @@ class PodbyeWindow(QMainWindow):
         right = f"MODEL · {model_short or '—'}"
         self._sidebar.update_status(status=self._shell_status_text())
         self._topbar.set_right_text(right)
+        self._screens["Findings"].refresh_comparison()
+        analyze = self._screens.get("Analyze")
+        if analyze is not None:
+            analyze._duplicate_stage.refresh()
         self._sync_tray()
 
     def _sync_tray(self):
@@ -854,6 +868,18 @@ class PodbyeWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def bring_to_front(self):
+        """Another copy of Podbye was started: show this one instead."""
+        if getattr(self, "_shutting_down", False):
+            return
+        if self._in_background or not self.isVisible():
+            self._restore_from_tray()
+            return
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.raise_()
+        self.activateWindow()
+
     def _quit_from_tray(self):
         """Tray 'Quit' — force a real shutdown via closeEvent."""
         self._force_quit = True
@@ -870,6 +896,8 @@ class PodbyeWindow(QMainWindow):
         if getattr(self, "_shutting_down", False):
             return
         self._shutting_down = True
+        if self.instance_guard is not None:
+            self.instance_guard.stop_listening()
         self._stop_pending_language_poll()
         begin_contents_shutdown(self)
         if self._scan_state.is_running:
@@ -933,6 +961,7 @@ class PodbyeWindow(QMainWindow):
         while bin_emptier.is_emptying():
             bin_emptier.wait(50)
             QApplication.processEvents()
+        bin_emptier.wait()      # through the thread's exit path, not just run()
         for thread in cleanup_threads:
             while _is_running(thread):
                 thread.wait(50)
@@ -1046,6 +1075,14 @@ class PodbyeWindow(QMainWindow):
 
 
 def main():
+    # Crashes and unhandled errors go to a local log; the windowed build has
+    # no console to show them. Never a reason not to start.
+    try:
+        from app import diagnostics
+        diagnostics.install()
+    except Exception:
+        pass
+
     # High-DPI attribute (Qt 5 compat, harmless on Qt 6)
     try:
         QApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -1070,6 +1107,10 @@ def main():
     # so closing the last window must not auto-quit the app.
     app.setQuitOnLastWindowClosed(False)
 
+    # Only with PODBYE_STALL_LOG set: notes where the window stood still.
+    from app.services.stall_log import start_if_asked
+    app.stall_log = start_if_asked()
+
     # Yes/No/Cancel on message boxes follow the chosen language.
     from app.i18n import install_qt_button_translator
     install_qt_button_translator(app)
@@ -1082,10 +1123,35 @@ def main():
     font.setHintingPreference(QFont.PreferFullHinting)
     app.setFont(font)
 
+    # One Podbye per Windows profile: a second copy would write the same
+    # History and session files. It brings the first one forward instead.
+    from app.single_instance import NO_ANSWER, START, InstanceGuard
+    guard = InstanceGuard()
+    turn = guard.begin()
+    if turn == NO_ANSWER:
+        from PySide6.QtWidgets import QMessageBox
+        try:
+            init_language(SettingsStore())
+        except Exception:
+            pass
+        QMessageBox.information(
+            None, tr("Podbye is already running"),
+            tr("Podbye is already open for this Windows account. Use that "
+               "window, or its icon in the notification area."))
+    if turn != START:
+        sys.exit(0)
+
     window = PodbyeWindow()
+    window.instance_guard = guard
+    try:
+        guard.listen(window.bring_to_front)
+    except Exception:
+        pass        # a later copy then says Podbye is running instead
     window.show()
 
-    sys.exit(app.exec())
+    code = app.exec()
+    guard.release()
+    sys.exit(code)
 
 
 if __name__ == "__main__":

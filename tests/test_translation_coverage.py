@@ -60,8 +60,10 @@ def _tr_keys() -> set[str]:
         except SyntaxError:
             continue
         for node in ast.walk(tree):
+            # tr_count() takes its key the same way: its strings were
+            # invisible here, so a missing count template passed.
             if (isinstance(node, ast.Call)
-                    and getattr(node.func, "id", "") == "tr"
+                    and getattr(node.func, "id", "") in ("tr", "tr_count")
                     and node.args
                     and isinstance(node.args[0], ast.Constant)
                     and isinstance(node.args[0].value, str)):
@@ -219,8 +221,18 @@ def _dynamic_tables() -> dict[str, set[str]]:
     from app.models.file_grouping import OTHER_KIND, _KIND_BY_EXT
     import app.services.quick_cleanup_detector as qc_detector
     from app.models.entity_grouping import _CONTAINER_LABELS
+    from app.services import cleanup_result_classifier as results
 
     tables = {
+        # Why the Recycle Bin did not take something, and the texts used when
+        # there is no single reason.
+        "refusal reasons": {
+            *results._NOT_RECYCLABLE_HEADLINE.values(),
+            *results._NOT_RECYCLABLE_DETAIL.values(),
+            *results._NOT_RECYCLABLE_BREAKDOWN.values(),
+            "Nothing was deleted — the Recycle Bin would not take it.",
+            "The item was left on disk rather than removed permanently.",
+            "not recyclable"},
         "quick cleanup explanations":
             set(qc._EXPLANATIONS.values()) | {qc._EXPLANATION_FALLBACK},
         "categories": set(_CATEGORY_BY_TYPE.values()),

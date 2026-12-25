@@ -95,8 +95,15 @@ jobs:
           if ($qt.Count -lt 1) {
             throw "Qt DLLs are not present as separate files — the build must stay one-folder (LGPL v3 s4(d))."
           }
-          if ($qt.Name | Where-Object { $_ -notin @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Svg.dll') }) {
+          if ($qt.Name | Where-Object { $_ -notin @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Svg.dll', 'Qt6Network.dll') }) {
             throw 'Unexpected Qt modules: check their licensing before distributing.'
+          }
+          # Qt6Network.dll is shipped for the local single-instance pipe only.
+          # Its TLS and network-information plugins must stay out of the build.
+          foreach ($d in @('tls', 'networkinformation')) {
+            if (Test-Path "dist\Podbye\_internal\PySide6\plugins\$d") {
+              throw "Qt network plugin folder '$d' must not be distributed."
+            }
           }
           if (Test-Path 'dist\Podbye\_internal\PySide6\opengl32sw.dll') {
             throw 'Unused software OpenGL renderer must not be distributed.'

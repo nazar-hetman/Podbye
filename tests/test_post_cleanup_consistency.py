@@ -115,7 +115,8 @@ def test_partial_duplicate_cleanup_updates_survivor_metrics():
     group = SmartEntity(files[0].path, "fixture · 3 copies", "duplicate_group",
                         size_bytes=30, file_count=3, dup_reclaimable=20,
                         removable_duplicate_paths=[f.path for f in files[1:]],
-                        duplicate_locations=[dict(path=f.path, size_bytes=10) for f in files])
+                        duplicate_locations=[dict(path=f.path, volume="T:\\", size_bytes=10)
+                                             for f in files])
     state._entities = [group]
     state.remove_entities_by_path({files[1].path})
     assert group.file_count == 2 and group.size_bytes == 20
@@ -132,6 +133,8 @@ def test_completed_duplicate_cleanup_preserves_the_keeper_raw_finding(qapp):
     state.add_findings([keeper, extra])
     group = SmartEntity(keeper.path, "fixture · 2 copies", "duplicate_group",
                         size_bytes=20, file_count=2, dup_reclaimable=10,
+                        duplicate_locations=[dict(path=f.path, volume="T:\\", size_bytes=10)
+                                             for f in (keeper, extra)],
                         removable_duplicate_paths=[extra.path])
     state._entities = [group]
     dialog = CleanupConfirmDialog([group.to_dict()], scan_state=state)

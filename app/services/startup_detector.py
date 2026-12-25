@@ -10,14 +10,17 @@ Returns a list of StartupEntry objects, deduplicated and risk-classified.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import re
 import struct
 import subprocess
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
+from app.i18n import tr
 from app.models.startup_entry import StartupEntry
 
 
@@ -62,8 +65,8 @@ _OPTIONAL_NAME_KEYS = {
     "zoom", "skype", "teams", "office", "acrobat",
     # Browser helpers
     "chrome update", "firefox update",
-    # General agents / daemons that may have delayed impact
-    "agent", "daemon", "helper",
+    # "agent", "daemon" and "helper" used to be here. They say how a program
+    # runs, not what it is for, and "a convenience" is a claim about the latter.
 }
 
 _SAFE_NAME_KEYS = {
@@ -74,8 +77,42 @@ _SAFE_NAME_KEYS = {
 }
 
 _REMOTE_ACCESS_KEYS = {
-    "tailscale", "teamviewer", "anydesk", "parsec",
+    "tailscale", "teamviewer", "anydesk", "parsec", "rustdesk", "zerotier",
+    "splashtop", "logmein", "chrome remote desktop",
+    # VPN clients that join this PC to another network. Filed under security
+    # until a real OpenVPN entry read "disabling can reduce active protection".
+    "openvpn", "wireguard", "anyconnect", "cisco secure client",
+    "globalprotect", "forticlient",
 }
+
+# The same thing under a name Podbye has never heard of. A list of products is
+# always behind: "Acme VPN Helper" matched the word "helper" and was called a
+# convenience. "vpn" and "vnc" count anywhere in a word (acmevpn, tightvnc);
+# nothing unrelated contains them. "remote" alone does not: Chrome is started
+# with --remote-debugging-port.
+_REMOTE_LETTERS = re.compile(r"vpn|vnc")
+_REMOTE_PHRASES = tuple(
+    f"remote {word}" for word in (
+        "desktop", "access", "support", "assistance", "assist", "control",
+        "admin", "administration", "management", "connect", "connection",
+        "login", "host", "client", "server", "service", "agent", "helper",
+        "viewer", "session", "utilities", "pc", "shell")
+) + ("rdp", "mstsc", "sshd", "ssh server", "tunnel", "mesh agent", "meshagent",
+     "rmm", "screenconnect", "connectwise", "bomgar", "beyondtrust", "dameware",
+     "radmin", "ammyy", "supremo", "aeroadmin", "ultraviewer", "getscreen",
+     "dwagent", "dwservice", "nomachine", "todesk", "sunlogin", "hamachi",
+     "softether", "netbird", "twingate", "pritunl", "zscaler", "pulse secure",
+     "ngrok", "cloudflared")
+
+# Podbye cannot see whether anyone reaches this PC from elsewhere, and being
+# wrong locks them out, so these are never filed as a mere convenience.
+REMOTE_ACCESS_REASON = ("Remote-access service — disable only if you never "
+                        "connect to this PC remotely")
+REMOTE_EVIDENCE_REASON = ("May be part of remote access or a VPN — disable only "
+                          "if you never connect to this PC remotely")
+
+UNREAD_SHORTCUT_REASON = ("Podbye could not read everything this shortcut starts "
+                          "— review before changing it")
 
 _KNOWN_PUBLISHERS = {
     "asus": "ASUS",
@@ -188,14 +225,27 @@ _LIGHT_KEYS = ("ditto", "greenshot", "sharex", "rainmeter", "notion",
                "obsidian", "spotify", "vlc", "7-zip")
 
 
-def _infer_role(name: str, path: str, publisher: str, product_name: str) -> str:
+def _remote_evidence(*parts: str) -> str:
+    """"named" for a product Podbye knows, "likely" for a telling word, or ""."""
+    space = _search_space(*parts)
+    if _contains_any(space, _REMOTE_ACCESS_KEYS):
+        return "named"
+    if _REMOTE_LETTERS.search(space) or _contains_any(space, _REMOTE_PHRASES):
+        return "likely"
+    return ""
+
+
+def _infer_role(name: str, path: str, publisher: str, product_name: str,
+                command: str = "") -> str:
     space = _search_space(name, path or "", publisher or "", product_name or "")
 
     if _contains_any(space, _PROTECTED_NAME_KEYS | _SECURITY_NAME_KEYS):
         return "Security component"
     if _contains_any(space, _HARDWARE_NAME_KEYS):
         return "Hardware utility"
-    if _contains_any(space, _REMOTE_ACCESS_KEYS):
+    # Before every other role: the words further down are weaker evidence, and
+    # a remote-access program has an updater and a helper like any other.
+    if _remote_evidence(name, path, publisher, product_name, command):
         return "Remote access service"
     # Chat before games: "Xbox" used to be caught by the sync branch's bare
     # "box", and the one entry that really is a game launcher never reached
@@ -215,11 +265,12 @@ def _infer_role(name: str, path: str, publisher: str, product_name: str) -> str:
     return "Startup item"
 
 
-def _classify_risk(name: str, path: str, publisher: str, product_name: str) -> tuple[str, str]:
+def _classify_risk(name: str, path: str, publisher: str, product_name: str,
+                   command: str = "") -> tuple[str, str]:
     """Return (recommendation_level, reason) for a startup entry."""
     lo_path = (path or "").lower()
     name_space = _search_space(name)
-    role = _infer_role(name, path, publisher, product_name)
+    role = _infer_role(name, path, publisher, product_name, command)
 
     # Protected: Microsoft system component running from system dirs
     is_msft = _contains_any(_search_space(publisher or "", name), ("microsoft",))
@@ -247,6 +298,9 @@ def _classify_risk(name: str, path: str, publisher: str, product_name: str) -> t
     suspicious_dirs = ("\\temp\\", "\\tmp\\", "\\downloads\\", "\\desktop\\", "\\recycle.bin\\")
     if any(seg in lo_path for seg in suspicious_dirs):
         return "Review", "Starts from an unusual location — verify before changing it"
+    if role == "Remote access service":
+        named = _remote_evidence(name, path, publisher, product_name, command) == "named"
+        return "Review", REMOTE_ACCESS_REASON if named else REMOTE_EVIDENCE_REASON
     if not publisher:
         # Read from the file's version details, which any program can fill
         # in; nothing here checks a signature, so nothing here says "verify".
@@ -255,12 +309,11 @@ def _classify_risk(name: str, path: str, publisher: str, product_name: str) -> t
     # Optional
     if role in {
         "Background sync",
-        "Remote access service",
         "Communication app",
         "Game launcher",
         "Creative helper",
         "Update helper",
-    } or _contains_any(name_space, _OPTIONAL_NAME_KEYS) or _contains_any(name_space, _REMOTE_ACCESS_KEYS):
+    } or _contains_any(name_space, _OPTIONAL_NAME_KEYS):
         return "Optional", "Useful convenience startup — can be opened manually when needed"
 
     # Safe
@@ -287,8 +340,9 @@ def is_system_managed(reason: str) -> bool:
     return reason in _SYSTEM_MANAGED_REASONS
 
 
-def _classify_impact(name: str, path: str, publisher: str, product_name: str) -> str:
-    return _infer_role(name, path, publisher, product_name)
+def _classify_impact(name: str, path: str, publisher: str, product_name: str,
+                     command: str = "") -> str:
+    return _infer_role(name, path, publisher, product_name, command)
 
 
 def _build_recommendation(risk: str, role: str) -> str:
@@ -301,49 +355,52 @@ def _build_recommendation(risk: str, role: str) -> str:
         return "Leaving it enabled is usually recommended for ongoing protection."
     if role == "Hardware utility":
         return "Keep it only if you rely on its hardware features after login."
+    if role == "Remote access service":
+        return "Keep it enabled only if you expect remote access right after login."
     if risk == "Optional":
         if role == "Background sync":
             return "If you use it daily, keeping it enabled is more convenient."
-        if role == "Remote access service":
-            return "Keep it enabled only if you expect remote access right after login."
         return "Disabling only affects automatic launch at login."
     if risk == "Safe":
         return "Safe to disable if you do not need it ready immediately after sign-in."
     return "Review the publisher and path before changing this startup entry."
 
 
-def _build_explanation(name: str, publisher: str, role: str, risk: str) -> str:
-    product = name or "This startup entry"
-    maker = publisher or "an unknown publisher"
+def explain_entry(name: str, publisher: str, role: str, risk: str) -> str:
+    """What an entry of this kind does, in the language the app is in now.
+
+    Built when it is shown, not when the entry is read: entries outlive a
+    language switch, and the text used to be stored with them in English.
+    """
+    who = name or tr("This startup entry")
+    if publisher and publisher != "Unknown publisher":
+        who = tr("{name} from {maker}", name=who, maker=publisher)
 
     role_text = {
-        "Security component": f"{product} from {maker} starts with Windows to keep security or secure connectivity active.",
-        "Hardware utility": f"{product} from {maker} launches at sign-in to manage hardware controls, drivers, or vendor features.",
-        "Background sync": f"{product} from {maker} launches at sign-in so files stay synchronized in the background.",
-        "Remote access service": f"{product} from {maker} starts automatically so remote access is available after login.",
-        "Communication app": f"{product} from {maker} starts at login so messages, calls, or meeting notifications are ready right away.",
-        "Game launcher": f"{product} from {maker} starts with Windows to keep game services, updates, or quick launch features ready.",
-        "Creative helper": f"{product} from {maker} launches at sign-in to keep companion features available for creative or writing workflows.",
-        "Update helper": f"{product} from {maker} starts with Windows to check for updates and background maintenance tasks.",
-        "Light utility": f"{product} from {maker} is a small convenience utility that opens at login for faster access.",
-        "Startup item": f"{product} from {maker} is configured to launch automatically at login.",
-    }.get(role, f"{product} from {maker} is configured to launch automatically at login.")
+        "Security component": tr("{who} starts with Windows to keep security or secure connectivity active.", who=who),
+        "Hardware utility": tr("{who} launches at sign-in to manage hardware controls, drivers, or vendor features.", who=who),
+        "Background sync": tr("{who} launches at sign-in so files stay synchronized in the background.", who=who),
+        "Remote access service": tr("{who} starts automatically so remote access is available after login.", who=who),
+        "Communication app": tr("{who} starts at login so messages, calls, or meeting notifications are ready right away.", who=who),
+        "Game launcher": tr("{who} starts with Windows to keep game services, updates, or quick launch features ready.", who=who),
+        "Creative helper": tr("{who} launches at sign-in to keep companion features available for creative or writing workflows.", who=who),
+        "Update helper": tr("{who} starts with Windows to check for updates and background maintenance tasks.", who=who),
+        "Light utility": tr("{who} is a small convenience utility that opens at login for faster access.", who=who),
+    }.get(role) or tr("{who} is configured to launch automatically at login.", who=who)
 
     effect_text = {
-        "Security component": "Disabling it can reduce active protection or delay secure connections until you open it manually.",
-        "Hardware utility": "Disabling startup usually only stops automatic launch, but some vendor controls or notifications may not appear until you open it yourself.",
-        "Background sync": "Disabling startup pauses automatic sync until the app is opened manually.",
-        "Remote access service": "Disabling startup means remote access will not be ready until the app is launched manually.",
-        "Communication app": "Disabling startup only stops it from opening automatically and delays notifications until you launch it.",
-        "Game launcher": "Disabling startup only prevents automatic launch at login; games can still be started manually.",
-        "Creative helper": "Disabling startup removes background convenience features until the app is opened manually.",
-        "Update helper": "Disabling startup mainly delays automatic update checks until the app runs manually.",
-        "Light utility": "Disabling startup usually only removes the convenience of having it ready immediately after sign-in.",
-        "Startup item": "Its exact purpose at startup is less clear, so review the path and publisher before changing it.",
-    }.get(role, "Its exact purpose at startup is less clear, so review the path and publisher before changing it.")
+        "Security component": tr("Disabling it can reduce active protection or delay secure connections until you open it manually."),
+        "Hardware utility": tr("Disabling startup usually only stops automatic launch, but some vendor controls or notifications may not appear until you open it yourself."),
+        "Background sync": tr("Disabling startup pauses automatic sync until the app is opened manually."),
+        "Remote access service": tr("Disabling startup may mean this PC cannot be reached remotely until someone opens the app on it."),
+        "Communication app": tr("Disabling startup only stops it from opening automatically and delays notifications until you launch it."),
+        "Game launcher": tr("Disabling startup only prevents automatic launch at login; games can still be started manually."),
+        "Creative helper": tr("Disabling startup removes background convenience features until the app is opened manually."),
+        "Update helper": tr("Disabling startup mainly delays automatic update checks until the app runs manually."),
+        "Light utility": tr("Disabling startup usually only removes the convenience of having it ready immediately after sign-in."),
+    }.get(role) or tr("Its exact purpose at startup is less clear, so review the path and publisher before changing it.")
 
-    recommendation = _build_recommendation(risk, role)
-    return f"{role_text} {effect_text} {recommendation}"
+    return f"{role_text} {effect_text} {tr(_build_recommendation(risk, role))}"
 
 
 # ── Publisher lookup via file version info ────────────────────────
@@ -433,9 +490,28 @@ def _infer_publisher(exe_path: str) -> str:
     return ""
 
 
+def _is_placeholder(text: str) -> bool:
+    """True for the text a project template puts where a name should go.
+
+    "TODO: <Company name>", in whatever language the vendor's Visual Studio
+    was. Shipped as it is, it names nobody.
+    """
+    return bool(re.match(r"\s*todo\s*(:|$)", text or "", re.IGNORECASE))
+
+
+def _maker_left_blank(exe_path: str) -> bool:
+    return _is_placeholder(_read_version_value(exe_path, "CompanyName"))
+
+
 def _get_publisher(exe_path: str) -> str:
-    """Resolve publisher from version metadata first, then known path inference."""
+    """Resolve publisher from version metadata first, then known path inference.
+
+    A maker left as a placeholder is unknown. Guessing one from the folder
+    would name a publisher where the file itself says it has none.
+    """
     publisher = _read_version_value(exe_path, "CompanyName")
+    if _is_placeholder(publisher):
+        return ""
     if publisher:
         return publisher
     product = _read_version_value(exe_path, "ProductName")
@@ -448,10 +524,10 @@ def _get_publisher(exe_path: str) -> str:
 
 def _get_product_name(exe_path: str, fallback_name: str) -> str:
     product = _read_version_value(exe_path, "ProductName")
-    if product:
+    if product and not _is_placeholder(product):
         return product
     desc = _read_version_value(exe_path, "FileDescription")
-    if desc:
+    if desc and not _is_placeholder(desc):
         return desc
     return fallback_name
 
@@ -478,6 +554,19 @@ def _extract_exe(command: str) -> str:
             return candidate
 
     return parts[0] if parts else ""
+
+
+def _task_exe(command: str) -> str:
+    """The program a scheduled task runs.
+
+    A task keeps its arguments apart, so its command is the path itself, spaces
+    and all. Splitting it as a command line gave "C:\\Program" for four real
+    tasks, which then read "No publisher is named in the program file".
+    """
+    path = os.path.expandvars(command.strip()).strip('"').strip()
+    if os.path.isfile(path) or path.lower().endswith(".exe"):
+        return path
+    return _extract_exe(command)
 
 
 # ── Startup folder LNK resolution ────────────────────────────────
@@ -557,21 +646,70 @@ def _resolve_lnk_binary(lnk_path: str) -> str:
         return ""
 
 
-def _resolve_lnk(lnk_path: str) -> str:
-    """Return the target path of a .lnk shortcut, or '' on failure.
+def _lnk_arguments_binary(lnk_path: str) -> str | None:
+    """The arguments stored in a .lnk, "" for none, None when unreadable.
 
-    Tries win32com first (exact resolution including network paths).
-    Falls back to binary MS-SHLLINK parsing if win32com is unavailable.
-    If both fail, returns '' so the caller shows the .lnk path itself.
+    They follow the target in the file (MS-SHLLINK StringData), each string
+    with its length in characters in front.
     """
+    try:
+        with open(lnk_path, "rb") as f:
+            data = f.read(1 << 20)
+        if len(data) < 0x4C or struct.unpack_from("<I", data, 0)[0] != 0x4C:
+            return None
+        flags = struct.unpack_from("<I", data, 0x14)[0]
+        if not flags & 0x20:                    # HasArguments
+            return ""
+        pos = 0x4C
+        if flags & 0x01:                        # HasLinkTargetIDList
+            pos += 2 + struct.unpack_from("<H", data, pos)[0]
+        if flags & 0x02:                        # HasLinkInfo
+            pos += struct.unpack_from("<I", data, pos)[0]
+        width = 2 if flags & 0x80 else 1        # IsUnicode
+        # Name, relative path and working folder come first, where present.
+        for flag in (0x04, 0x08, 0x10, 0x20):
+            if not flags & flag:
+                continue
+            size = struct.unpack_from("<H", data, pos)[0] * width
+            text, pos = data[pos + 2:pos + 2 + size], pos + 2 + size
+        if len(text) != size:
+            return None
+        return text.decode("utf-16-le" if width == 2 else "mbcs").rstrip("\0")
+    except (OSError, struct.error, UnicodeDecodeError):
+        return None
+
+
+class _Shortcut(NamedTuple):
+    target: str          # the program, "" when it could not be read
+    arguments: str
+    unread: str          # "" when both are known, see StartupEntry.unread
+
+
+def _read_lnk(lnk_path: str) -> _Shortcut:
+    """What a .lnk shortcut starts, and with which arguments.
+
+    Tries win32com first (exact resolution including network paths). Falls
+    back to binary MS-SHLLINK parsing if win32com is unavailable.
+    """
+    target, told = "", None
     try:
         import win32com.client  # type: ignore
         shell = win32com.client.Dispatch("WScript.Shell")
         shortcut = shell.CreateShortcut(lnk_path)
-        return shortcut.TargetPath or ""
+        target, told = str(shortcut.TargetPath or ""), str(shortcut.Arguments or "")
     except Exception:
         pass
-    return _resolve_lnk_binary(lnk_path)
+    target = target or _resolve_lnk_binary(lnk_path)
+    stored = _lnk_arguments_binary(lnk_path)
+    # Windows can hand over a long line cut short, so the longer reading counts.
+    arguments = max(told or "", stored or "", key=len).strip()
+    unread = ""
+    if not target or (told is None and stored is None):
+        try:
+            unread = hashlib.sha256(Path(lnk_path).read_bytes()).hexdigest()
+        except OSError:
+            unread = uuid.uuid4().hex       # equal to no other reading
+    return _Shortcut(target, arguments, unread)
 
 
 # ── StartupApproved key reader ────────────────────────────────────
@@ -621,8 +759,10 @@ def _read_run_key(hive, key_path: str, source: str, source_label: str,
                     exe = _extract_exe(str(command))
                     publisher = _get_publisher(exe)
                     product_name = _get_product_name(exe, name)
-                    impact = _classify_impact(name, exe, publisher, product_name)
-                    risk, reason = _classify_risk(name, exe, publisher, product_name)
+                    impact = _classify_impact(name, exe, publisher, product_name,
+                                              str(command))
+                    risk, reason = _classify_risk(name, exe, publisher, product_name,
+                                                  str(command))
 
                     entries.append(StartupEntry(
                         name=name,
@@ -638,7 +778,6 @@ def _read_run_key(hive, key_path: str, source: str, source_label: str,
                         risk_reason=reason,
                         impact=impact,
                         recommendation=_build_recommendation(risk, impact),
-                        explanation_fallback=_build_explanation(name, publisher or "Unknown publisher", impact, risk),
                         target_modified=_target_mtime(exe),
                     ))
                 except OSError:
@@ -668,19 +807,25 @@ def _read_startup_folder(folder: str, source: str, source_label: str,
         for item in p.iterdir():
             if item.suffix.lower() == ".lnk":
                 name = item.stem
-                target = _resolve_lnk(str(item))
-                exe = _extract_exe(target) if target else ""
-                if not exe and target:
-                    exe = target
+                target, arguments, unread = _read_lnk(str(item))
+                # The target is the path itself, spaces and all. The arguments
+                # are kept apart from it but belong to the command: the same
+                # program can be an updater with one and a VPN with another.
+                exe = os.path.expandvars(target)
+                command = target or str(item)
+                if arguments:
+                    command = f'"{command}" {arguments}'
                 publisher = _get_publisher(exe) if exe else ""
                 product_name = _get_product_name(exe, name) if exe else name
-                impact = _classify_impact(name, exe, publisher, product_name)
-                risk, reason = _classify_risk(name, exe, publisher, product_name)
-                if not target:
-                    reason = f"{reason} (shortcut target unresolved)"
+                seen = command if target else arguments
+                impact = _classify_impact(name, exe, publisher, product_name, seen)
+                risk, reason = _classify_risk(name, exe, publisher, product_name, seen)
+                if unread and impact != "Remote access service":
+                    risk, reason = "Review", UNREAD_SHORTCUT_REASON
                 entries.append(StartupEntry(
                     name=name,
-                    command=target or str(item),
+                    command=command,
+                    unread=unread,
                     path=exe,
                     publisher=publisher,
                     product_name=product_name,
@@ -698,7 +843,6 @@ def _read_startup_folder(folder: str, source: str, source_label: str,
                     risk_reason=reason,
                     impact=impact,
                     recommendation=_build_recommendation(risk, impact),
-                    explanation_fallback=_build_explanation(name, publisher or "Unknown publisher", impact, risk),
                     target_modified=_target_mtime(exe),
                 ))
     except OSError:
@@ -833,9 +977,9 @@ def _read_scheduled_tasks() -> list[StartupEntry]:
             continue
 
         name = task_path.rsplit("\\", 1)[-1] or task_path or "Scheduled Task"
-        exe = _extract_exe(info["command"])
+        exe = _task_exe(info["command"])
         publisher = _get_publisher(exe) if exe else ""
-        if not publisher and info["author"]:
+        if not publisher and info["author"] and not _maker_left_blank(exe):
             publisher = _infer_publisher(info["author"])
         product_name = _get_product_name(exe, name) if exe else name
 
@@ -843,8 +987,8 @@ def _read_scheduled_tasks() -> list[StartupEntry]:
         if info["arguments"]:
             full_command = f'{full_command} {info["arguments"]}'
 
-        impact = _classify_impact(name, exe, publisher, product_name)
-        risk, reason = _classify_risk(name, exe, publisher, product_name)
+        impact = _classify_impact(name, exe, publisher, product_name, full_command)
+        risk, reason = _classify_risk(name, exe, publisher, product_name, full_command)
         label = ("Scheduled task (logon)" if info["trigger"] == "logon"
                  else "Scheduled task (startup)")
 
@@ -862,8 +1006,6 @@ def _read_scheduled_tasks() -> list[StartupEntry]:
             risk_reason=reason,
             impact=impact,
             recommendation=_build_recommendation(risk, impact),
-            explanation_fallback=_build_explanation(
-                name, publisher or "Unknown publisher", impact, risk),
             target_modified=_target_mtime(exe),
         ))
     return entries

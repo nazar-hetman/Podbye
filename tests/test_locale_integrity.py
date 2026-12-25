@@ -57,6 +57,17 @@ def test_translations_keep_every_placeholder(path):
 
 
 @pytest.mark.parametrize("path", _locale_files())
+def test_every_singular_form_belongs_to_a_template(path):
+    """tr_count() looks up the template's own key plus ".__one". A singular
+    filed under any other key is never used: Spanish wrote "Hay 1 elementos"
+    because its entry dropped the template's closing full stop."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    orphans = [k for k in data
+               if k.endswith(".__one") and k[:-len(".__one")] not in data]
+    assert not orphans, f"{path.name}: singular forms with no template: {orphans}"
+
+
+@pytest.mark.parametrize("path", _locale_files())
 def test_translations_are_not_left_empty(path):
     data = json.loads(path.read_text(encoding="utf-8"))
     blank = [k for k, v in data.items()
@@ -116,16 +127,12 @@ def test_ukrainian_findings_names_the_persistent_cleanup_exclusion():
 def test_ukrainian_startups_uses_windows_startup_terms_not_internal_labels():
     data = json.loads((_locales_dir() / "uk.json").read_text(encoding="utf-8"))
     assert data["STARTUP INSPECTION"] == "ДЕТАЛІ АВТОЗАПУСКУ"
-    assert data["BOOT IMPACT"] == "ВПЛИВ НА ЗАПУСК"
     assert data["need review or are protected"] == (
         "потребують перевірки або захищені")
     assert data["User startup registry"] == (
         "Реєстр автозапуску поточного користувача")
     assert data["Scheduled task (logon)"] == (
         "Заплановане завдання (вхід у систему)")
-    # This is a recommendation reason for a Windows/vendor-owned entry, not
-    # Findings' Protected state: Startups cannot change Windows configuration.
-    assert data["SYSTEM-MANAGED"] == "КЕРУЄТЬСЯ СИСТЕМОЮ"
 
 
 def test_ukrainian_copy_names_the_actual_cleanup_and_startup_actions():

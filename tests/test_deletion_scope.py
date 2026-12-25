@@ -229,6 +229,7 @@ def test_an_unreadable_directory_takes_nothing(tree, monkeypatch):
                           [tree + "/Chrome/User Data/Default/Cache"]) == []
 
 
+@pytest.mark.destructive
 def test_deleting_the_targets_leaves_the_other_finding_alone(tree):
     """End to end, on real files: the bytes charged to the cache row are still
     there afterwards."""

@@ -9,13 +9,12 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from app.screens.cleanup_dialog import CleanupConfirmDialog
 from app.screens.permanent_cleanup import PermanentCleanupDialog
 from app.screens.quick_cleanup import QuickCleanupScreen
 from app.services import cleanup_engine as engine
 from app.services.keep_list import keep
 from app.services.quick_cleanup_detector import QuickCleanupCategory
-from app.state.session_store import load_cleanup_records
+from app.state.session_store import load_cleanup_detail, load_cleanup_records
 
 
 def run(worker):
@@ -67,15 +66,15 @@ def test_partial_folder_removal_records_only_removed_members(tmp_path, monkeypat
     removed.write_bytes(b"removed")
     locked.write_bytes(b"locked")
     receipt = refuse([target], monkeypatch)
-    unlink = engine.os.unlink
+    remove = engine.remove_verified
 
     def fail_second(path, *args, **kwargs):
         if Path(path) == locked:
             raise PermissionError("fixture denial")
-        return unlink(path, *args, **kwargs)
+        return remove(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(engine.os, "unlink", fail_second)
+        patch.setattr(engine, "remove_verified", fail_second)
         result = run(engine.CleanupWorker.for_permanent_retry(receipt.permanent_candidates))
     assert result.succeeded == [str(removed)]
     assert result.not_recycled == result.succeeded
@@ -131,15 +130,17 @@ def test_new_member_during_delete_is_never_removed(tmp_path, monkeypatch):
     first.write_bytes(b"fixture")
     receipt = refuse([target], monkeypatch)
     added = target / "arrived-after-preflight"
-    unlink = engine.os.unlink
+    remove = engine.remove_verified
 
-    def add_before_unlink(path, *args, **kwargs):
+    def add_before_remove(path, *args, **kwargs):
+        if Path(path) == target:  # the same handle API now removes empty directories
+            return remove(path, *args, **kwargs)
         assert Path(path) == first
         added.write_bytes(b"new")
-        return unlink(path, *args, **kwargs)
+        return remove(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(engine.os, "unlink", add_before_unlink)
+        patch.setattr(engine, "remove_verified", add_before_remove)
         result = run(engine.CleanupWorker.for_permanent_retry(receipt.permanent_candidates))
     assert result.succeeded == [str(first)] and result.failed == [str(target)]
     assert added.read_bytes() == b"new"
@@ -148,11 +149,13 @@ def test_new_member_during_delete_is_never_removed(tmp_path, monkeypatch):
 def test_retry_rejects_junction_added_to_verified_folder(tmp_path, monkeypatch):
     target = tmp_path / "disposable"
     target.mkdir()
+    (target / "approved").write_bytes(b"file")
     outside = tmp_path / "unchecked-folder"
     outside.mkdir()
     untouched = outside / "untouched"
     untouched.write_bytes(b"fixture")
     receipt = refuse([target], monkeypatch)
+    assert str(target) in receipt.permanent_candidates
     alias = target / "junction"
     subprocess.run(
         ["powershell", "-NoProfile", "-Command",
@@ -182,9 +185,17 @@ def wait_ui(qapp, predicate, seconds=20):
     pytest.fail("cleanup UI did not finish")
 
 
-@pytest.mark.parametrize("surface", ["findings", "quick"])
+def _drain(qapp, screen):
+    """Join the screen's threads and deliver what they posted. A completion
+    that arrives later writes its History record into the next test's profile."""
+    assert screen.stop_background_work(20000)
+    qapp.processEvents()
+
+
+# Quick Cleanup's way there. Findings has its own:
+# tests/test_a_refused_file_stays.py.
 def test_real_gui_refusal_cancel_then_separate_permanent_delete(
-        qapp, tmp_path, monkeypatch, surface):
+        qapp, tmp_path, monkeypatch):
     # Disposable, small on disk. Simulate a Recycle Bin quota below its size.
     folder = tmp_path / "synthetic-large-folder"
     folder.mkdir()
@@ -194,20 +205,24 @@ def test_real_gui_refusal_cancel_then_separate_permanent_delete(
     sibling.write_bytes(b"keep")
     monkeypatch.setattr(engine, "_refuses_to_recycle", lambda *_: "too_large")
     monkeypatch.setattr(engine, "_recycle_one", lambda *_: pytest.fail("unexpected recycle"))
-    if surface == "findings":
-        screen = CleanupConfirmDialog([{
-            "path": str(folder), "name": folder.name, "risk": "Review",
-            "is_dir": True, "size_bytes": 896,
-        }])
-    else:
-        screen = QuickCleanupScreen()
-        screen.set_settings_store({"confirm_risky_cleanup": False})
-        screen._on_category_found(QuickCleanupCategory(
-            "browser_cache", "Fixture cache", "", [str(folder)], 896, 1))
-        screen._on_scan_done()
+    screen = QuickCleanupScreen()
+    screen.set_settings_store({"confirm_risky_cleanup": False})
+    screen._on_category_found(QuickCleanupCategory(
+        "browser_cache", "Fixture cache", "", [str(folder)], 896, 1))
+    screen._on_scan_done()
     screen.show()
-    button = screen._btn_confirm if surface == "findings" else screen._btn_clean
-    QTest.mouseClick(button, Qt.LeftButton)
+    try:
+        _refuse_cancel_then_delete(qapp, screen, folder, selected, sibling)
+    finally:
+        _drain(qapp, screen)
+        screen.close()
+        # Deleted by Qt rather than left for Python's cycle collector, which
+        # frees a parentless screen at an arbitrary later point.
+        screen.deleteLater()
+
+
+def _refuse_cancel_then_delete(qapp, screen, folder, selected, sibling):
+    QTest.mouseClick(screen._btn_clean, Qt.LeftButton)
     wait_ui(qapp, screen._btn_permanent.isVisible)
     assert selected.read_bytes() == b"fixture" * 128
 
@@ -236,7 +251,7 @@ def test_real_gui_refusal_cancel_then_separate_permanent_delete(
         QTimer.singleShot(0, screen, with_modal)
         QTest.mouseClick(screen._btn_permanent, Qt.LeftButton)
         assert observed[0] == str(folder)
-        assert "cannot be undone" in observed[1]
+        assert "can't be undone" in observed[1]
         assert observed[2] is True
         return observed
 
@@ -247,12 +262,8 @@ def test_real_gui_refusal_cancel_then_separate_permanent_delete(
     assert not folder.exists() and sibling.read_bytes() == b"keep"
     records = load_cleanup_records()
     assert [r["mode"] for r in records] == ["permanent", "recycle_bin"]
-    assert records[0]["outcomes"]["not_recycled"] == [str(folder)]
+    assert load_cleanup_detail(records[0])["outcomes"]["not_recycled"] == [str(folder)]
     assert records[0]["total_bytes_freed"] == 896
-    screen.close()
-    # Deleted by Qt rather than left for Python's cycle collector, which frees
-    # a parentless dialog or screen at an arbitrary later point.
-    screen.deleteLater()
 
 
 def test_confirmation_rejects_changes_made_while_open(qapp, tmp_path, monkeypatch):
@@ -308,7 +319,7 @@ def test_gui_cancellation_during_first_item_keeps_next_item(qapp, tmp_path, monk
     assert not first.exists() and second.read_bytes() == b"second"
     assert dialog.result.succeeded == [str(first)]
     assert dialog.result.unattempted == [str(second)]
-    record = load_cleanup_records()[0]
+    record = load_cleanup_detail(load_cleanup_records()[0])
     assert record["cancelled"] and record["result_state"] == "partial"
     assert record["outcomes"]["unattempted"] == [str(second)]
     assert "1 not attempted" in dialog._warning.text()

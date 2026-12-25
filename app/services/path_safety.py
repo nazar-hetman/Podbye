@@ -2,6 +2,15 @@
 from __future__ import annotations
 
 import os
+import stat
+
+
+def is_link_stat(info) -> bool:
+    """is_link_or_junction() for an lstat result the caller already holds.
+
+    Symbolic links and junctions both carry name-surrogate reparse tags.
+    """
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
 
 
 def is_link_or_junction(path: str, entry=None) -> bool:

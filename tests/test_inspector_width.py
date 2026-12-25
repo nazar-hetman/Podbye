@@ -176,10 +176,9 @@ def test_the_findings_inspector_fits_its_sidebar_with_the_app_fonts(qapp, findin
 
 
 def test_the_state_badge_is_what_gives_way(findings_sidebar):
-    """It is the one variable-length item; the caption is a fixed heading."""
-    from app.widgets.controls import ElidedLabel
+    """It is the one variable-length item, so it wraps on a line of its own."""
     side = findings_sidebar()
-    assert isinstance(side.detail_widget._ai_state_badge, ElidedLabel)
+    assert side.detail_widget._ai_state_badge.wordWrap()
 
 
 def test_the_reasoning_caption_never_collapses(qapp, findings_sidebar):
@@ -197,7 +196,8 @@ def test_the_reasoning_caption_never_collapses(qapp, findings_sidebar):
 
     title = side.detail_widget._ai_title
     assert title.isVisible()
-    assert title.width() >= 90, "the heading lost its space to the row's stretch"
+    assert title.width() >= title.fontMetrics().horizontalAdvance(title.text()), (
+        "the heading lost its space to the row's stretch")
     # Compared against the label's own full text rather than a hard-coded
     # word: the caption was renamed when the panel became one page, and what
     # this guards is that it is not elided away, whatever it says.
@@ -215,66 +215,19 @@ def test_the_badge_shows_its_full_text_when_there_is_room(qapp, findings_sidebar
     assert "…" not in side.detail_widget._ai_state_badge.text()
 
 
-# ── readable truncation ───────────────────────────────────────────
+# ── the whole answer ──────────────────────────────────────────────
 
-@pytest.fixture
-def compact():
-    from app.screens.startups import StartupInspectorPanel
-    return StartupInspectorPanel._compact_text
-
-
-THREE_SENTENCES = (
-    "Grammarly from Grammarly Inc. launches at sign-in to keep companion "
-    "features available for creative or writing workflows. Disabling startup "
-    "removes background convenience features until the app is opened manually. "
-    "Disabling it is safe and reversible at any time."
-)
-
-
-def test_an_explanation_is_not_cut_mid_word(compact):
-    """It used to end '...opened manually. Disabl...', which reads as corrupt."""
-    out = compact(THREE_SENTENCES)
-    assert not out.endswith("Disabl...")
-    assert out.endswith("opened manually.")
-
-
-def test_short_text_is_left_alone(compact):
-    assert compact("Starts with Windows.") == "Starts with Windows."
-
-
-def test_a_run_with_no_sentence_end_breaks_on_a_word(compact):
-    text = "a very long run of words with no full stop anywhere in it " * 6
-    out = compact(text)
-    assert out.endswith("…")
-    assert not out[:-1].endswith(" ")
-    # the character before the ellipsis belongs to a whole word
-    assert text.startswith(out[:-1].rstrip("…").rstrip())
-
-
-def test_an_unbreakable_run_still_gets_shortened(compact):
-    out = compact("a" * 300)
-    assert len(out) <= 221 and out.endswith("…")
-
-
-def test_whitespace_is_normalised(compact):
-    assert compact("two\n\nlines   here") == "two lines here"
-
-
-def test_the_full_text_stays_in_the_tooltip(qapp):
-    """Shortening is a display choice; the answer must not be lost."""
+def test_a_startup_answer_is_shown_whole(qapp):
+    """It was cut to about 220 characters, so a detailed look, the longest
+    answer there is, lost most of its text to a tooltip."""
     from app.screens.startups import StartupInspectorPanel
     panel = StartupInspectorPanel()
     try:
         entry = _entry()
         entry.ai_status = "ready"
-        entry.ai_explanation = THREE_SENTENCES
+        entry.ai_explanation = "One sentence about this program. " * 30
         panel.set_entry(entry)
-
-        assert panel._explanation_lbl.toolTip() == THREE_SENTENCES
-        # A text document now, not a label: generated prose can hold a
-        # token no line break fits, and a wrapping QLabel demands its
-        # width. toPlainText() is the same string text() used to give.
-        assert len(panel._explanation_lbl.toPlainText()) < len(THREE_SENTENCES)
+        assert panel._answers.text.toPlainText() == entry.ai_explanation
     finally:
         panel.deleteLater()
         qapp.processEvents()

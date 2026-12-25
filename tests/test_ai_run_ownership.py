@@ -25,6 +25,20 @@ def settle(qapp, predicate, seconds=4):
     assert predicate(), "controlled AI operation did not settle"
 
 
+def joined(ai):
+    """Wait for a run that ends by itself, however busy the machine is.
+
+    These runs are bounded by what they do, not by the clock, so a time limit
+    only measured the load: 1,800 refused attempts took over two seconds while
+    two suites ran side by side. A run can hand over to a next one as it ends.
+    """
+    while True:
+        thread = ai._dispatcher_thread
+        thread.join()
+        if thread is ai._dispatcher_thread:
+            return ai.wait(0)
+
+
 @pytest.fixture
 def ai(monkeypatch, tmp_path, qapp):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
@@ -212,10 +226,10 @@ def test_queued_callbacks_from_a_cancelled_run_cannot_repaint_the_next_run(ai, m
     finding = item()
     ai.explain_item(finding)
     # Join without pumping Qt: analyzing, ready and finished callbacks remain queued.
-    assert ai.wait(2000)
+    assert joined(ai)
     ai.stop()
     ai.explain_item(finding, force_refresh=True)
-    assert ai.wait(2000)
+    assert joined(ai)
     qapp.processEvents()
     assert updates and set(updates) == {"new answer"}
     assert finished == [True]
@@ -239,7 +253,7 @@ def test_session_change_rejects_active_answers_and_cache(ai, monkeypatch, qapp):
         ai._session_id = "restored"
     finally:
         release.set()
-    assert ai.wait(2000)
+    assert joined(ai)
     qapp.processEvents()
     assert cached == []
     assert updates == []
@@ -308,14 +322,15 @@ def test_global_slot_timeout_retains_retryable_queue_without_false_completion(ai
     ai.queue_finished.connect(lambda: finished.append(True))
     finding = item()
     ai.explain_item(finding)
-    assert ai.wait(2000)
+    assert joined(ai)
     qapp.processEvents()
     assert slot.attempts == 1800
     assert calls == finished == []
     assert finding.ai_status == "pending" and ai._queue == [finding]
     monkeypatch.setattr(ax, "_AI_GLOBAL_LOCK", real_slot)
     ai.start("restore", force=True)
-    settle(qapp, lambda: not ai.is_running)
+    assert joined(ai)
+    qapp.processEvents()
     assert finding.ai_explanation == "retry answer"
     assert finished == [True]
 
@@ -329,7 +344,7 @@ def test_request_thread_start_failure_finishes_and_releases_slot(ai, monkeypatch
     monkeypatch.setattr(threading.Thread, "start", controlled_start)
     finding = item()
     ai.explain_item(finding)
-    assert ai.wait(2000)
+    assert joined(ai)
     qapp.processEvents()
     assert finding.ai_status == "failed"
     assert "fixture cannot start" in finding.ai_error

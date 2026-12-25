@@ -13,11 +13,17 @@ import os
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 
+from app.services import gc_pause
 from app.models.finding import Finding, _format_size
+from app.models.ai_answers import DETAILED, saved_detail
+from app.models.item_key import item_key
 from app.models.smart_entity import SmartEntity
+from app.state.later_results import (
+    LaterResults, about, forget_answer, stale_answers)
 
 # Re-export for convenience in this module
 _human_size = _format_size
@@ -32,6 +38,10 @@ _THROTTLE_MS = 800
 # How often session state is auto-saved to disk (ms)
 # Increased to reduce serialization overhead on large scans
 _AUTOSAVE_MS = 30_000
+
+# How long after an AI answer or a comparison it is saved (ms). Answers come in
+# bursts, and each save writes the whole (small) file.
+_LATER_SAVE_MS = 1_500
 
 # For large scans, how often (seconds) to write a FULL findings checkpoint so a
 # crash stays resumable. Between these, only the small frontier + summary are
@@ -60,7 +70,13 @@ def _restore_reason(ed: dict):
 
 def _finding_from_dict(fd: dict) -> Finding:
     """A saved finding, as a restored session holds it."""
+    saved = fd.get("scan_stamp")
+    try:
+        stamp = bytes.fromhex(saved) if isinstance(saved, str) and len(saved) == 64 else b""
+    except ValueError:
+        stamp = b""
     return Finding(
+        scan_stamp=stamp,
         path=fd["path"],
         name=fd["name"],
         is_dir=fd.get("is_dir", False),
@@ -89,6 +105,9 @@ def _finding_from_dict(fd: dict) -> Finding:
         ai_model=fd.get("ai_model", ""),
         ai_language=fd.get("ai_language", ""),
         cloud_only=fd.get("cloud_only", False),
+        # Saved only for the few findings that have them (see _build_snapshot).
+        undescended_bytes=int(fd.get("undescended_bytes", 0) or 0),
+        undescended_files=int(fd.get("undescended_files", 0) or 0),
     )
 
 
@@ -114,6 +133,8 @@ def _entity_from_dict(ed: dict) -> SmartEntity:
         ai_model=ed.get("ai_model", ""),
         ai_language=ed.get("ai_language", ""),
         ai_updated_at=ed.get("ai_updated_at", 0.0),
+        ai_advice=ed.get("ai_advice", ""),
+        ai_detailed=saved_detail(ed.get("ai_detailed")),
         summary=ed.get("summary", ""),
         cloud_sync_provider=ed.get("cloud_sync_provider", ""),
         modified=ed.get("modified", 0.0),
@@ -138,6 +159,7 @@ def _entity_from_dict(ed: dict) -> SmartEntity:
         app_version=ed.get("app_version", ""),
         app_publisher=ed.get("app_publisher", ""),
         uninstall_string=ed.get("uninstall_string", ""),
+        uninstall_scope=ed.get("uninstall_scope", "") or "",
         is_self=ed.get("is_self", False),
         origin=ed.get("origin", ""),
     )
@@ -199,6 +221,47 @@ def _measure_paths(paths: list, limit: int = 5000) -> int | None:
     return total
 
 
+def _on_disk_bytes(finding) -> int:
+    """What a finding takes on disk: its size, plus the subtree the scanner
+    measured but did not walk (.git). Entity sizes count those bytes, because
+    recycling the folder takes them; a total that left them out came to less
+    than the rows it summarised."""
+    return finding.size_bytes + (getattr(finding, "undescended_bytes", 0) or 0)
+
+
+def _norm_key(path: str) -> str:
+    return path.replace("\\", "/").lower().rstrip("/")
+
+
+class _Cleaned:
+    """Which paths a cleanup took: the ones named, and all below them."""
+
+    def __init__(self, paths):
+        self.names = {_norm_key(p) for p in paths}
+        self.names.discard("")
+
+    def __contains__(self, path: str) -> bool:
+        # Walk the ancestors instead of comparing with every receipt.
+        path = _norm_key(path)
+        while path:
+            if path in self.names:
+                return True
+            path = path.rpartition("/")[0]
+        return False
+
+
+@dataclass
+class Removal:
+    """What a cleanup takes out of the raw findings. See prepare_removal()."""
+
+    source: list                 # the findings it was worked out from
+    length: int
+    cleaned: _Cleaned
+    removed: list                # findings that are gone
+    left: list                   # those that stay
+    by_path: dict                # the ones a partly cleaned bucket still holds
+
+
 class ScanState(QObject):
     """Global scan state shared across screens."""
 
@@ -206,6 +269,9 @@ class ScanState(QObject):
     ui_refresh = Signal()
     analysis_failed = Signal(str)
     _entity_failed_internal = Signal(int, str)
+    # Keys of the items whose place on disk turned out to have changed.
+    presence_changed = Signal(object)
+    _presence_found = Signal(int, object)
 
     # Emitted when scan starts (target path)
     scan_started = Signal(str)
@@ -239,7 +305,8 @@ class ScanState(QObject):
     
     # Internal signal for thread-safe entity results delivery from worker to main thread
     # Carries the entity list directly — emitted by worker, received on main thread
-    _entity_results_internal = Signal(int, list, list)  # (generation, entities, discovered_entities)
+    _entity_results_internal = Signal(int, list)  # (generation, entities)
+    _changes_found = Signal(int, list, list)  # (generation, groups, answers)
 
     # Emitted when new skipped/protected entries arrive from ScanWorker
     skipped_entries_updated = Signal()
@@ -249,6 +316,8 @@ class ScanState(QObject):
         self._scan_error = ""
         self._analysis_generation = 0
         self._entity_failed_internal.connect(self._on_entity_failure, Qt.QueuedConnection)
+        self._presence_found.connect(self._on_presence_found, Qt.QueuedConnection)
+        self._changes_found.connect(self._on_changes_found, Qt.QueuedConnection)
         self._findings: list[Finding] = []
         self._dict_cache: list[dict] = []
         self._dict_cache_dirty: bool = True
@@ -279,7 +348,12 @@ class ScanState(QObject):
         self._skipped_entries: list[dict] = []  # {path, name, reason, description}
         
         # Scan phase tracking
-        self._current_phase: str = "idle"  # idle, filesystem, entity_detection, ai_classification, complete
+        # idle, filesystem, entity_detection, duplicates, ai_classification, complete
+        self._current_phase: str = "idle"
+        # Set by the screen that will compare duplicates once grouping is done.
+        # The AI queue, or the end of the run, then waits for finish_duplicates().
+        self.duplicates_first = False
+        self._after_duplicates: tuple | None = None
         self._entity_detection_running: bool = False
         self._entity_detection_cancelled: bool = False
         self._entity_threads: set[threading.Thread] = set()
@@ -288,6 +362,9 @@ class ScanState(QObject):
         
         # AI run mode tracking (new, resume, restore)
         self._run_mode: str = "new"
+        # Restored results that hold none of the per-file checks cleanup needs
+        # (saved by an earlier version, or a large scan saved as totals).
+        self._restored_unchecked: bool = False
 
         # Resume: findings count captured after restore_from_session, so that
         # set_running(False) can detect "no new files found" and skip re-detection.
@@ -315,6 +392,13 @@ class ScanState(QObject):
         # Lazy {normalized_path: SmartEntity|Finding} index, built on the first
         # find_by_path() call and dropped whenever findings/entities change.
         self._path_index: dict | None = None
+        self._raw_path_index: dict | None = None
+        self._raw_key_index: dict | None = None
+        self._key_index: dict | None = None
+
+        # {item key: Presence} for items that are not as the scan left them.
+        # Laid over what is shown; never written into the results themselves.
+        self._presence: dict = {}
 
         # In-flight background session saves. Daemon threads are killed
         # abruptly at interpreter exit, so shutdown joins these to make sure a
@@ -326,6 +410,13 @@ class ScanState(QObject):
         # operation, including failure handling, has finished.
         self._save_tail = threading.Event()
         self._save_tail.set()
+
+        # What is learned about these results after they were saved.
+        self._later = LaterResults("")
+        self._later_timer = QTimer(self)
+        self._later_timer.setSingleShot(True)
+        self._later_timer.setInterval(_LATER_SAVE_MS)
+        self._later_timer.timeout.connect(self._save_later)
 
         # Throttle timer
         self._throttle = QTimer(self)
@@ -458,7 +549,81 @@ class ScanState(QObject):
         self._invalidate_path_index()
         self.ui_refresh.emit()
 
-    def remove_entities_by_path(self, paths: set, bytes_by_path: dict | None = None) -> int:
+    def set_duplicate_groups(self, groups: list, sizes: set) -> int:
+        """Put *groups* in place of what was known about files of *sizes*.
+
+        A comparison that read one more drive finds larger versions of groups
+        already listed; adding them would list the same files twice. A group
+        that did not change stays the object it was, with its AI answer.
+        Returns how many groups are new or different.
+        """
+        def copies(entity):
+            return frozenset(row["path"] for row in entity.duplicate_locations)
+
+        new = {copies(group): group for group in groups}
+        kept, same = [], set()
+        for entity in self._entities:
+            if entity.entity_type == "duplicate_group" and any(
+                    row["size_bytes"] in sizes for row in entity.duplicate_locations):
+                found = new.get(copies(entity))
+                if found is None or found.path != entity.path or found.risk != entity.risk:
+                    continue
+                same.add(copies(entity))
+            kept.append(entity)
+        added = [group for key, group in new.items() if key not in same]
+        if not added and len(kept) == len(self._entities):
+            return 0
+        self._entities = kept + added
+        self._later.has_groups = True
+        self._keep_later()
+        self._entity_dict_dirty = True
+        self._invalidate_path_index()
+        self.ui_refresh.emit()
+        return len(added)
+
+    def prepare_removal(self, paths) -> Removal:
+        """Find what cleaning *paths* takes out of the raw findings.
+
+        A scan of whole drives holds millions of them, so a cleanup calls this
+        on its worker thread and hands the answer to remove_entities_by_path().
+        It only reads.
+        """
+        cleaned = _Cleaned(paths)
+        needed = set()
+        for e in list(self._entities):
+            members = e.removable_file_paths
+            if members:
+                left = [p for p in members if p not in cleaned]
+                if len(left) != len(members):
+                    needed.update(map(_norm_key, left))
+        source = self._findings
+        length = len(source)
+        # Nearly every finding lies somewhere else. The start that the paths on
+        # a drive have in common tells, without taking the finding's path apart.
+        starts: dict[str, str] = {}
+        for path in cleaned.names | needed:
+            known = starts.get(path[:2])
+            starts[path[:2]] = path if known is None else os.path.commonprefix((known, path))
+        wanted = [(start, len(start)) for start in starts.values()]
+        removed, left, by_path, kept_from = [], [], {}, 0
+        for i in range(length if wanted else 0):
+            path = source[i].path
+            for start, n in wanted:
+                if path[:n].replace("\\", "/").lower() == start:
+                    break
+            else:
+                continue
+            if path in cleaned:
+                removed.append(source[i])
+                left.extend(source[kept_from:i])
+                kept_from = i + 1
+            elif needed and (key := _norm_key(path)) in needed:
+                by_path[key] = source[i]
+        left = left + source[kept_from:length] if removed else source
+        return Removal(source, length, cleaned, removed, left, by_path)
+
+    def remove_entities_by_path(self, paths: set, bytes_by_path: dict | None = None, *,
+                                prepared: Removal | None = None) -> int:
         """Remove (or shrink) entities whose files were cleaned.
 
         Called after a successful Recycle Bin operation. An entity is dropped
@@ -466,42 +631,38 @@ class ScanState(QObject):
         (``removable_file_paths`` — loose buckets, installer folders) is gone.
         A partially-cleaned bucket keeps the survivors so it doesn't vanish
         while files remain. Emits ui_refresh so connected screens update.
+
+        *prepared* is prepare_removal() of the same paths. One made before the
+        findings changed is not used.
         """
-        norm = {p.replace("\\", "/").lower().rstrip("/") for p in paths}
+        normalized = _norm_key
+        if (prepared is None or prepared.source is not self._findings
+                or prepared.length != len(self._findings)
+                or prepared.cleaned.names != _Cleaned(paths).names):
+            prepared = self.prepare_removal(paths)
+        norm = prepared.cleaned.names
         if not norm:
             return 0
-        # Folders are recycled whole, so everything under a cleaned folder is
-        # gone too. Only the entity's *own* path was being checked, which left
-        # every nested row pointing at a path that no longer exists: recycling
-        # Chrome Data took its cache with it and the cache stayed in the list,
-        # still counted in the category total and the donut, still offering a
-        # delete button for something already in the bin.
-        #
-        # Prefixes only — a plain set membership test cannot express "inside".
-        removed_roots = tuple(r + "/" for r in norm if r)
-        def normalized(path):
-            return path.replace("\\", "/").lower().rstrip("/")
 
         def cleaned(path):
-            path = normalized(path)
-            return path in norm or path.startswith(removed_roots)
+            return path in prepared.cleaned
 
         moved_bytes = {normalized(p): size for p, size in (bytes_by_path or {}).items()}
         had_findings = bool(self._findings)
-        removed_findings = [f for f in self._findings if cleaned(f.path)]
-        needed = {normalized(p) for e in self._entities
-                  if any(cleaned(p) for p in e.removable_file_paths)
-                  for p in e.removable_file_paths if not cleaned(p)}
-        findings_by_path = ({normalized(f.path): f for f in self._findings
-                             if normalized(f.path) in needed} if needed else {})
+        removed_findings, findings_by_path = prepared.removed, prepared.by_path
+        # Each folder above a removed finding -> what was removed below it.
+        below: dict[str, list] = {}
+        for f in removed_findings:
+            path = normalized(f.path)
+            above = path
+            while above := above.rpartition("/")[0]:
+                below.setdefault(above, []).append((path, f))
         before = len(self._entities)
         kept: list = []
         for e in self._entities:
             ep = e.path.replace("\\", "/").lower().rstrip("/")
-            if ep in norm:
-                continue  # the entity's own path was removed
-            if removed_roots and ep.startswith(removed_roots):
-                continue  # it lived inside a folder that was recycled
+            if cleaned(ep):
+                continue
             rfp = [p for p in getattr(e, "removable_file_paths", []) if p]
             changed = False
             if e.entity_type == "duplicate_group" and e.removable_duplicate_paths:
@@ -562,22 +723,20 @@ class ScanState(QObject):
             else:
                 # Folder-backed entities own their raw files except subtrees
                 # already charged to separate nested entities.
-                contained = tuple(normalized(p) + "/" for p in e.contained_paths)
-                own_removed = [f for f in removed_findings
-                               if normalized(f.path).startswith(ep + "/")
-                               and not any(normalized(f.path) == p[:-1]
-                                           or normalized(f.path).startswith(p)
-                                           for p in contained)]
+                contained = {normalized(p) for p in e.contained_paths}
+                own_removed, nested_removed = [], []
+                for path, f in below.get(ep, ()):
+                    above = path
+                    while above not in contained and above != ep:
+                        above = above.rpartition("/")[0]
+                    (nested_removed if above in contained else own_removed).append(f)
                 if own_removed:
-                    e.size_bytes = max(0, e.size_bytes - sum(f.size_bytes for f in own_removed))
+                    e.size_bytes = max(0, e.size_bytes - sum(_on_disk_bytes(f) for f in own_removed))
                     e.file_count = max(0, e.file_count - sum(not f.is_dir for f in own_removed))
                     e.folder_count = max(0, e.folder_count - sum(f.is_dir for f in own_removed))
                     changed = True
-                nested_removed = [f for f in removed_findings
-                                  if any(normalized(f.path) == p[:-1]
-                                         or normalized(f.path).startswith(p) for p in contained)]
                 if nested_removed:
-                    e.contained_bytes = max(0, e.contained_bytes - sum(f.size_bytes for f in nested_removed))
+                    e.contained_bytes = max(0, e.contained_bytes - sum(_on_disk_bytes(f) for f in nested_removed))
                     e.contained_files = max(0, e.contained_files - sum(not f.is_dir for f in nested_removed))
                 e.contained_paths = [p for p in e.contained_paths if not cleaned(p)]
             if changed:
@@ -587,15 +746,12 @@ class ScanState(QObject):
         self._entities = kept
         removed = before - len(self._entities)
         # Always purge matching raw findings so counts/caches stay consistent.
-        self._findings = [
-            f for f in self._findings
-            if not cleaned(f.path)
-        ]
+        self._findings = prepared.left
         for f in removed_findings:
             self._known_paths.discard(f.path.replace("\\", "/").lower())
-            self._total_size = max(0, self._total_size - f.size_bytes)
+            self._total_size = max(0, self._total_size - _on_disk_bytes(f))
             for counts, key, amount in ((self._cat_counts, f.category, 1),
-                                        (self._cat_sizes, f.category, f.size_bytes),
+                                        (self._cat_sizes, f.category, _on_disk_bytes(f)),
                                         (self._risk_counts, f.risk, 1)):
                 counts[key] = max(0, counts.get(key, 0) - amount)
                 if not counts[key]:
@@ -679,6 +835,7 @@ class ScanState(QObject):
         else:
             message = "storage analysis complete · AI complete"
         self._set_phase("complete", message)
+        self._keep_later()
 
     def _on_ai_finding_updated(self, finding):
         """Forward AIExplainer updates to the UI signal.
@@ -691,6 +848,8 @@ class ScanState(QObject):
                 return  # stale result from old session
         self._dict_cache_dirty = True
         self._entity_dict_dirty = True
+        if self._later.take_answers(finding):
+            self._keep_later()
         self.ai_finding_updated.emit(finding)
         self.ui_refresh.emit()
 
@@ -723,10 +882,42 @@ class ScanState(QObject):
         """Cancel AI explanation queue."""
         if self._ai_explainer:
             self._ai_explainer.stop()
+        if self._after_duplicates is not None:
+            self._after_duplicates = None
+            self._set_phase("complete", "storage analysis complete · AI not started")
         if self._pending_bulk_ai == (self._analysis_generation, self._session_id):
             self._pending_bulk_ai = None
             if self._current_phase == "ai_classification":
                 self._set_phase("complete", "storage analysis complete · AI cancelled before starting")
+
+    def _grouping_done(self, message: str, explain: list | None):
+        """Go on after grouping: duplicates first, then *explain*, then complete."""
+        if self.duplicates_first and self._findings:
+            self._after_duplicates = (self._analysis_generation, self._session_id,
+                                      message, explain)
+            self._set_phase("duplicates", f"{len(self._entities)} entities")
+        elif explain:
+            self._set_phase("ai_classification",
+                            f"{len(self._entities)} entities · AI starting...")
+            self._ai_explainer.enqueue_entities(explain)
+            self._start_bulk_ai_run(self._run_mode)
+        else:
+            self._set_phase("complete", message)
+
+    def finish_duplicates(self):
+        """The comparison ended, however it did. Start what was waiting for it."""
+        waiting, self._after_duplicates = self._after_duplicates, None
+        self.duplicates_first = False
+        if not waiting or waiting[:2] != (self._analysis_generation, self._session_id):
+            return
+        message, explain = waiting[2:]
+        # The user could clean up, or turn explanations off, in the meantime.
+        if explain and self._settings_store.get("ai_findings_enabled", True):
+            here = {id(entity) for entity in self._entities}
+            explain = [entity for entity in explain if id(entity) in here]
+        else:
+            explain = None
+        self._grouping_done(message, explain)
 
     # ── Lifecycle ────────────────────────────────────────────
 
@@ -750,11 +941,13 @@ class ScanState(QObject):
 
     def clear(self):
         """Clear all findings and caches."""
+        self._save_later(now=True)
         self._analysis_generation += 1
-        self._bulk_ai_run = self._pending_bulk_ai = None
+        self._bulk_ai_run = self._pending_bulk_ai = self._after_duplicates = None
         self.stop_ai_queue()
         self._scan_error = ""
         self._findings.clear()
+        gc_pause.results_cleared()
         self._dict_cache.clear()
         self._dict_cache_dirty = True
         self._entities.clear()
@@ -770,13 +963,17 @@ class ScanState(QObject):
         self._resume_frontier = []
         self._scan_roots = []
         self._last_full_checkpoint = 0.0
-        self._path_index = None
+        self._path_index = self._key_index = None
+        self._raw_path_index = self._raw_key_index = None
         self._halted = False
         self._stopped = False
         self._pending_ui = False
         self._known_paths.clear()
         self._resume_baseline_count = 0
+        self._restored_unchecked = False
+        self._presence = {}
         self._session_id = str(uuid.uuid4())[:8]
+        self._later = LaterResults(self._session_id)
         self._start_time = time.time()
         from app.services.entity_detector import CLASSIFIER_VERSION
         self._classifier_version = CLASSIFIER_VERSION
@@ -798,7 +995,9 @@ class ScanState(QObject):
     def set_running(self, running: bool, target: str = ""):
         self._is_running = running
         if running:
+            gc_pause.scan_started()
             self._target = target
+            self._restored_unchecked = False
             self._halted = False
             self._stopped = False
             self._entity_detection_cancelled = False
@@ -891,12 +1090,12 @@ class ScanState(QObject):
                 continue
             self._known_paths.add(norm)
             self._findings.append(f)
-            self._total_size += f.size_bytes
+            self._total_size += _on_disk_bytes(f)
 
             # Category
             cat = f.category
             self._cat_counts[cat] = self._cat_counts.get(cat, 0) + 1
-            self._cat_sizes[cat] = self._cat_sizes.get(cat, 0) + f.size_bytes
+            self._cat_sizes[cat] = self._cat_sizes.get(cat, 0) + _on_disk_bytes(f)
 
             # Risk
             risk = f.risk
@@ -910,25 +1109,171 @@ class ScanState(QObject):
         """Return the live SmartEntity or Finding for *path*, or None.
 
         Used by on-demand "Ask AI" so the explainer mutates the same object the
-        UI reads from. Backed by a lazily-built index — a linear scan over a
-        million findings on every click would stall the UI. The index is only
-        built when something actually asks, and dropped whenever the underlying
-        collections change.
+        UI reads from. Entities take precedence over the raw finding at the
+        same path, and are looked in first: they are thousands, the findings
+        millions, and indexing those holds the window up for seconds.
         """
         if not path:
             return None
+        path = path.replace("\\", "/").lower()
         if self._path_index is None:
-            idx: dict = {}
-            for f in self._findings:
-                idx[f.path.replace("\\", "/").lower()] = f
-            # Entities take precedence over the raw finding at the same path.
-            for e in self._entities:
-                idx[e.path.replace("\\", "/").lower()] = e
-            self._path_index = idx
-        return self._path_index.get(path.replace("\\", "/").lower())
+            self._path_index = {e.path.replace("\\", "/").lower(): e for e in self._entities}
+        found = self._path_index.get(path)
+        if found is not None or not self._findings:
+            return found
+        if self._raw_path_index is None:
+            self._raw_path_index = {f.path.replace("\\", "/").lower(): f
+                                    for f in self._findings}
+        return self._raw_path_index.get(path)
+
+    def find_by_key(self, key: str):
+        """The live item with this item key, or None.
+
+        None as well when two items share the key: an answer written to the
+        wrong one would be shown as a fact about it.
+        """
+        from app.models.item_key import AMBIGUOUS, index_by_key
+        if not key:
+            return None
+        if self._key_index is None:
+            self._key_index = index_by_key(self._entities)
+        found = self._key_index.get(key)
+        if found is None and key.endswith("|"):
+            # A raw finding has no type, so only such a key can be one. There
+            # can be millions: never index them for the key of an entity.
+            if self._raw_key_index is None:
+                self._raw_key_index = index_by_key(self._findings)
+            found = self._raw_key_index.get(key)
+        return None if found is AMBIGUOUS else found
+
+    # ── still on disk? ────────────────────────────────────────
+
+    def as_shown(self, item) -> dict:
+        """*item* as a display dict, corrected by what is on disk now."""
+        shown = item.to_dict()
+        if not self._presence:
+            return shown
+        from app.services.still_there import overlay
+        return overlay(shown, self._presence.get(item_key(item)))
+
+    def look_for_missing(self, keys=None):
+        """Check, off the UI thread, which items are still where they were.
+
+        All of them when no *keys* are given: right after a saved scan is
+        opened. A category asks again for its own rows each time it is opened.
+        The live items are what is asked about, never the dicts on screen,
+        which already leave out the files found missing last time.
+        """
+        from app.services.still_there import answer, question
+        items = (self._entities or self._findings if keys is None
+                 else filter(None, map(self.find_by_key, keys)))
+        asked = [question(item) for item in items]
+        generation = self._analysis_generation
+
+        def _look():
+            drives: dict = {}
+            found = {}
+            for one in asked:
+                if generation != self._analysis_generation:
+                    return
+                if one[0]:
+                    found[one[0]] = answer(one, drives)
+            try:
+                self._presence_found.emit(generation, found)
+            except RuntimeError:
+                pass         # the window closed while this was looking
+
+        if asked:
+            threading.Thread(target=_look, daemon=True, name="still-there").start()
+
+    def _on_presence_found(self, generation: int, found: dict):
+        from app.services.still_there import Presence
+        if generation != self._analysis_generation:
+            return
+        changed = {key for key, presence in found.items()
+                   if self._presence.get(key, Presence()) != presence}
+        if not changed:
+            return
+        for key in changed:
+            if found[key] == Presence():
+                self._presence.pop(key, None)
+            else:
+                self._presence[key] = found[key]
+        self._dict_cache_dirty = self._entity_dict_dirty = True
+        self.presence_changed.emit(changed)
+
+    # ── unchanged on disk? ────────────────────────────────────
+
+    def look_for_changes(self):
+        """Drop, off the UI thread, what the files on disk no longer bear out.
+
+        After a saved scan is opened: a copy whose size or date is different is
+        not known to be a copy, and an answer about files that have changed
+        since is about something else. Cleanup checks again on its own.
+        """
+        groups = [e for e in self._entities if e.entity_type == "duplicate_group"]
+        asked = []
+        for (key, kind), row in self._later.answers.items():
+            item = self.find_by_key(key)
+            if item is not None and row.get("stamp"):
+                asked.append((key, kind, row["stamp"], about(item)))
+        generation = self._analysis_generation
+
+        def _look():
+            from app.services.duplicate_detector import without_copies
+            from app.services.unchanged import changed_copies
+
+            def over():
+                return generation != self._analysis_generation
+            found = []
+            for group in groups:
+                if over():
+                    return
+                if changed := changed_copies(group.duplicate_locations):
+                    found.append((group, without_copies(group, changed)))
+            stale = stale_answers(asked, over)
+            if over() or not (found or stale):
+                return
+            try:
+                self._changes_found.emit(generation, found, stale)
+            except RuntimeError:
+                pass         # the window closed while this was looking
+
+        if groups or asked:
+            threading.Thread(target=_look, daemon=True, name="unchanged").start()
+
+    def _on_changes_found(self, generation: int, groups: list, stale: list):
+        if generation != self._analysis_generation:
+            return
+        for key, kind in stale:
+            item = self.find_by_key(key)
+            if item is not None:
+                forget_answer(item, kind)
+                self.ai_finding_updated.emit(item)
+            self._later.drop_answer(key, kind)
+            if self._ai_explainer is not None:
+                self._ai_explainer.outdated.add(
+                    key + "|detailed" if kind == DETAILED else key)
+        instead = {id(group): left for group, left in groups}
+        if instead:
+            self._entities = [entity for entity in (
+                instead.get(id(entity), entity) for entity in self._entities)
+                if entity is not None]
+            for group, _left in groups:
+                self._presence.pop(item_key(group), None)
+            self._later.has_groups = True
+        self.log_line.emit(f"[restore] files changed since: {len(groups)} duplicate "
+                           f"group(s) and {len(stale)} AI answer(s) updated")
+        self._keep_later()
+        self._dict_cache_dirty = self._entity_dict_dirty = True
+        self._invalidate_path_index()
+        self.ui_refresh.emit()
+        if instead:
+            self.look_for_missing([item_key(left) for _g, left in groups if left])
 
     def _invalidate_path_index(self):
-        self._path_index = None
+        self._path_index = self._key_index = None
+        self._raw_path_index = self._raw_key_index = None
 
     def on_frontier_update(self, frontier: list):
         """Store the scanner's latest resume frontier (pending directories).
@@ -961,7 +1306,7 @@ class ScanState(QObject):
 
         if self._dict_cache_dirty:
             t0 = time.time()
-            self._dict_cache = [f.to_dict() for f in self._findings]
+            self._dict_cache = [self.as_shown(f) for f in self._findings]
             self._dict_cache.sort(key=lambda d: d["size_bytes"], reverse=True)
             self._dict_cache_dirty = False
             elapsed_ms = (time.time() - t0) * 1000
@@ -975,7 +1320,7 @@ class ScanState(QObject):
         """Return entities as dicts, sorted by size descending. Cached."""
         if self._entity_dict_dirty:
             t0 = time.time()
-            self._entity_dict_cache = [e.to_dict() for e in self._entities]
+            self._entity_dict_cache = [self.as_shown(e) for e in self._entities]
             self._entity_dict_cache.sort(key=lambda d: d["size_bytes"], reverse=True)
             self._entity_dict_dirty = False
             elapsed_ms = (time.time() - t0) * 1000
@@ -1011,7 +1356,7 @@ class ScanState(QObject):
             if f_cat == cat_norm:
                 total += 1
                 if len(matched_dicts) < limit:
-                    matched_dicts.append(f.to_dict())
+                    matched_dicts.append(self.as_shown(f))
         return matched_dicts, total
 
     def display_count(self) -> int:
@@ -1029,7 +1374,8 @@ class ScanState(QObject):
                 if cat not in result:
                     result[cat] = {"count": 0, "size_bytes": 0}
                 result[cat]["count"] += 1
-                result[cat]["size_bytes"] += e.size_bytes
+                result[cat]["size_bytes"] += (
+                    self.as_shown(e)["size_bytes"] if self._presence else e.size_bytes)
             return result
         result = {}
         for cat in self._cat_counts:
@@ -1053,6 +1399,8 @@ class ScanState(QObject):
     def _set_phase(self, phase: str, message: str = ""):
         """Set current scan phase and emit signal."""
         self._current_phase = phase
+        if phase in ("complete", "stopped", "error"):
+            gc_pause.scan_ended(len(self._findings) > _LARGE_SCAN_THRESHOLD)
         self.scan_phase_changed.emit(phase, message)
         if message:
             self.log_line.emit(f"[scan] {phase}: {message}")
@@ -1061,6 +1409,25 @@ class ScanState(QObject):
         """True when the results held here came from this build's classifier."""
         from app.services.entity_detector import CLASSIFIER_VERSION
         return self._classifier_version == CLASSIFIER_VERSION
+
+    def restored_without_file_checks(self) -> bool:
+        """True for restored results from which nothing can be cleaned up.
+
+        Cleanup matches each file against the check the scan recorded for it.
+        Results saved by an earlier version, and large scans saved as totals,
+        hold no such checks, so only a new scan can make them cleanable.
+        """
+        return self._restored_unchecked and not self._is_running
+
+    def holds_checked_session(self, session_id: str) -> bool:
+        """True when *session_id* is the session held here, with file checks.
+
+        Opening that session keeps these results instead of reading its saved
+        file, so a note about the saved file would not apply.
+        """
+        return bool(session_id and session_id == self._session_id
+                    and not self._restored_unchecked
+                    and any(f.scan_stamp for f in self._findings))
 
     def results_age_seconds(self, now: float | None = None) -> float:
         """How long ago the scan behind these results started."""
@@ -1097,7 +1464,7 @@ class ScanState(QObject):
         self.log_line.emit(
             f"[smart] resume: no new files found · reusing {n} restored entities"
         )
-        self._set_phase("complete", f"{n} entities · resumed from session")
+        self._grouping_done(f"{n} entities · resumed from session", None)
         self.entities_ready.emit()
 
     def _run_entity_detection(self):
@@ -1128,13 +1495,6 @@ class ScanState(QObject):
         def progress_fn(phase: str, grouped_files: int, ungrouped_files: int, entities_created: int, coverage_pct: int = 0):
             """Emit progress updates via signal for UI consumption."""
             self.entity_progress.emit(phase, grouped_files, ungrouped_files, entities_created, coverage_pct)
-        
-        # Track entities discovered (for AI queue after grouping complete)
-        discovered_entities: list = []
-        
-        def entity_fn(ent):
-            """Track entity as it's discovered (AI starts only after grouping complete)."""
-            discovered_entities.append(ent)
 
         try:
             t0 = time.time()
@@ -1165,7 +1525,6 @@ class ScanState(QObject):
                         subset, root,
                         log_fn=lambda msg: self.log_line.emit(msg),
                         progress_fn=progress_fn,
-                        entity_fn=entity_fn,
                         extra_monolith_patterns=_extra_monoliths,
                     ))
             else:
@@ -1174,7 +1533,6 @@ class ScanState(QObject):
                     roots[0],
                     log_fn=lambda msg: self.log_line.emit(msg),
                     progress_fn=progress_fn,
-                    entity_fn=entity_fn,
                     extra_monolith_patterns=_extra_monoliths,
                 )
 
@@ -1189,7 +1547,7 @@ class ScanState(QObject):
             # CRITICAL: Deliver results to main thread via signal (NOT QTimer from worker!)
             # QueuedConnection ensures _on_entity_results_delivered runs on main thread
             _log.debug(f"[thread] entity worker finished · emitting results signal · {len(entities)} entities")
-            self._entity_results_internal.emit(generation, entities, discovered_entities)
+            self._entity_results_internal.emit(generation, entities)
             
         except Exception as e:
             self.log_line.emit(f"[smart] entity detection error: {e}")
@@ -1202,8 +1560,7 @@ class ScanState(QObject):
         if generation == self._analysis_generation:
             self.fail_analysis(message)
 
-    def _on_entity_results_delivered(self, generation: int, entities: list,
-                                     discovered_entities: list):
+    def _on_entity_results_delivered(self, generation: int, entities: list):
         """Slot for _entity_results_internal signal — runs on main thread.
         
         This receives entity results from the worker thread via queued signal,
@@ -1297,8 +1654,11 @@ class ScanState(QObject):
                         e.ai_explanation = old.ai_explanation
                         e.ai_model = old.ai_model
                         e.ai_language = old.ai_language
+                        e.ai_advice = old.ai_advice
                         e.ai_error = old.ai_error
                         carried += 1
+                    if old and old.ai_detailed.get("text") and not e.ai_detailed:
+                        e.ai_detailed = saved_detail(old.ai_detailed)
                 if carried:
                     self.log_line.emit(
                         f"[smart] resume: reused AI explanations for {carried} "
@@ -1356,17 +1716,15 @@ class ScanState(QObject):
                 _log.debug(f"[ai]    Queue size: {len(explainable)} entities")
                 _log.debug(f"[ai]    Model: {model}")
                 _log.debug(f"[ai]    Language: {lang}")
-                self._set_phase("ai_classification", f"{n_entities} entities · AI starting...")
-                # Enqueue entities and start AI queue with run_mode
-                self._ai_explainer.enqueue_entities(explainable)
-                self._start_bulk_ai_run(self._run_mode)
-                _log.debug("[ai] [LIFECYCLE] Step 6b: AI queue started successfully")
+                self._grouping_done(f"{n_entities} entities", explainable)
             else:
                 _log.debug(f"[ai] [LIFECYCLE] Step 6a: AI skipped · {skip_reason}")
                 # Stopped stays stopped. Marking it complete would present a
                 # map built from a walk that never finished as a whole one.
-                self._set_phase("stopped" if cancelled else "complete",
-                                f"{n_entities} entities · {skip_reason}")
+                if cancelled:
+                    self._set_phase("stopped", f"{n_entities} entities · {skip_reason}")
+                else:
+                    self._grouping_done(f"{n_entities} entities · {skip_reason}", None)
             
             # CRITICAL: Emit entities_ready to trigger Findings dashboard refresh
             _log.debug("[smart] [LIFECYCLE] Step 7: Emitting entities_ready signal...")
@@ -1440,6 +1798,7 @@ class ScanState(QObject):
         frontier = self._scan_frontier if frontier is None else frontier
         if aggregates is None:
             aggregates = self._aggregates_snapshot()
+        results_at = time.time()
 
         # Entities are ALWAYS persisted: they are what the Findings screen
         # shows, and there are a few hundred of them even for a whole drive.
@@ -1456,6 +1815,13 @@ class ScanState(QObject):
         # threshold they are omitted and the snapshot says so.
         findings_omitted = len(findings) > _LARGE_SCAN_THRESHOLD
         findings_dicts = [] if findings_omitted else [f.to_dict() for f in findings]
+        # The measured .git subtree is not part of Finding.to_dict; without it
+        # a restored scan's total lost those bytes again. Only the few findings
+        # that have one carry the keys.
+        for f, fd in zip(() if findings_omitted else findings, findings_dicts):
+            if getattr(f, "undescended_bytes", 0):
+                fd["undescended_bytes"] = f.undescended_bytes
+                fd["undescended_files"] = f.undescended_files
 
         # Use entity-based aggregates when semantic entities are available —
         # raw _risk_counts and _cat_counts reflect individual files, not groups.
@@ -1493,6 +1859,7 @@ class ScanState(QObject):
             scan_roots=list(self._scan_roots),
         )
         snapshot["scan_error"] = self._scan_error
+        snapshot["results_at"] = results_at     # what comes later is in later_<id>.json
         return snapshot
 
     def _reserve_save(self) -> tuple[threading.Event, threading.Event]:
@@ -1508,6 +1875,7 @@ class ScanState(QObject):
         previous.wait()
         try:
             data = self._build_snapshot(status)
+            data["ai_counts"] = self.ai_counts()
             save_session(data)
             if status in ("completed", "stopped"):
                 append_to_history(data)
@@ -1551,7 +1919,8 @@ class ScanState(QObject):
                              scan_mode=self._scan_mode, start_time=self._start_time,
                              scan_roots=list(self._scan_roots),
                              classifier_version=self._classifier_version or None,
-                             scan_error=self._scan_error)
+                             scan_error=self._scan_error, results_at=time.time(),
+                             ai_counts=self.ai_counts())
         previous, done = self._reserve_save()
 
         def _bg_save():
@@ -1597,6 +1966,7 @@ class ScanState(QObject):
         user just stopped. Bounded so a stuck write can't hang the close.
         """
         deadline = time.monotonic() + timeout
+        self._save_later(now=True)
         with self._save_lock:
             pending = list(self._save_threads)
         for t in pending:
@@ -1605,6 +1975,52 @@ class ScanState(QObject):
                 break
             t.join(remaining)
         return not any(t.is_alive() for t in pending)
+
+    def ai_counts(self) -> tuple[int, int, int]:
+        """(explained, asked about, in progress) for this scan, manual asks too."""
+        items = self._entities or (
+            self._findings if len(self._findings) <= _LARGE_SCAN_THRESHOLD else ())
+        return self._later.ai_counts(list(items))
+
+    def _keep_later(self):
+        """Something was added to results that may be saved already: save it soon."""
+        self._later.dirty = True
+        self._later_timer.start()
+
+    def _save_later(self, now: bool = False):
+        """Write what came after the scan was saved, off the UI thread.
+
+        While the AI goes through a whole scan only the stamps are taken: the
+        file is written once at the end, or *now*, when the results go away.
+        """
+        self._later_timer.stop()
+        if not self._later.dirty or not self._later.session_id:
+            return
+        write = now or self._current_phase != "ai_classification"
+        self._later.dirty = not write
+        explained, asked, waiting = self.ai_counts()
+        # What is still being asked is lost if Podbye closes now, so a file does
+        # not call it "in progress".
+        work = self._later.save(list(self._entities), write,
+                                (explained, max(explained, asked - waiting), 0))
+
+        def _run():
+            try:
+                work()
+            finally:
+                with self._save_lock:
+                    self._save_threads.discard(threading.current_thread())
+        thread = threading.Thread(target=_run, daemon=True, name="later-results")
+        with self._save_lock:
+            self._save_threads.add(thread)
+        thread.start()
+
+    def save_results_so_far(self):
+        """Put a grouped scan on disk before a stage that can take long.
+
+        Without the History entry, which counts one run each time it is made.
+        """
+        self._save_session_background("completed", lightweight=False)
 
     def save_session_final(self, status: str = "completed",
                            background_large: bool = False):
@@ -1628,8 +2044,13 @@ class ScanState(QObject):
         self._run_mode = "restore"
         self.clear()
         self.restore_from_session(data)
+        self._restored_unchecked = bool(
+            self._findings or self._entities or self._omitted_finding_count
+        ) and not any(f.scan_stamp for f in self._findings)
         self._set_phase(phase)
         self.session_restored.emit()
+        self.look_for_missing()
+        self.look_for_changes()
 
     def restore_from_session(self, data: dict):
         """Restore findings/entities from a saved session snapshot.
@@ -1640,7 +2061,9 @@ class ScanState(QObject):
         """
         self._analysis_generation += 1
         self._bulk_ai_run = self._pending_bulk_ai = None
+        self._save_later(now=True)
         self._session_id = data.get("session_id", str(uuid.uuid4())[:8])
+        self._later = LaterResults(self._session_id, data.get("later"))
         self._target = data.get("target", "")
         self._scan_mode = data.get("scan_mode", "smart")
         self._start_time = data.get("start_time", time.time())
@@ -1659,11 +2082,11 @@ class ScanState(QObject):
                 norm = f.path.replace("\\", "/").lower()
                 self._known_paths.add(norm)
                 self._findings.append(f)
-                self._total_size += f.size_bytes
+                self._total_size += _on_disk_bytes(f)
 
                 cat = f.category
                 self._cat_counts[cat] = self._cat_counts.get(cat, 0) + 1
-                self._cat_sizes[cat] = self._cat_sizes.get(cat, 0) + f.size_bytes
+                self._cat_sizes[cat] = self._cat_sizes.get(cat, 0) + _on_disk_bytes(f)
                 risk = f.risk
                 self._risk_counts[risk] = self._risk_counts.get(risk, 0) + 1
             except (KeyError, TypeError):
@@ -1682,7 +2105,8 @@ class ScanState(QObject):
         # without a rescan. The session file is not rewritten; older results
         # keep their version and the cleanup gate still refuses them.
         from app.services.entity_detector import (
-            CLASSIFIER_VERSION, migrate_saved_verdicts)
+            CLASSIFIER_VERSION, migrate_saved_verdicts, separate_saved_rows)
+        separate_saved_rows(self._entities)
         if self._classifier_version != CLASSIFIER_VERSION:
             changed = migrate_saved_verdicts(
                 self._classifier_version, self._entities, self._findings)

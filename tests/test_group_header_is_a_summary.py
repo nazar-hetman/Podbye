@@ -96,8 +96,8 @@ def test_a_group_outside_windows_containers_claims_no_location():
 
 def test_the_left_pane_row_says_where(view):
     view.set_category("Application Data", SPLIT_APP)
-    meta = _thing(view, "Contoso")["meta"]
-    assert "Roaming" in meta and "Local" in meta, meta
+    more = _thing(view, "Contoso")["more"]      # on hover; the line itself is short
+    assert "Roaming" in more and "Local" in more, more
 
 
 def test_a_lone_row_under_appdata_says_where_too():
@@ -116,7 +116,7 @@ def test_opening_the_group_explains_all_of_it(view):
     panel = view._detail_widget
 
     assert panel._name_lbl.text() == "Contoso", "not one member's name"
-    assert "3 items" in panel._kind_lbl.text()
+    assert "3 parts" in panel._kind_lbl.text()
     assert "3 parts" in panel._parts_meta.text()
     shown = [r._name_lbl.text() for r in panel._part_row_pool
              if not r.isHidden()]

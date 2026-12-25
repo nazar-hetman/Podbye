@@ -52,10 +52,12 @@ def rich_tree(root: str = "T:/snap") -> list[Finding]:
     f += [mkdir(f"{root}/node_modules"),
           mkfile(f"{root}/node_modules/index.js", 1_500),
           mkfile(f"{root}/node_modules/dep.js", 1_500)]
-    # Python virtualenv (Pass 1)
-    f += [mkdir(f"{root}/.venv"), mkdir(f"{root}/.venv/Scripts"),
-          mkfile(f"{root}/.venv/Scripts/python.exe", 50_000),
-          mkfile(f"{root}/.venv/pyvenv.cfg", 200)]
+    # Python virtualenv (Pass 1), beside the requirements list that makes it
+    # rebuildable - without one it is only Review (classifier 5)
+    f += [mkdir(f"{root}/tool"), mkfile(f"{root}/tool/requirements.txt", 300),
+          mkdir(f"{root}/tool/.venv"), mkdir(f"{root}/tool/.venv/Scripts"),
+          mkfile(f"{root}/tool/.venv/Scripts/python.exe", 50_000),
+          mkfile(f"{root}/tool/.venv/pyvenv.cfg", 200)]
     # Photo collection (Pass 6 content classification)
     f += [mkdir(f"{root}/Vacation2024"),
           mkfile(f"{root}/Vacation2024/p1.jpg", 300_000),

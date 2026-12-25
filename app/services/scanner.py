@@ -1,7 +1,9 @@
 """Filesystem scanner — runs in a QThread, emits results to ScanState."""
 from __future__ import annotations
 
-from app.services.path_safety import is_link_or_junction, has_link_ancestor
+from app.services.path_safety import is_link_or_junction, is_link_stat, has_link_ancestor
+from app.services.cleanup_identity import chain_stamp, directory_chain, file_stamp
+from app.services.windows_file_metadata import directory_metadata, file_change_time
 
 import os
 import sys
@@ -137,6 +139,9 @@ class ScanWorker(QThread):
         self._resume_stack: list = resume_stack or []
         self._skipped_batch: list = []               # pending structured skipped entries
         self._skipped_total: int = 0                 # total protected/skipped items
+        self._parent_stamp = b""
+        self._metadata = {}
+        self._metadata_dir = ""
 
     def halt(self):
         """Request graceful stop."""
@@ -175,10 +180,8 @@ class ScanWorker(QThread):
 
         # Iterative depth-first walk via os.scandir. Each DirEntry already
         # carries type, size, mtime and (on Windows) file attributes from the
-        # single directory read the OS performed — so files cost no extra
-        # syscalls. We pay one os.stat per *directory* only for the cross-volume
-        # guard (st_dev isn't populated by scandir on Windows), and only when
-        # that guard is active — i.e. default, non cross-volume scans.
+        # single directory read. Windows needs an additional identity lookup
+        # when the directory enumeration does not provide file IDs.
         if self._resume_stack:
             # Continuation run: pick up exactly where we stopped. Findings for
             # everything already walked were restored into ScanState, and
@@ -212,16 +215,43 @@ class ScanWorker(QThread):
                         batch.append(root_finding)
                         self._scanned += 1
 
+        # A stop mid-directory queues both the parent and already seen children.
+        stack = list(dict.fromkeys(stack))
+        resumed = set(stack) if self._resume_stack else set()
+        # Ancestor chain of each queued folder's parent, as the walk read it
+        # (False: it could not be read). Folders without one, the roots and a
+        # resumed frontier, read their whole chain.
+        chains: dict = {}
         try:
             while stack:
                 if self._halt:
                     self.log.emit("[scan] halted by user — partial results preserved")
                     break
                 dirpath = stack.pop()
-                if is_link_or_junction(dirpath):
+                parent_chain = chains.pop(dirpath, None)
+                # One lstat answers whether the folder is a link (never
+                # followed; an unreadable answer counts as one) and gives the
+                # identity its files' scan stamps bind to.
+                try:
+                    info = os.lstat(dirpath)
+                except FileNotFoundError:
+                    info = None
+                except OSError:
+                    info = False
+                if info is False or (info is not None and is_link_stat(info)):
                     self._record_skipped(dirpath, SKIP_REASON_LOOP)
                     continue
 
+                chain = (None if parent_chain is False
+                         else directory_chain(dirpath, info, parent_chain))
+                self._parent_stamp = chain_stamp(chain) if chain else b""
+                # Read on the folder's first file (_finding_from_entry): only
+                # files use it, and a folder holding only folders would pay a
+                # handle open and a directory query for nothing. On WinSxS,
+                # 176,000 folders for 121,000 files, that was a quarter of
+                # the scan.
+                self._metadata = None
+                self._metadata_dir = dirpath
                 try:
                     scan_it = os.scandir(dirpath)
                 except OSError as exc:
@@ -276,7 +306,11 @@ class ScanWorker(QThread):
                                     batch.append(vcs_finding)
                                     self._scanned += 1
                                 continue
+                            # Only a folder with a reparse tag can lead to
+                            # another volume, and the listing already says
+                            # whether it has one.
                             if (self._root_devs is not None
+                                    and self._may_cross(entry)
                                     and self._crosses_volume(entry.path)):
                                 # Different drive/volume (mounted disk, junction
                                 # to another volume) — don't descend unless the
@@ -294,7 +328,9 @@ class ScanWorker(QThread):
                                 else:
                                     batch.append(finding)
                                     self._scanned += 1
-                            stack.append(entry.path)
+                            if entry.path not in resumed:
+                                stack.append(entry.path)
+                                chains[entry.path] = chain or False
                         else:
                             if is_link:
                                 self._skipped_symlinks += 1
@@ -451,15 +487,32 @@ class ScanWorker(QThread):
         return self._make_finding(path, os.path.basename(path), st, is_dir)
 
     def _finding_from_entry(self, entry: "os.DirEntry", is_dir: bool):
-        """Build a Finding from a scandir DirEntry using its cached stat —
-        no extra syscall on the common path."""
+        """Do not authorize removal from an enumeration with no file identity."""
         try:
             st = entry.stat(follow_symlinks=False)
         except OSError:
             self._skipped_perms += 1
             self._record_skipped(entry.path, SKIP_REASON_PERMISSION)
             return None
-        return self._make_finding(entry.path, entry.name, st, is_dir)
+        finding = self._make_finding(entry.path, entry.name, st, is_dir)
+        if not is_dir and self._parent_stamp:
+            if self._metadata is None:
+                self._metadata = directory_metadata(self._metadata_dir, lambda: self._halt)
+            record = self._metadata.get(entry.name)
+            if (record and record[0] and record[1:5] == (
+                    getattr(st, "st_birthtime_ns", st.st_ctime_ns),
+                    st.st_mtime_ns, st.st_size, st.st_file_attributes)):
+                finding.scan_stamp = file_stamp(st, self._parent_stamp, record[5], record[0])
+                return finding
+            try:
+                verified = os.lstat(entry.path)
+                if (verified.st_size, verified.st_mtime_ns, verified.st_mode) == (
+                        st.st_size, st.st_mtime_ns, st.st_mode):
+                    finding.scan_stamp = file_stamp(verified, self._parent_stamp,
+                                                   file_change_time(entry.path))
+            except OSError:
+                pass  # still visible, ineligible for cleanup
+        return finding
 
     def _measure_subtree(self, path: str) -> tuple:
         """(bytes, files) under *path*, without recording anything.
@@ -495,6 +548,13 @@ class ScanWorker(QThread):
                 except OSError:
                     continue
         return total, files
+
+    @staticmethod
+    def _may_cross(entry) -> bool:
+        try:
+            return bool(getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 1))
+        except OSError:
+            return True
 
     def _crosses_volume(self, path: str) -> bool:
         """True if *path* sits on a volume that was not one of the scan roots.

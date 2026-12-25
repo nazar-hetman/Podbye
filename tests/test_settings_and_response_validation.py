@@ -41,7 +41,7 @@ def test_malformed_model_lists_do_not_raise(monkeypatch, payload):
     ("ai_timeout", [], 180), ("ai_timeout", 180.0, 180),
     ("ai_max_concurrent", 0, 3), ("ai_max_concurrent", 9, 3),
     ("ai_max_concurrent", "3", 3), ("ai_max_concurrent", False, 3),
-    ("ai_findings_enabled", "false", False), ("ai_startups_enabled", None, True),
+    ("ai_findings_enabled", "false", False), ("ai_startups_enabled", None, False),
     ("ai_model", {}, ""), ("ai_endpoint", [], oc.LOCAL_ENDPOINT),
     ("ai_tone", 10, "Neutral"), ("ai_length", {}, "Standard"),
     ("ui_language", None, "English"), ("theme", "missing-theme", "forest"),

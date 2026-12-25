@@ -88,3 +88,4 @@ jobs:
         run: python tools/run_tests.py --selection "${{ matrix.selection }}"
         env:
           QT_QPA_PLATFORM: offscreen
+          PODBYE_DISPOSABLE_TESTS: "1"  # ephemeral windows-latest runner only

@@ -222,6 +222,23 @@ def presence(folder_name: str, strong_only: bool = False) -> tuple[str, str]:
     return UNKNOWN, ""
 
 
+def known_to_windows(folder_name: str) -> bool:
+    """True when the registry or the Start Menu has an app of this name.
+
+    Without the "installed folder" evidence, for a caller asking about exactly
+    such a folder: it would find itself. NuGet in Program Files holds only
+    settings, but Visual Studio, which reads them, is installed.
+    """
+    raw = (folder_name or "").lstrip(".").strip()
+    candidates = [_norm(raw)] + [_norm(a) for a in _ALIASES.get(raw.lower(), ())]
+    for label, gather in _SOURCES:
+        if label in ("registry", "Start Menu"):
+            pool = _CACHE[label] if _CACHE is not None else gather()
+            if any(_matches(cand, pool) for cand in candidates):
+                return True
+    return False
+
+
 def describe(folder_name: str) -> str:
     """A sentence for the UI that never overstates what we know."""
     state, source = presence(folder_name)

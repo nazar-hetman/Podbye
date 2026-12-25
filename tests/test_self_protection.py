@@ -163,6 +163,32 @@ def test_cleanup_still_allows_ordinary_paths(fake_appdata):
     assert not cleanup_engine._is_protected_for_delete("C:/Users/u/Downloads/old.zip")
 
 
+def test_a_changed_data_folder_is_protected_at_once(monkeypatch):
+    # Resolved roots are reused for a moment (they were resolved for every
+    # file Windows recycled), but never across a change of the roots.
+    monkeypatch.setattr(cleanup_engine, "_self_roots_cache", (0.0, None, ()))
+    monkeypatch.setattr(self_paths, "self_roots", lambda: ("C:/Old/Podbye",))
+    assert cleanup_engine._protection_reason("C:/New/Podbye/sessions") == ""
+    monkeypatch.setattr(self_paths, "self_roots", lambda: ("C:/New/Podbye",))
+    assert cleanup_engine._protection_reason("C:/New/Podbye/sessions")
+
+
+def test_resolved_roots_are_read_again_after_a_moment(monkeypatch):
+    # A junction created under a root later is still noticed.
+    clock, resolved = [100.0], []
+    monkeypatch.setattr(cleanup_engine, "_self_roots_cache", (0.0, None, ()))
+    monkeypatch.setattr(self_paths, "self_roots", lambda: ("C:/P",))
+    monkeypatch.setattr(cleanup_engine.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cleanup_engine.os.path, "realpath",
+                        lambda p: resolved.append(p) or p)
+    cleanup_engine._resolved_self_roots()
+    cleanup_engine._resolved_self_roots()
+    assert resolved == ["C:/P"]
+    clock[0] += cleanup_engine._SELF_ROOTS_TTL_S
+    cleanup_engine._resolved_self_roots()
+    assert resolved == ["C:/P", "C:/P"]
+
+
 def test_recycling_a_self_path_is_skipped_not_attempted(fake_appdata, tmp_path):
     """End to end: the engine reports it skipped, and the file still exists."""
     victim = tmp_path / "keep_me.txt"

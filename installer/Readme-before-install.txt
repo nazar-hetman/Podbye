@@ -21,9 +21,12 @@ BEFORE YOU START
   anything you cannot lose, as you would with any tool that touches your files.
 
 LICENSING
-  Podbye itself is free for non-commercial use (PolyForm Noncommercial 1.0.0).
-  It includes Python, Qt, pywin32, psutil and three open fonts under their own licenses, which
-  grant you rights Podbye's license does not restrict. The full texts are
-  installed alongside the program and linked in the Start Menu.
+  Podbye is free software: you may use, share and change it under the GNU
+  General Public License, version 3 or (at your option) any later version. It
+  comes with no warranty. The source code is at
+  https://github.com/nazar-hetman/Podbye
+  It includes Python, Qt, pywin32, psutil and three open fonts under their own
+  licenses. The full texts are installed alongside the program and linked in
+  the Start Menu.
   Matching Qt/PySide source archives accompany the release downloads; see
   _internal/DEPENDENCY-SOURCES.md for source access and replacement instructions.

@@ -139,10 +139,13 @@ def test_it_no_longer_prints_a_bare_partial_total(panel):
 
 
 def test_a_complete_walk_is_unchanged(panel):
-    """The ordinary case must not grow a sentence."""
+    """The ordinary case must not grow a sentence. Nor a figure: the facts
+    above already say 5.0 GB, so it is repeated only when it differs."""
     p = panel(_entity(int(5.0 * GB)), int(5.0 * GB), truncated=False)
+    assert p._contents_meta.text() == ""
 
-    assert p._contents_meta.text() == "5.0 GB"
+    p = panel(_entity(int(5.0 * GB)), int(4.0 * GB), truncated=False)
+    assert p._contents_meta.text() == "4.0 GB"
 
 
 def test_the_tooltip_still_explains_the_shortfall(panel):

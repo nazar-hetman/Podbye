@@ -27,33 +27,56 @@ from PySide6.QtWidgets import (
     QLineEdit, QTextEdit, QFrame, QMessageBox,
     QScrollArea, QGridLayout, QAbstractItemView, QHeaderView,
     QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QTreeWidget,
-    QTreeWidgetItem
+    QTreeWidgetItem, QMenu
 )
 from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 
+from app.widgets.duplicate_strip import DuplicateStrip
 from app.widgets.pills import Badge
 from app.models.finding import _format_size
-from app.themes.theme_manager import get_category_colors, get_palette
+from app.themes.theme_manager import get_category_colors, get_palette, theme_signaller
 from app.screens.cleanup_dialog import CleanupConfirmDialog
 from app.models.findings_table_model import (
-    FindingsTableModel, FindingsFilterProxy, COL_CHECK, COL_NAME,
+    CLEARED, RESET, FindingsTableModel, FindingsFilterProxy, COL_CHECK, COL_NAME,
 )
 from app.models.risk import (
     RISK_ORDER, normalize_risk, risk_fg as _risk_fg, risk_variant as _risk_variant,  # noqa: E501
 )
 from app.models.smart_entity import actionability_for_type
+from app.models.deletion_scope import deletion_scope_bytes, own_bytes
+from app.models.duplicate_copies import (
+    drive_label, drives_of, in_programs, incomplete, inspection_only, spans_volumes)
+from app.models.detail_actions import (
+    PRIMARY_NONE, PRIMARY_OPEN_BIN, PRIMARY_SHOW_UNINSTALLER, PRIMARY_RECYCLE,
+    PRIMARY_RECYCLE_PARTS, PRIMARY_REVIEW_PARTS, PRIMARY_WINDOWS_APPS,
+    TOGETHER_TOO_LARGE, BinOutlook, bin_outlook, can_look_deeper, generated_parts,
+    in_turns_text,
+    only_permanently, parts_to_remove, permanent_text, primary_action,
+    rebuild_confirmed, refusal_text, together_outlook)
+from app.models import finding_case
+from app.models.item_key import answer_key, item_key
+from app.models.ai_answers import DETAILED, answers_of
 from app.models.entity_grouping import (group_entities, group_label,
                                         group_locations, location_label,
                                         owner_key)
 from app.models.reasons import translate_reason
+from app.models.bottom_line import (
+    AGREES, LESS_CAREFUL, MORE_CAREFUL, bottom_line, disagreement, verdict_help)
+from app.services.still_there import KEEPER_GONE, LAST_COPY, MISSING, OFFLINE
+from app.services import keep_list
 from app.services.keep_list import (is_kept, kept_root_for, keep as keep_path,
                                     unkeep as unkeep_path, can_keep,
                                     display_name as keep_display_name)
 from app.models.path_tree import PathNode, build_tree, collapse_single_child_chains
 from app.widgets.tables import install_header_fit
-from app.i18n import tr
-from app.widgets.panels import apply_tactical_label, meta_caption
+from app.i18n import tr, tr_count
+from app.widgets.panels import (
+    apply_section_header, apply_tactical_label, meta_caption)
+from app.widgets.detail import (
+    ACTION_GAP, BLOCK_GAP, LINE_GAP, PANEL_MARGINS, ActionStep, AnswerBox,
+    PANEL_MAX_WIDTH, DetailCard, FactsRow, FlowRow, VerdictLine, WrapLabel, style_button,
+    text_qss)
 from app.widgets.controls import (
     ElidedLabel, TacticalCheckBox, TacticalComboBox, ask_ai_button_qss,
     restyle_needed, style_container)
@@ -183,6 +206,8 @@ def _duplicate_locations(entity: dict) -> list[dict]:
                 "size_bytes": loc.get("size_bytes", 0),
                 "modified": loc.get("modified_display") or _safe_duplicate_date(loc.get("modified", "")),
                 "role": loc.get("role") or ("keep candidate" if idx == 0 else "extra copy candidate"),
+                "drive": drive_label(loc),
+                "offline": bool(loc.get("offline")),
             })
         elif loc:
             normalized.append({
@@ -278,22 +303,26 @@ def _duplicate_copy_count(entity: dict) -> int:
 def _duplicate_title(entity: dict) -> str:
     name = _duplicate_representative_name(entity)
     copies = _duplicate_copy_count(entity)
+    if copies == 1:
+        return name          # the others are gone
     return tr("{name} · {count} copies", name=name, count=copies)
 
 
 def _short_parent(path: str, segments: int = 2) -> str:
-    """Collapse a long absolute path to its last few segments for display.
+    """Collapse a long absolute path to its drive and last few segments.
 
     e.g. ``E:/My Projects/client-odm-dev/lib/.../site-packages/cv2`` →
-    ``…/site-packages/cv2``. Keeps the readable tail, drops the noisy prefix.
+    ``E:/…/site-packages/cv2``. The drive stays: two copies that differ only
+    there read as one place without it.
     """
     norm = str(path or "").replace("\\", "/").rstrip("/")
     if not norm:
         return ""
-    parts = [p for p in norm.split("/") if p]
+    drive, rest = os.path.splitdrive(norm)
+    parts = [p for p in rest.split("/") if p]
     if len(parts) <= segments:
         return norm
-    return "…/" + "/".join(parts[-segments:])
+    return f"{drive}/…/" + "/".join(parts[-segments:])
 
 
 def _norm_path(path: str) -> str:
@@ -307,36 +336,36 @@ def _norm_path(path: str) -> str:
 
 
 def _duplicate_short_parents(entity: dict) -> list[str]:
-    """De-duplicated, shortened parent folders for a duplicate group."""
-    shorts: list[str] = []
-    seen: set[str] = set()
+    """The folders of a duplicate group, shortened where that keeps them apart."""
+    parents: dict[str, str] = {}
     for loc in _duplicate_locations(entity):
-        parent = loc.get("parent") or os.path.dirname(loc.get("path", ""))
-        sp = _short_parent(parent)
-        if not sp:
-            continue
-        key = sp.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        shorts.append(sp)
-    return shorts
+        parent = _norm_path(loc.get("parent") or os.path.dirname(loc.get("path", "")))
+        if parent:
+            parents.setdefault(parent.lower(), parent)
+    shorts = [_short_parent(parent) for parent in parents.values()]
+    return [parent if shorts.count(short) > 1 else short
+            for parent, short in zip(parents.values(), shorts)]
 
 
 def _duplicate_subtitle(entity: dict) -> str:
     copies = _duplicate_copy_count(entity)
+    if in_programs(entity):
+        return tr("{count} copies inside apps and builds", count=copies)
+    if spans_volumes(entity):
+        return tr("{count} copies on different drives: {drives}", count=copies,
+                  drives=", ".join(drives_of(entity)))
+    if incomplete(entity):
+        return tr("Some copies are not listed")
     reclaimable = entity.get("dup_reclaimable", 0) or entity.get("reclaimable_bytes", 0)
     shorts = _duplicate_short_parents(entity)
     used_by = ""
     if shorts:
         shown = shorts[:2]
-        used_by = " · Used by: " + " · ".join(shown)
+        used_by = " · " + tr("Locations: {locations}", locations=" · ".join(shown))
         if len(shorts) > len(shown):
-            used_by += f" · +{len(shorts) - len(shown)} more"
-    return (
-        f"{copies} copies · {_format_size(reclaimable)} reclaimable"
-        f"{used_by}"
-    )
+            used_by += f" · +{len(shorts) - len(shown)}"
+    return tr("{count} copies · {size} reclaimable",
+              count=copies, size=_format_size(reclaimable)) + used_by
 
 
 def _duplicate_row_meta(entity: dict) -> str:
@@ -350,10 +379,10 @@ def _duplicate_row_meta(entity: dict) -> str:
     shorts = _duplicate_short_parents(entity)
     parts: list[str] = []
     if reclaimable:
-        parts.append(f"{_format_size(reclaimable)} reclaimable")
+        parts.append(tr("{size} reclaimable", size=_format_size(reclaimable)))
     if shorts:
         shown = shorts[:2]
-        where = "in " + ", ".join(shown)
+        where = tr("Locations: {locations}", locations=", ".join(shown))
         if len(shorts) > len(shown):
             where += f" +{len(shorts) - len(shown)}"
         parts.append(where)
@@ -373,45 +402,26 @@ def _duplicate_path_preview(entity: dict) -> str:
 
 
 def _duplicate_recommendation(entity: dict) -> str:
-    return (
-        "Same content hash found in multiple locations. "
-        "Keep the copy used by an installed app or project; remove only obvious extra copies."
-    )
+    return tr("Recommendation: remove only obvious extra copies and keep the copy "
+              "used by an app or active project.")
 
 
 def _duplicate_locations_text(entity: dict) -> str:
     locations = _duplicate_locations(entity)
     if not locations:
-        return "No duplicate locations were captured for this saved group."
+        return tr("No duplicate locations were captured for this saved group.")
     lines = []
     for idx, loc in enumerate(locations, 1):
-        # Short, readable path (tail segments) — the full primary path is
-        # already shown in the PATH field, so this avoids repeating long roots.
-        short = _short_parent(loc.get("path", ""), 3)
+        # The whole path. Cut to its last folders, copies on two drives or in
+        # two dated folders came out as the same line.
+        role = tr(loc.get("role") or "review before removing")
         lines.append(
-            f"{idx}. {short}\n"
-            f"   {loc.get('size', '—')} · {loc.get('modified', '—')} · {loc.get('role', 'review')}"
+            f"{idx}. {loc.get('drive') or drive_label(loc)} · {role}"
+            + (" · " + tr("drive not connected") if loc.get("offline") else "") + "\n"
+            f"   {_norm_path(loc.get('path', ''))}\n"
+            f"   {loc.get('size', '—')} · {loc.get('modified', '—')}"
         )
     return "\n".join(lines)
-
-
-# File kinds where every copy is required by its owning program — deleting one
-# copy breaks that app. Duplicates here are NOT spare space to reclaim.
-_BINARY_DUP_EXTS = frozenset({
-    ".dll", ".pyd", ".so", ".dylib", ".exe", ".sys", ".lib", ".bin",
-    ".node", ".ocx", ".drv", ".a", ".framework",
-})
-
-
-def _duplicate_is_per_app_binary(entity: dict) -> bool:
-    """True when the duplicate is a binary that each app ships its own copy of.
-
-    Combines the file kind (library/executable) with the detector's ownership
-    verdict (Review/Protected = lives inside an app, runtime, or Windows tree).
-    """
-    if _duplicate_extension(entity) not in _BINARY_DUP_EXTS:
-        return False
-    return normalize_risk(entity.get("risk", "Review")) in ("Review", "Protected")
 
 
 def _duplicate_explanation(entity: dict) -> str:
@@ -427,15 +437,16 @@ def _duplicate_explanation(entity: dict) -> str:
     where = ", ".join(shorts[:3]) if shorts else tr("several locations")
     saving = _format_size(reclaimable) if reclaimable else tr("space")
 
-    if _duplicate_is_per_app_binary(entity):
-        return tr(
-            "{count} identical copies of this file exist, each inside a separate "
-            "application or runtime ({where}). These are not spare copies — every "
-            "program ships and depends on its own, so deleting one will likely break "
-            "that application. To recover the {size}, uninstall a program you no "
-            "longer use (Deep Uninstall) instead of removing this file.",
-            count=copies, where=where, size=saving,
-        )
+    if in_programs(entity):
+        return tr("Each program expects its copy where it is. To free space, uninstall "
+                  "a program you no longer use, or clear the build folder of a project.")
+    if spans_volumes(entity):
+        return tr("Nothing in identical files says which one is the original and "
+                  "which the backup. Compare the places below, and remove a copy "
+                  "yourself only if you are sure you don't need it there.")
+    if incomplete(entity):
+        return tr("Podbye removes extra copies only when it knows where all of them "
+                  "are. One of the others may be a backup on another drive.")
     return tr(
         "{count} identical copies were found ({where}). The newest copy is kept as "
         "the original; the rest are extra and can be moved to the Recycle Bin to "
@@ -453,9 +464,6 @@ def _entity_activity_text(entity: dict) -> str:
     install_date = entity.get("install_date", "")
     if install_date:
         return tr("Installed {when}", when=install_date)
-    accessed = entity.get("last_access", "")
-    if accessed and accessed != "—":
-        return tr("Last active {when}", when=accessed)
     modified = entity.get("first_seen", "")
     if modified and modified != "—":
         return tr("Updated {when}", when=modified)
@@ -484,6 +492,14 @@ def _entity_importance_text(entity: dict) -> str:
     return tr("Low — generally safe to regenerate")
 
 
+def _files_text(n: int) -> str:
+    return tr_count("{n:,} files", n, singular="{n:,} file", n=n)
+
+
+def _folders_text(n: int) -> str:
+    return tr_count("{n:,} folders", n, singular="{n:,} folder", n=n)
+
+
 def _entity_file_group_size(entity: dict) -> int:
     """How many individual files this entity stands for, if it is a group.
 
@@ -510,7 +526,7 @@ def _group_contains_text(entity: dict) -> str:
     parts = []
     count = int(entity.get("file_count", 0) or 0)
     if count:
-        parts.append(tr("{n:,} files", n=count))
+        parts.append(_files_text(count))
     label = entity.get("entity_type_label") or ""
     if label:
         parts.append(label)
@@ -586,37 +602,34 @@ def _file_type_breakdown(paths: list, limit: int = 3) -> str:
 def _entity_scale_text(entity: dict) -> str:
     """"160.1 GB · 40,349 files · 4,344 folders · updated Aug 22".
 
-    "Last active" is only shown when it is a fact. NTFS last-access updates
-    are off by default on Windows — measured on the reporting machine,
-    ``fsutil`` reports DisableLastAccess=1 and 82% of entities have an access
-    time within a day of their modification time, median gap 0.0 days. Printing
-    it regardless dresses the modification date up as something it is not.
+    When it last changed, and nothing about use. "Last active" used to appear
+    where the access time was a week newer than the change. Windows does not
+    keep that time by default, and a backup or a virus scan moves it too.
     """
+    if entity.get("gone") in (MISSING, OFFLINE):
+        return ""            # every figure here describes something that is gone
     bits = [entity.get("size", "") or _format_size(entity.get("size_bytes", 0))]
     files = int(entity.get("file_count", 0) or 0)
     folders = int(entity.get("folder_count", 0) or 0)
     # "412 MB · 1 files" on a row that *is* one file counts the thing the
     # reader is already looking at, and gets the plural wrong doing it.
     if files and not _entity_is_single_file(entity):
-        bits.append(tr("{n:,} files", n=files))
+        bits.append(_files_text(files))
     if folders:
-        bits.append(tr("{n:,} folders", n=folders))
+        bits.append(_folders_text(folders))
+    if missing := int(entity.get("gone_files", 0) or 0):
+        bits.append(tr_count("{n} files no longer there", missing,
+                             singular="{n} file no longer there", n=missing))
 
     modified = entity.get("first_seen", "")
-    accessed = entity.get("last_access", "")
-    try:
-        gap_days = (float(entity.get("accessed", 0) or 0)
-                    - float(entity.get("modified", 0) or 0)) / 86400.0
-    except (TypeError, ValueError):
-        gap_days = 0.0
-    if accessed and accessed != "—" and gap_days > 7:
-        bits.append(tr("last active {when}", when=accessed))
-    elif modified and modified != "—":
+    if modified and modified != "—":
         bits.append(tr("updated {when}", when=modified))
     return " · ".join(b for b in bits if b)
 
 
 def _entity_contains_text(entity: dict) -> str:
+    if entity.get("gone"):
+        return _gone_lines(entity)[0]
     if entity.get("is_group"):
         return _group_contains_text(entity)
     if entity.get("entity_type") == "duplicate_group":
@@ -633,9 +646,9 @@ def _entity_contains_text(entity: dict) -> str:
     folder_count = entity.get("folder_count", 0)
     parts = []
     if file_count:
-        parts.append(tr("{n:,} files", n=file_count))
+        parts.append(_files_text(file_count))
     if folder_count:
-        parts.append(tr("{n:,} folders", n=folder_count))
+        parts.append(_folders_text(folder_count))
     # Say so when the row stands for a list rather than a folder. Without this
     # "Loose archives in Downloads" looks like one indivisible thing, and the
     # per-file view — which is what a group row is for — goes unnoticed. The
@@ -664,6 +677,37 @@ def _entity_contains_text(entity: dict) -> str:
     if where:
         parts.append(tr("in {places}", places=tr(where)))
     return " · ".join(parts) if parts else tr("Contents not summarized")
+
+
+def _row_meta_text(entity: dict) -> str:
+    """The line under a name in the list: files, folders, and what they are.
+
+    Nothing else. The rating has a column of its own, and places, savings and
+    the kinds in a list of files took the room these three need. They are in
+    the row's tooltip and in the panel.
+    """
+    if entity.get("gone"):
+        return _gone_lines(entity)[0]
+    from app.models.file_grouping import kind_of
+    files = int(entity.get("file_count", 0) or 0)
+    folders = int(entity.get("folder_count", 0) or 0)
+    listed = [p for p in (entity.get("removable_file_paths") or []) if p]
+    if entity.get("entity_type") == "duplicate_group":
+        copies = [loc["path"] for loc in _duplicate_locations(entity)]
+        files = _duplicate_copy_count(entity)
+        folders = len({os.path.dirname(_norm_path(path)).lower() for path in copies})
+        kinds = {kind_of(path) for path in copies}
+    elif listed:
+        files = files or len(listed)
+        kinds = {kind_of(path) for path in listed}
+    else:
+        kinds = {entity.get("kind_label") or entity.get("entity_type_label")
+                 or entity.get("semantic_label") or ""}
+    # Files of several kinds: the type label calls such a list a folder.
+    kind = kinds.pop() if len(kinds) == 1 else entity.get("category", "")
+    parts = [_files_text(files) if files else "", _folders_text(folders) if folders else "",
+             tr(kind) if kind else ""]
+    return " · ".join(part for part in parts if part) or tr("Contents not summarized")
 
 
 def _entity_context_text(entity: dict) -> str:
@@ -719,6 +763,8 @@ def _entity_actionability(entity: dict) -> str:
     Keep long after the scan that produced this dict, and can unmark it just as
     easily, so it is read live from the keep list on every call.
     """
+    if entity.get("gone"):
+        return "missing"
     if is_kept(entity.get("path", "")):
         return "kept"
     return entity.get("actionability") or actionability_for_type(
@@ -733,6 +779,8 @@ def _part_reason_text(entity: dict) -> str:
     same evidence the inspector opens with, so arming something never requires
     a second click to find out what it is.
     """
+    if entity.get("gone"):
+        return _gone_lines(entity)[0]
     if is_kept(entity.get("path", "")):
         root = kept_root_for(entity.get("path", ""))
         leaf = keep_display_name(root)
@@ -757,15 +805,17 @@ def _part_scale_text(entity: dict) -> str:
     A kept path keeps its own sentence: that one is not a repeat, and it is the
     reason the row offers no checkbox.
     """
+    if entity.get("gone"):
+        return _gone_lines(entity)[0]
     if is_kept(entity.get("path", "")):
         return _part_reason_text(entity)
     file_count = int(entity.get("file_count", 0) or 0)
     folder_count = int(entity.get("folder_count", 0) or 0)
     bits = []
     if file_count:
-        bits.append(tr("{n:,} files", n=file_count))
+        bits.append(_files_text(file_count))
     if folder_count:
-        bits.append(tr("{n:,} folders", n=folder_count))
+        bits.append(_folders_text(folder_count))
     return " · ".join(bits) or _part_reason_text(entity)
 
 
@@ -846,56 +896,6 @@ def _is_content_container(entity: dict) -> bool:
     return _entity_actionability(entity) == "review_only"
 
 
-def _container_explanation(entity: dict) -> str:
-    """Plain-language help for a content container — what it is and how to act.
-
-    Replaces a bare "go verify this yourself" with a useful read of the folder:
-    its size/contents and the safe way to reclaim space without nuking personal
-    data.
-    """
-    name = entity.get("name") or tr("This folder")
-    size = entity.get("size", "—")
-    file_count = int(entity.get("file_count", 0) or 0)
-    folder_count = int(entity.get("folder_count", 0) or 0)
-    entity_type = entity.get("entity_type", "")
-    category = entity.get("category", "")
-    where = tr("{count:,} files", count=file_count)
-    if folder_count:
-        where += tr(" across {count:,} folders", count=folder_count)
-    scale = tr("{contents} ({size})", contents=where, size=size) if where else size
-
-    if entity_type in ("mixed_folder", "unknown_folder", "loose_files"):
-        return tr(
-            "{name} contains {contents} of mixed or unrecognized content. Because "
-            "the files are not all one kind, deleting the whole folder could remove "
-            "things you still need. Open it to see what is inside, or clean only "
-            "specific items — duplicates and very old large files are safer.",
-            name=name, contents=scale,
-        )
-    if entity_type == "dev_workspace":
-        return tr(
-            "{name} contains several separate projects ({contents}). It is not one "
-            "thing to delete — open the projects inside and decide about each of "
-            "them, or reclaim generated parts under Dev Artifacts.",
-            name=name, contents=scale,
-        )
-    if entity_type == "dev_project":
-        return tr(
-            "{name} looks like a source/project folder ({contents}). Keep the source "
-            "itself — instead, reclaim space from generated parts (build output, "
-            "node_modules, caches) shown separately under Dev Artifacts.",
-            name=name, contents=scale,
-        )
-    label = tr(category or "personal").lower()
-    return tr(
-        "{name} is a personal {category} location with {contents}. Podbye keeps "
-        "personal data intact, so it will not bulk-delete this folder. Open it to "
-        "review, or target only reclaimable items inside — duplicates or files "
-        "untouched for years.",
-        name=name, category=label, contents=scale,
-    )
-
-
 def _is_application_action_target(entity: dict) -> bool:
     """True when a finding should expose system-level app actions."""
     entity_type = str(entity.get("entity_type", "")).lower()
@@ -947,17 +947,6 @@ def _finding_rgba(hex_color: str, alpha: int) -> str:
     return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
 
 
-# What Podbye recommends *doing*, per actionability. Deliberately free of any
-# hedging: the uncertainty belongs to the detection, and is shown there.
-_REMOVAL_METHODS = {
-    "uninstall": "Use the application's own uninstaller",
-    "recycle": "Move to the Recycle Bin",
-    "review_only": "Review the contents before removing anything",
-    "protected": "Podbye will not remove this",
-    "kept": "You are keeping this",
-}
-
-
 def _detected_as_text(entity: dict) -> str:
     """What Podbye believes this is — the type, in the user's language.
 
@@ -966,6 +955,9 @@ def _detected_as_text(entity: dict) -> str:
     """
     if _entity_is_single_file(entity):
         from app.models.file_grouping import kind_of
+        if os.path.basename(entity.get("path", "")).lower() in (
+                "pagefile.sys", "swapfile.sys", "hiberfil.sys"):
+            return tr("Windows system file")
         return tr(kind_of(entity.get("path", "")))
     label = (entity.get("entity_type_label") or entity.get("semantic_label")
              or entity.get("entity_type") or "")
@@ -983,21 +975,94 @@ def _detection_confidence_text(entity: dict) -> str:
     return tr(label).upper() if label else ""
 
 
-def _removal_method_text(entity: dict) -> str:
-    """How Podbye recommends removing it.
+def _gone_lines(entity: dict) -> tuple[str, str]:
+    """What the Why block says about something that is not there any more."""
+    state = entity.get("gone")
+    if state == LAST_COPY:
+        return (tr("Only one copy is left"),
+                tr("The other copies are no longer where this scan found them, "
+                   "so there is no extra copy to remove."))
+    if state == KEEPER_GONE:
+        return (tr("The copy to keep is no longer there") if not spans_volumes(entity)
+                else tr("The copies on the other drives are no longer there"),
+                tr("Which copy to keep was decided when all of them were there. "
+                   "Another scan decides it again from the ones that are left."))
+    if state == OFFLINE:
+        return (tr("This drive is not connected"),
+                tr("Podbye cannot tell whether this is still there. Connect the "
+                   "drive and open these results again."))
+    size = entity.get("saved_size", "")
+    return (tr("No longer found at this path"),
+            tr("It took {size} when this scan was made. It takes up no space "
+               "now, so there is nothing to remove.", size=size)
+            if size and size != "—" else
+            tr("It takes up no space now, so there is nothing to remove."))
 
-    Actionability decides the method, with one exception: when the detection
-    behind it is graded Uncertain, an instruction like "move to the Recycle
-    Bin" asserts a confidence the classifier does not have. The button stays
-    — the user may know perfectly well what the folder is — but the sentence
-    stops pretending Podbye does.
+
+def _why_lines(entity: dict) -> tuple[str, str]:
+    """``(first line, second line)`` of the Why block.
+
+    What Podbye found out, then what removing it means. Never the type, the
+    verdict or the advice: the label, the badge and the line under the name have
+    said those already.
     """
+    if entity.get("gone"):
+        return _gone_lines(entity)
+    if entity.get("parts_review"):
+        return tr(
+            "Tools created these folders. Tick the ones you no longer "
+            "need, then remove them with the button below the list."), ""
+    if entity.get("entity_type") == "duplicate_group":
+        return _duplicate_subtitle(entity), _duplicate_explanation(entity)
+    if entity.get("is_self"):
+        _status, advice, evidence, _accent = _finding_recommendation(entity)
+        return evidence, advice
+    what, meaning = finding_case.describe(entity)
     action = _entity_actionability(entity)
-    if (action in ("recycle", "uninstall")
+    if action == "protected":
+        return (finding_case.stored_reason(entity)
+                or tr("A protection rule covers this location or this kind of item.")), ""
+    if (action == "recycle"
             and (entity.get("confidence_label") or "").lower() == "uncertain"):
-        return tr("Check what this is before removing it")
-    method = _REMOVAL_METHODS.get(action)
-    return tr(method) if method else tr("Review before removing")
+        # Said only where the rest would read as a go-ahead. The badge line
+        # says "uncertain" for the others, and their text already says to look.
+        return tr("Podbye has little to go by here."), what
+    return what, meaning
+
+
+def _verdict_caption(entity: dict) -> str:
+    """The words beside the badge: how sure Podbye is of what this is.
+
+    Named as that, with what it goes by. "Confidence: verified" beside REVIEW
+    read as being sure of the verdict.
+    """
+    if entity.get("gone"):
+        return ""
+    if entity.get("is_group"):
+        counts, gone = {}, 0
+        for part in entity.get("group_parts") or []:
+            if part.get("gone"):
+                gone += 1
+                continue
+            risk = normalize_risk(part.get("risk", "Review"))
+            counts[risk] = counts.get(risk, 0) + 1
+        said = [f"{counts[risk]} {tr(risk).lower()}"
+                for risk in RISK_ORDER if risk in counts]
+        return " · ".join(said + ([tr("{n} not found", n=gone)] if gone else []))
+    # Kept is the user's own mark, not a verdict Podbye could be sure of. And
+    # the score is about what kind of thing this is: beside Protected it read
+    # "Confidence: uncertain", as if the protection were in doubt.
+    if (normalize_risk(entity.get("risk", "Review")) == "Protected"
+            or is_kept(entity.get("path", ""))):
+        return ""
+    if finding_case.not_identified(entity):
+        return ""            # the line under the name says so in words
+    grade = _detection_confidence_text(entity)
+    if not grade:
+        return ""
+    return " · ".join(filter(None, (
+        tr("Identified: {level}", level=grade.lower()),
+        finding_case.identified_by(entity))))
 
 
 def _finding_recommendation(entity: dict) -> tuple[str, str, str, str]:
@@ -1032,10 +1097,10 @@ def _finding_recommendation(entity: dict) -> tuple[str, str, str, str]:
             translate_reason(entity) or tr("A protection rule covers this location or this kind of item."),
             accent_risk,
         )
-    if is_duplicate and _duplicate_is_per_app_binary(entity):
+    if is_duplicate and in_programs(entity):
         return (
             tr("KEEP COPIES"),
-            tr("Recommendation: keep every copy — each belongs to a separate program that needs its own. To free space, uninstall an app you no longer use instead of deleting this file."),
+            tr("Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file."),
             translate_reason(entity) or _duplicate_subtitle(entity),
             accent_review,
         )
@@ -1064,7 +1129,7 @@ def _finding_recommendation(entity: dict) -> tuple[str, str, str, str]:
         return (
             tr("LOW CONCERN"),
             tr("Recommendation: safe to move to the Recycle Bin if you do not need this cache or generated data."),
-            tr("{category} · {size} · usually recoverable from the Recycle Bin.").format(category=category, size=size),
+            translate_reason(entity) or tr("{category} · {size} · usually recoverable from the Recycle Bin.").format(category=category, size=size),
             accent_safe,
         )
     if risk == "Optional":
@@ -1294,7 +1359,7 @@ class DonutChartWidget(QWidget):
         # Default: total size + category count (no percentage)
         self._draw_center_text(painter, cx, cy,
             _format_size(self._total_bytes),
-            tr("{n} categories").format(n=self._category_count),
+            tr_count("{n} categories", self._category_count, singular="{n} category", n=self._category_count),
             self._scan_label,
         )
 
@@ -1451,8 +1516,8 @@ class CategoryCardWidget(QFrame):
         row.addWidget(self._size_lbl)
 
         # Percentage label
-        pct = data.get("percentage", 0)
-        self._pct_lbl = QLabel(f"{pct:.1f}%")
+        pct = data.get("percentage")
+        self._pct_lbl = QLabel("—" if pct is None else f"{pct:.1f}%")
         self._pct_lbl.setFixedWidth(self.PCT_W)
         self._pct_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         row.addWidget(self._pct_lbl)
@@ -1749,18 +1814,18 @@ class StorageOverviewWidget(QFrame):
 
     def update_categories(self, category_data: dict):
         """Rebuild from fresh category data dict."""
-        total_bytes = sum(d["size_bytes"] for d in category_data.values() if d["size_bytes"] > 0)
+        # Duplicate groups are a second view of files already counted by
+        # storage category. Keep their card available without adding a share.
+        storage = [(cat, data) for cat, data in category_data.items()
+                   if cat != "Duplicates" and data["size_bytes"] > 0]
+        total_bytes = sum(data["size_bytes"] for _, data in storage)
         self._total_bytes = total_bytes
         self._total_lbl.setText(tr("// {size} total", size=_format_size(total_bytes)))
 
-        if total_bytes == 0:
-            return
-
-        sorted_cats = []
-        for category, data in category_data.items():
-            if data["size_bytes"] > 0:
-                data["percentage"] = 100.0 * data["size_bytes"] / total_bytes
-                sorted_cats.append((category, data))
+        sorted_cats = [
+            (category, dict(data, percentage=100.0 * data["size_bytes"] / total_bytes))
+            for category, data in storage
+        ]
         sorted_cats.sort(key=lambda x: x[1]["size_bytes"], reverse=True)
         self._sorted_cats = sorted_cats
 
@@ -1782,7 +1847,9 @@ class StorageOverviewWidget(QFrame):
             scan_label = ""  # can be extended later
 
         self._donut.set_data(sorted_cats, total_bytes, scan_label)
-        self._rebuild_cards(sorted_cats)
+        duplicates = category_data.get("Duplicates")
+        cards = sorted_cats + [("Duplicates", duplicates)] if duplicates else sorted_cats
+        self._rebuild_cards(cards)
         self._update_summary_metrics(sorted_cats, total_bytes)
 
     def _update_summary_metrics(self, sorted_cats: list, total_bytes: int):
@@ -1941,7 +2008,7 @@ class ContentRowWidget(QFrame):
     """
 
     toggled = Signal(str, bool)         # path, checked
-    clicked = Signal(str)               # path — drilling in, nothing else
+    clicked = Signal(str)               # item key — drilling in, nothing else
     ask_requested = Signal(str)         # path — the AI, and only on request
 
     def __init__(self, parent=None):
@@ -2016,9 +2083,10 @@ class ContentRowWidget(QFrame):
         # kind of hidden.
         self.setFocusPolicy(Qt.StrongFocus)
 
-        self._path = ""
+        self._path = self._key = ""
         self._drillable = False
         self._askable = False
+        self._offers_ask = True
         self._analysed = False
         self._reserve_action_slot(drillable=False)
 
@@ -2037,7 +2105,7 @@ class ContentRowWidget(QFrame):
         list — a section is items or it is contents — so the column still lines
         up down the section, and a list of items keeps its width for names.
         """
-        if drillable:
+        if drillable or not self._offers_ask:
             self._action_slot.setFixedWidth(self._chevron.width())
             return
         restore = self._btn_ask.text()
@@ -2050,14 +2118,18 @@ class ContentRowWidget(QFrame):
 
     def bind(self, content_row, *, selectable: bool, checked: bool = False,
              provisional: bool = False, drillable: bool = False,
-             analysed: bool = False, indent: int = 0, strong: bool = False):
-        """*indent* nests this row under the one above; *strong* marks the
+             analysed: bool = False, indent: int = 0, strong: bool = False,
+             askable: bool = True):
+        """*askable* False drops the row's own Ask AI: the inspector has one
+        Ask AI, in the Why block. *indent* nests this row under the one above; *strong* marks the
         root — the finding the whole section is about, which reads as a
         heading with a size rather than as one more child."""
         from app.models.finding import _format_size
         self._path = content_row.path
+        self._key = content_row.key
         label = content_row.label or tr("Other data")
-        self._name.setText(label)
+        self._name.setText(f"{label} · {content_row.note}" if content_row.note
+                           else label)
         self._name.setToolTip(content_row.path or label)
         self._size.setText("" if provisional and not content_row.size_bytes
                            else _format_size(content_row.size_bytes))
@@ -2066,11 +2138,13 @@ class ContentRowWidget(QFrame):
         self._check.setChecked(bool(checked))
         self._check.blockSignals(False)
         self._drillable = bool(drillable)
+        self._offers_ask = bool(askable)
         self._reserve_action_slot(drillable=self._drillable)
         # Exactly one of the two: a row either navigates or offers the model.
         # Reusing the chevron for both would put two rows side by side that
         # look identical and do entirely different things.
-        self._askable = bool(content_row.path) and not self._drillable
+        self._askable = (bool(content_row.path) and not self._drillable
+                         and self._offers_ask)
         self._chevron.setVisible(self._drillable)
         self.setCursor(Qt.PointingHandCursor if self._drillable
                        else Qt.ArrowCursor)
@@ -2172,8 +2246,8 @@ class ContentRowWidget(QFrame):
         # Enter does whatever the row offers, so the keyboard path matches
         # what the pointer sees.
         if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
-            if self._drillable and self._path:
-                self.clicked.emit(self._path)
+            if self._drillable and self._key:
+                self.clicked.emit(self._key)
                 return
             if self._askable:
                 self._on_ask_clicked()
@@ -2188,8 +2262,8 @@ class ContentRowWidget(QFrame):
 
     def mousePressEvent(self, event):
         # Only navigation. Running a model is the button's job now.
-        if event.button() == Qt.LeftButton and self._path and self._drillable:
-            self.clicked.emit(self._path)
+        if event.button() == Qt.LeftButton and self._key and self._drillable:
+            self.clicked.emit(self._key)
         super().mousePressEvent(event)
 
 
@@ -2208,7 +2282,8 @@ class _PreallocDetailPanel(QWidget):
     # How many parts the section draws before folding the rest away. More than
     # CONTENTS shows, because each of these is an armable decision rather than
     # a line of evidence.
-    _PART_ROWS_SHOWN = 8
+    # Few enough that the button under them is on screen at the usual height.
+    _PART_ROWS_SHOWN = 5
 
     # Never let the key column swallow the panel, however long a translation
     # gets — the value is what the user came to read.
@@ -2249,6 +2324,12 @@ class _PreallocDetailPanel(QWidget):
         entities_cb: Callable | None = None,
         drill_cb: Callable | None = None,
         back_cb: Callable | None = None,
+        review_parts_cb: Callable | None = None,
+        recycle_parts_cb: Callable | None = None,
+        windows_apps_cb: Callable | None = None,
+        open_bin_cb: Callable | None = None,
+        whole_scan_cb: Callable | None = None,
+        blocked_cb: Callable | None = None,
         parent=None,
         compact: bool = False,
     ):
@@ -2267,18 +2348,34 @@ class _PreallocDetailPanel(QWidget):
         self._entities_cb = entities_cb
         self._drill_cb = drill_cb
         self._back_cb = back_cb
+        # Opens a project's generated parts; removes nothing.
+        self._review_parts_cb = review_parts_cb
+        # Recycles a list of parts, after the usual confirmation.
+        self._recycle_parts_cb = recycle_parts_cb
+        # Opens Windows' own list of installed apps.
+        self._windows_apps_cb = windows_apps_cb
+        self._open_bin_cb = open_bin_cb
+        # Every finding of the scan, not only those of the open category.
+        self._whole_scan_cb = whole_scan_cb
+        # "" when these results may be cleaned from, else one line saying why not.
+        self._blocked_cb = blocked_cb
         self._compact = compact
+        self._primary = ""
+        self._stance = AGREES
+        self._generated: list = []
+        self._bin_outlook = BinOutlook()
+        self._for_good = False      # only permanent deletion could remove this
         self._current_path: str = ""
         self._current_entity: dict = {}
         self._current_signature: tuple = ()
+        # (path, bytes) once a folder measured far below what the scan found.
+        self._there_now = ("", 0)
         self._current_risk: str = "Review"
         self._current_recommendation: str = ""
-        self._current_recommendation_accent: str = get_palette().get("text_dim", "#8a9b8f")
-        self._ai_has_long_reasoning = False
         # Contents state: what was measured, whether the tail is unfolded,
         # which files of a collection are ticked, and the walk in flight.
         self._contents = None
-        self._contents_expanded = False
+        self._contents_pages = self._contents_hidden = 0
         self._checked_files: set = set()
         self._file_selection_active = False
         self._contents_worker = None
@@ -2287,12 +2384,12 @@ class _PreallocDetailPanel(QWidget):
         self._deep_walk_for = ""
         self._contents_shutting_down = False
         self._measuring_more = False
+        # Two lists, what goes and what stays: the one listing that is itself
+        # the result of the action.
+        self._shows_split = False
         self._contents_file_paths: list = []
         self._contents_exclude: list = []
         self._activity_lbl_text = ""
-
-        p = get_palette()
-        faint = p.get("text_faint", "#57685e")
 
         # One page. There used to be a second tab holding the file list, which
         # meant the contents of a 160 GB folder sat one click away from a
@@ -2306,8 +2403,8 @@ class _PreallocDetailPanel(QWidget):
         self._info_page = QWidget()
         outer.addWidget(self._info_page)
         root = QVBoxLayout(self._info_page)
-        root.setContentsMargins(12, 10, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(*PANEL_MARGINS)
+        root.setSpacing(BLOCK_GAP)
 
         # ── Identity ───────────────────────────────────────
         # Four lines instead of a seven-row CATEGORY:/TYPE:/PATH:/SIZE: table.
@@ -2317,17 +2414,17 @@ class _PreallocDetailPanel(QWidget):
         # Where you are, when you have drilled into something. Hidden at the
         # top level, which is almost always.
         self._crumb_btn = QPushButton("")
-        self._crumb_btn.setObjectName("Subtle")
-        self._crumb_btn.setStyleSheet("font-size: 10px; padding: 1px 7px;")
         self._crumb_btn.setCursor(Qt.PointingHandCursor)
         self._crumb_btn.clicked.connect(self._on_crumb_clicked)
         self._crumb_btn.setVisible(False)
         root.addWidget(self._crumb_btn, alignment=Qt.AlignLeft)
 
         hdr = QHBoxLayout()
-        # The parts pane disappears for a thing with one part, so this is the
-        # only place a lone folder can be armed for a batch cleanup. It arms
-        # whatever the inspector is showing, which is the deletion unit.
+        hdr.setSpacing(10)
+        # Only for something with no row of its own in the list on the left: a
+        # part, or an item opened from inside another. Everything else is
+        # ticked on its row. See RightSidebar.populate.
+        self._tickable = False
         self._check_btn = _FindingSelectionCheckBox()
         self._check_btn.clicked.connect(self._on_arm_clicked)
         self._check_btn.setToolTip(tr("Include this in the cleanup selection"))
@@ -2342,77 +2439,36 @@ class _PreallocDetailPanel(QWidget):
         # which is what identifies these names, and the whole string is on the
         # tooltip.
         self._name_lbl = ElidedLabel("", mode=Qt.ElideMiddle)
-        self._name_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 15px; font-weight: bold;"
-        )
         hdr.addWidget(self._name_lbl, stretch=1)
 
-        self._risk_badge = Badge("REVIEW", "review")
-        hdr.addWidget(self._risk_badge)
-
-        self._ai_badge = QLabel()
-        self._ai_badge.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 12px;")
-        hdr.addWidget(self._ai_badge)
-        root.addLayout(hdr)
-
-        self._kind_lbl = ElidedLabel("")
-        self._kind_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 11px;")
-        root.addWidget(self._kind_lbl)
-
+        facts = QVBoxLayout()
+        facts.setSpacing(LINE_GAP)
+        facts.addLayout(hdr)
+        # What this is to the reader and what to do next, in words. The rest of
+        # the panel is why. See app/models/bottom_line.py.
+        self._bottom_lbl = QLabel("")
+        self._bottom_lbl.setWordWrap(True)
+        facts.addWidget(self._bottom_lbl)
+        # The type is one small label among the facts. On a line of its own it
+        # sat under "Installed software" and said the same again.
+        self._facts_row = FactsRow()
+        self._kind_lbl = self._facts_row.kind
+        self._scale_lbl = self._facts_row.figures
+        facts.addWidget(self._facts_row)
         # Elided in the middle so the drive and the leaf both survive; the
         # whole path is the tooltip.
         self._path_lbl = ElidedLabel("", mode=Qt.ElideMiddle)
-        self._path_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 11px;")
-        root.addWidget(self._path_lbl)
+        facts.addWidget(self._path_lbl)
+        root.addLayout(facts)
 
-        self._scale_lbl = ElidedLabel("")
-        self._scale_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 11px;")
-        root.addWidget(self._scale_lbl)
-
-        self._recommendation_frame = QFrame()
-        self._recommendation_frame.setObjectName("FindingRecommendationSection")
-        rec_layout = QVBoxLayout(self._recommendation_frame)
-        rec_layout.setContentsMargins(0, 4, 0, 2)
-        rec_layout.setSpacing(6)
-
-        rec_hdr = QHBoxLayout()
-        rec_hdr.setSpacing(8)
-        # Two dimensions, never one sentence. What Podbye thinks the entity IS
-        # carries a confidence; how Podbye thinks it should be REMOVED does
-        # not, and fusing them turned "we found an executable marker" into a
-        # confident removal instruction. The uncertainty has to survive to
-        # the screen.
-        rec_title = QLabel(tr("DETECTED AS"))
-        apply_tactical_label(rec_title, font_size=8, letter_spacing=2)
-        rec_hdr.addWidget(rec_title)
-        rec_hdr.addStretch()
-        self._rec_status_lbl = QLabel("")
-        self._rec_status_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 10px;")
-        rec_hdr.addWidget(self._rec_status_lbl)
-        rec_layout.addLayout(rec_hdr)
-
-        self._detected_lbl = QLabel("")
-        self._detected_lbl.setWordWrap(True)
-        self._detected_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 12px;")
-        rec_layout.addWidget(self._detected_lbl)
-
-        removal_title = QLabel(tr("REMOVAL METHOD"))
-        apply_tactical_label(removal_title, font_size=8, letter_spacing=2)
-        rec_layout.addSpacing(6)
-        rec_layout.addWidget(removal_title)
-
-        self._rec_text_lbl = QLabel("")
-        self._rec_text_lbl.setWordWrap(True)
-        rec_layout.addWidget(self._rec_text_lbl)
-
-        self._rec_evidence_lbl = QLabel("")
-        self._rec_evidence_lbl.setWordWrap(True)
-        rec_layout.addWidget(self._rec_evidence_lbl)
+        # ── Is it safe? One verdict, said once ────────────────
+        # The badge is the verdict and the words beside it are how sure Podbye
+        # is of what it found. They stay two things: an Uncertain detection
+        # with a calm-looking badge must still read as uncertain.
+        self._verdict_line = VerdictLine()
+        self._risk_badge = self._verdict_line.badge
+        self._rec_status_lbl = self._verdict_line.caption
+        root.addWidget(self._verdict_line)
 
         # ── Contents ─────────────────────────────────────
         # What will actually go. Named components where Podbye has a rule for
@@ -2428,9 +2484,10 @@ class _PreallocDetailPanel(QWidget):
         contents_hdr = QHBoxLayout()
         contents_hdr.setSpacing(8)
         self._contents_title = QLabel(tr("CONTENTS"))
-        apply_tactical_label(self._contents_title, font_size=8, letter_spacing=2)
         contents_hdr.addWidget(self._contents_title)
-        self._contents_meta = QLabel("")
+        self._contents_meta = ElidedLabel("")
+        self._contents_meta.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self._contents_meta.setMinimumWidth(24)
         self._contents_meta.setObjectName("Muted")
         self._contents_meta.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 10px;")
@@ -2439,9 +2496,6 @@ class _PreallocDetailPanel(QWidget):
         # Secondary by design: the default view already answers the question,
         # and this only widens the tail.
         self._btn_contents_more = QPushButton("")
-        self._btn_contents_more.setObjectName("Subtle")
-        self._btn_contents_more.setStyleSheet(
-            "font-size: 10px; padding: 1px 7px;")
         self._btn_contents_more.setCursor(Qt.PointingHandCursor)
         self._btn_contents_more.clicked.connect(self._on_contents_more)
         self._btn_contents_more.setVisible(False)
@@ -2460,11 +2514,13 @@ class _PreallocDetailPanel(QWidget):
         # it appears only where something material is genuinely preserved,
         # which on a real scan is 4% of findings.
         remain_hdr = QHBoxLayout()
+        remain_hdr.setContentsMargins(0, 6, 0, 0)
         remain_hdr.setSpacing(8)
         self._remain_title = QLabel("")
-        apply_tactical_label(self._remain_title, font_size=8, letter_spacing=2)
         remain_hdr.addWidget(self._remain_title)
-        self._remain_meta = QLabel("")
+        self._remain_meta = ElidedLabel("")
+        self._remain_meta.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self._remain_meta.setMinimumWidth(24)
         self._remain_meta.setObjectName("Muted")
         self._remain_meta.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 10px;")
@@ -2489,7 +2545,6 @@ class _PreallocDetailPanel(QWidget):
         self._consequence_lbl.setWordWrap(True)
         self._consequence_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 11px;")
-        contents_l.addWidget(self._consequence_lbl)
         self._contents_section.setVisible(False)
 
         # ── Parts: what this thing is made of, each its own decision ──
@@ -2509,9 +2564,10 @@ class _PreallocDetailPanel(QWidget):
         parts_hdr = QHBoxLayout()
         parts_hdr.setSpacing(8)
         self._parts_title = QLabel(tr("PARTS"))
-        apply_tactical_label(self._parts_title, font_size=8, letter_spacing=2)
         parts_hdr.addWidget(self._parts_title)
-        self._parts_meta = QLabel("")
+        self._parts_meta = ElidedLabel("")
+        self._parts_meta.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self._parts_meta.setMinimumWidth(24)
         self._parts_meta.setObjectName("Muted")
         self._parts_meta.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 10px;")
@@ -2520,16 +2576,12 @@ class _PreallocDetailPanel(QWidget):
         # Scoped, and it says its scope. The old "Select all visible" armed
         # every entity behind every collapsed header without showing it.
         self._btn_select_parts = QPushButton(tr("Select all parts"))
-        self._btn_select_parts.setObjectName("Subtle")
-        self._btn_select_parts.setStyleSheet("font-size: 10px; padding: 1px 7px;")
         self._btn_select_parts.setCursor(Qt.PointingHandCursor)
         self._btn_select_parts.clicked.connect(self.parts_select_all.emit)
         parts_hdr.addWidget(self._btn_select_parts)
         # Same tail-folding CONTENTS uses. NVIDIA Corporation has 57 parts, and
         # 57 rows between the identity and the classification would bury both.
         self._btn_parts_more = QPushButton("")
-        self._btn_parts_more.setObjectName("Subtle")
-        self._btn_parts_more.setStyleSheet("font-size: 10px; padding: 1px 7px;")
         self._btn_parts_more.setCursor(Qt.PointingHandCursor)
         self._btn_parts_more.clicked.connect(self._on_parts_more)
         self._btn_parts_more.setVisible(False)
@@ -2545,12 +2597,9 @@ class _PreallocDetailPanel(QWidget):
         self._parts: list = []
         self._parts_expanded = False
         self._parts_checked_cb = None
-        self._selected_part_path = ""
+        self._part_scope_cb = None
+        self._selected_part_key = ""
         self._parts_section.setVisible(False)
-        root.addWidget(self._parts_section)
-
-        root.addWidget(self._contents_section)
-        root.addWidget(self._recommendation_frame)
 
         # ── Duplicate locations block ────────────────────────────────
         self._dup_section = QFrame()
@@ -2561,12 +2610,6 @@ class _PreallocDetailPanel(QWidget):
 
         dup_hdr = QHBoxLayout()
         dup_hdr.setSpacing(8)
-        self._dup_title = QLabel(tr("DUPLICATE COPIES"))
-        self._dup_title.setStyleSheet(
-            f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 8px; "
-            f"letter-spacing: 1px; color: {faint};"
-        )
-        dup_hdr.addWidget(self._dup_title)
         self._dup_meta = QLabel()
         self._dup_meta.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
         dup_hdr.addWidget(self._dup_meta)
@@ -2586,114 +2629,47 @@ class _PreallocDetailPanel(QWidget):
             self._fit_dup_text_height)
         dup_l.addWidget(self._dup_text)
         self._dup_section.setVisible(False)
-        root.addWidget(self._dup_section)
 
         # ── Contextual reasoning block (full width, below) ────────────
         # Both items in this header row can give way, each with a floor. Making
         # only one shrinkable pinned the other at its minimum: with the caption
         # fixed the badge sat permanently truncated, and with the caption on an
         # Ignored policy it lost every pixel to the row's stretch and vanished.
-        # "PODBYE ASSESSMENT", not "AI": the category, the risk tier, the
-        # confidence and the removal advice under this heading are produced by
-        # Podbye's own rules and stand whether or not a model ever runs. Only
-        # the prose in the block is the model's. Calling the whole section AI
-        # attributed the verdict to the thing least responsible for it.
-        self._ai_title = ElidedLabel(tr("PODBYE ASSESSMENT"))
+        # "WHY", not "AI": the first line under it is Podbye's own reason and
+        # stands whether or not a model ever runs. The label beside it says who
+        # wrote the longer text below.
+        self._ai_title = ElidedLabel(tr("WHY"))
         self._ai_title.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        self._ai_title.setStyleSheet(
-            f"font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 9px; "
-            f"letter-spacing: 1px; color: {faint};"
-        )
+        apply_section_header(self._ai_title)
         # Its own natural width, measured after the style is on: 94px in
         # Ukrainian, 155px in Spanish. A single hard-coded floor is either too
         # small for one language or too wide for another.
         self._ai_title.setMinimumWidth(self._ai_title.sizeHint().width())
 
-        self._ai_frame = QFrame()
-        self._ai_frame.setObjectName("ReasoningBlock")
-        ai_frame_layout = QVBoxLayout(self._ai_frame)
-        ai_frame_layout.setContentsMargins(0, 0, 0, 0)
-        ai_frame_layout.setSpacing(5)
+        self._ai_frame = DetailCard()
+        ai_frame_layout = self._ai_frame.body
 
-        ai_hdr_row = QHBoxLayout()
-        ai_hdr_row.setSpacing(8)
-        ai_hdr_row.addWidget(self._ai_title)
-        # "Available · Simplified Chinese" — the language makes this the one
-        # variable-length item in the row, and a plain label treats its full
-        # text as a hard minimum, so it pushed the whole inspector wider than
-        # the sidebar and the overflow was cut with no scrollbar to reach it
-        # (19 px lost on Ukrainian, 82 px on Simplified Chinese).
-        #
-        # Preferred keeps its natural width whenever the row has room, and the
-        # explicit minimum is what lets it shrink and elide when it does not.
-        # Only this one yields: the caption beside it is the section heading
-        # and must stay readable.
-        self._ai_state_badge = ElidedLabel()
-        self._ai_state_badge.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        # 24, not 60. Both items had a floor, so a narrow row shrank them
-        # together and the *heading* lost letters — "PODBYE ASSESSME…". The
-        # caption is the half that can be guessed from context, so it yields
-        # first. Reported when "Summary" became "Podbye's summary" (naming who
-        # wrote the text) and the extra 40px came out of the heading.
-        self._ai_state_badge.setMinimumWidth(24)
-        self._ai_state_badge.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
-        ai_hdr_row.addWidget(self._ai_state_badge)
-        ai_hdr_row.addStretch()
-        # On-demand "Ask AI" — explain just this item even when the bulk AI pass
-        # wasn't run. Hidden unless the item has no answer yet (set in update()).
-        self._ai_ask_btn = QPushButton(tr("Ask AI"))
-        self._ai_ask_btn.setCursor(Qt.PointingHandCursor)
-        self._ai_ask_btn.setStyleSheet(ask_ai_button_qss())
-        self._ai_ask_btn.setVisible(False)
-        self._ai_ask_btn.clicked.connect(self._on_ask_ai_clicked)
-        ai_hdr_row.addWidget(self._ai_ask_btn)
-        ai_frame_layout.addLayout(ai_hdr_row)
+        # Podbye's own words are always on top, signed; the AI's half follows
+        # under its own heading and never replaces them.
+        self._why_author = ElidedLabel(tr("Podbye's own rules, no AI"))
+        self._why_author.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self._why_author.setMinimumWidth(24)
+        self._ai_frame.add_header(self._ai_title, self._why_author)
 
-        # A plain container, not a scroll area. This block used to be a 156 px
-        # QScrollArea holding a 132 px self-scrolling QTextEdit, inside the
-        # sidebar's own page-level scroll area — so once the window was short
-        # enough for the page to scroll, a long AI answer put two vertical
-        # scrollbars side by side at the right edge. The page scroll is the one
-        # that belongs to the panel; nothing nested inside it scrolls now.
-        self._ai_body = QWidget()
-        ai_layout = QVBoxLayout(self._ai_body)
-        ai_layout.setContentsMargins(0, 0, 0, 0)
-        ai_layout.setSpacing(4)
-        self._ai_content_lbl = QLabel()
-        self._ai_content_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 12px;")
-        self._ai_content_lbl.setWordWrap(True)
-        self._ai_content_lbl.setVisible(False)
-        ai_layout.addWidget(self._ai_content_lbl)
+        self._rec_text_lbl = QLabel("")
+        self._rec_text_lbl.setWordWrap(True)
+        ai_frame_layout.addWidget(self._rec_text_lbl)
+        self._rec_evidence_lbl = QLabel("")
+        self._rec_evidence_lbl.setWordWrap(True)
+        ai_frame_layout.addWidget(self._rec_evidence_lbl)
 
-        # Kept a QTextEdit for selectable prose, but it no longer scrolls: it
-        # grows to its document and lets the panel scroll instead.
-        self._ai_text = QTextEdit()
-        self._ai_text.setReadOnly(True)
-        self._ai_text.setStyleSheet(
-            "QTextEdit { background: transparent; border: none; padding: 0; "
-            "font-family: 'JetBrains Mono'; font-size: 12px; }"
-        )
-        # The block already has its own padding, and the app-wide stylesheet
-        # gives every QTextEdit another 12px top and bottom for the input
-        # fields it was written for — which is what made a two-line answer read
-        # as an oversized empty text box. The answer is prose in a card, not a
-        # field, so the padding above goes and the document keeps a hairline.
-        self._ai_text.document().setDocumentMargin(2)
-        self._ai_text.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._ai_text.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._ai_text.setFrameShape(QFrame.NoFrame)
-        self._ai_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._ai_text.setVisible(False)
-        # Re-fit whenever the document reflows — on new text and on every panel
-        # width change, since wrapping decides how tall the answer is.
-        # Bound method rather than a lambda, so Qt drops the connection with
-        # the panel instead of calling into a destroyed widget.
-        self._ai_text.document().documentLayout().documentSizeChanged.connect(
-            self._fit_ai_text_height)
-        ai_layout.addWidget(self._ai_text)
-
-        self._ai_body.setVisible(False)
-        ai_frame_layout.addWidget(self._ai_body)
+        self._answers = AnswerBox()
+        self._answers.asked.connect(self._on_ask_ai)
+        self._ai_ask_btn = self._answers.button
+        self._ai_state_badge = self._answers.caption
+        self._ai_content_lbl = self._answers.note
+        self._ai_text = self._answers.text
+        ai_frame_layout.addWidget(self._answers)
 
         self._ai_section = QWidget()
         ai_sec_l = QVBoxLayout(self._ai_section)
@@ -2702,110 +2678,102 @@ class _PreallocDetailPanel(QWidget):
         ai_sec_l.addWidget(self._ai_frame)
         root.addWidget(self._ai_section)
 
-        # ── Smart action buttons ──────────────────────────────────────
+        # ── What will happen, and what makes it happen ────────────────
+        self._action_card = DetailCard()
+        root.addWidget(self._action_card)
+        card = self._action_card.body
+        self._preview_title = QLabel("")
+        apply_section_header(self._preview_title)
+        self._action_card.add_header(self._preview_title)
+        card.addWidget(self._parts_section)
+        self._choose_files = QPushButton(tr("Choose files…"))
+        self._choose_files.setObjectName("Subtle")
+        self._choose_files.hide()
+        card.addWidget(self._choose_files)
+        card.addWidget(self._contents_section)
+        card.addWidget(self._dup_section)
+
         action_stack = QVBoxLayout()
-        action_stack.setSpacing(6)
+        action_stack.setContentsMargins(0, 5, 0, 0)
+        action_stack.setSpacing(ACTION_GAP)
+        card.addLayout(action_stack)
+
+        # The headline action whenever that is not removal: open Windows' list
+        # of apps, or a project's generated parts.
+        self._btn_primary = QPushButton("")
+        self._btn_primary.setCursor(Qt.PointingHandCursor)
+        self._btn_primary.clicked.connect(self._on_primary)
+
+        # A program leaves through its own uninstaller, so where there is one
+        # this is the main action. "Deep" promised a leftover sweep this never
+        # did: it launches that uninstaller, and the label says exactly that.
+        self._btn_uninstall = QPushButton(tr("Run uninstaller"))
+        self._btn_uninstall.setCursor(Qt.PointingHandCursor)
+        self._btn_uninstall.clicked.connect(self._on_uninstall)
 
         self._btn_recycle = QPushButton(tr("Move to Recycle Bin"))
-        self._btn_recycle.setObjectName("Primary")
         self._btn_recycle.setCursor(Qt.PointingHandCursor)
         self._btn_recycle.clicked.connect(self._on_recycle)
-        action_stack.addWidget(self._btn_recycle)
+
+        # Each with its own line: where it goes and whether it can come back,
+        # or why it cannot be pressed now.
+        self._primary_step = ActionStep(self._btn_primary)
+        self._uninstall_step = ActionStep(self._btn_uninstall)
+        self._recycle_step = ActionStep(self._btn_recycle)
+        for step in self._steps()[:-1]:
+            action_stack.addWidget(step)
+        removal = QVBoxLayout()
+        removal.setSpacing(4)
+        action_stack.addLayout(removal)
+        removal.addWidget(self._recycle_step)
 
         # What the button removes, stated where the button is. The row's
         # figure is this entity's *exclusive* share — correct for totals,
         # and not what recycling a folder takes.
-        self._workspace_lbl = QLabel("")
-        self._workspace_lbl.setObjectName("Dim")
-        self._workspace_lbl.setWordWrap(True)
-        self._workspace_lbl.setVisible(False)
-        action_stack.addWidget(self._workspace_lbl)
-
         self._scope_lbl = QLabel("")
-        self._scope_lbl.setObjectName("Dim")
         self._scope_lbl.setWordWrap(True)
-        self._scope_lbl.setAlignment(Qt.AlignCenter)
         self._scope_lbl.setVisible(False)
-        action_stack.addWidget(self._scope_lbl)
+        removal.addWidget(self._scope_lbl)
+        # What else removing it does: a cloud account, files that go while
+        # their folder stays. It stood among the contents, above the button.
+        removal.addWidget(self._consequence_lbl)
 
-        # Built here, placed at the end of the footer row below. It is the
-        # alternative route for one kind of entity, not the headline action,
-        # and at full width directly under Move to Recycle Bin it read as a
-        # second primary button competing with the first.
-        # "Deep" promised a leftover sweep this never did: it launches the
-        # program's own uninstaller, and the label now says exactly that.
-        self._btn_uninstall = QPushButton(tr("Run uninstaller"))
-        self._btn_uninstall.setObjectName("Subtle")
-        self._btn_uninstall.setCursor(Qt.PointingHandCursor)
-        self._btn_uninstall.clicked.connect(self._on_uninstall)
-
-        utility_row = QHBoxLayout()
-        utility_row.setSpacing(6)
+        # ── Everything that does not depend on the verdict ────────────
         self._btn_open = QPushButton(tr("Open in Explorer"))
-        self._btn_open.setObjectName("SecondaryAction")
         self._btn_open.setCursor(Qt.PointingHandCursor)
         self._btn_open.clicked.connect(self._on_open)
-        utility_row.addWidget(self._btn_open)
 
         self._btn_copy = QPushButton(tr("Copy path"))
-        self._btn_copy.setObjectName("SecondaryAction")
         self._btn_copy.setCursor(Qt.PointingHandCursor)
         self._btn_copy.clicked.connect(self._on_copy)
-        utility_row.addWidget(self._btn_copy)
 
         # Keep — the user's own standing instruction about this path. Sits
         # with the utility actions rather than the destructive ones: it is
         # the opposite of a delete, and it must be reachable on a row whose
         # delete button is hidden precisely because it is kept.
-        self._btn_keep = QPushButton(tr("Keep"))
-        self._btn_keep.setObjectName("SecondaryAction")
+        #
+        # The label says what it does. It hides nothing: the row stays in the
+        # list, marked, and no cleanup will select or delete it.
+        self._btn_keep = QPushButton(tr("Keep · never clean up"))
         self._btn_keep.setCursor(Qt.PointingHandCursor)
         self._btn_keep.clicked.connect(self._on_keep)
-        utility_row.addWidget(self._btn_keep)
+        utility_row = FlowRow()
+        utility_row.add(self._btn_open, self._btn_copy, self._btn_keep)
+        root.addWidget(utility_row)
 
-        # Stretch first, so Deep Uninstall sits at the right end of the footer
-        # while the three utility actions stay grouped on the left.
-        utility_row.addStretch()
-        utility_row.addWidget(self._btn_uninstall)
-        action_stack.addLayout(utility_row)
-        # Stretch BEFORE the action buttons so they always sit at the bottom of
-        # the inspection panel regardless of how much (or little) detail the
-        # selected entity has. Previously the stretch sat after them, so the
-        # buttons floated directly under the content and jumped around as the
-        # AI text / recommendation grew or shrank.
+        # Last, so the column stays packed from the top whatever it holds.
         root.addStretch(1)
-        root.addLayout(action_stack)
 
         self._apply_block_styles()
+
+    def _steps(self) -> tuple:
+        return self._primary_step, self._uninstall_step, self._recycle_step
 
     # ── Files tab (paginated per-file browser) ────────────────────────
 
     _FILES_PER_PAGE = 50
 
     # ── Slot helpers ──────────────────────────────────────────────────
-
-    def _apply_ai_reasoning_visibility(self):
-        """Show exactly one of the two reasoning widgets — never both.
-
-        They are alternatives: the label carries a short rule-based note, the
-        text edit carries long AI prose. Showing both stacks a 132 px scrolling
-        QTextEdit under a label inside a 156 px scroll area, so the block grows
-        its own scrollbar next to the one the text edit already has — the two
-        scrollbars reported after clicking Ask AI on an item that was showing a
-        default explanation.
-
-        Both visibilities are decided here, from one flag, so a caller cannot
-        set half the state and leave the other half stale.
-        """
-        self._ai_body.setVisible(True)
-        self._ai_text.setVisible(self._ai_has_long_reasoning)
-        self._ai_content_lbl.setVisible(not self._ai_has_long_reasoning)
-        if self._ai_has_long_reasoning:
-            self._fit_ai_text_height()
-
-    def _fit_ai_text_height(self, _size=None):
-        """Size the answer box to its text so the panel is the only scroller."""
-        self._fit_text_height(self._ai_text)
 
     def _fit_dup_text_height(self, _size=None):
         self._fit_text_height(self._dup_text)
@@ -2839,13 +2807,21 @@ class _PreallocDetailPanel(QWidget):
             chrome = 0
         edit.setFixedHeight(max(int(doc.size().height()), two_lines) + chrome + 2)
 
+    def _shown_path(self) -> str:
+        """The path on screen. For duplicates that is a copy still there, and
+        the group's own path may be the one that is gone."""
+        entity = self._current_entity or {}
+        if entity.get("entity_type") == "duplicate_group" and entity.get("gone_files"):
+            return _duplicate_path_preview(entity)
+        return self._current_path
+
     def _on_open(self):
         if self._current_path:
-            self._open_cb(self._current_path)
+            self._open_cb(self._shown_path())
 
     def _on_arm_clicked(self, checked: bool):
         if self._arm_cb and self._current_path:
-            self._arm_cb(self._current_path, checked)
+            self._arm_cb(item_key(self._current_entity), checked)
 
     def set_armed(self, armed: bool):
         """Reflect the selection state without re-running populate()."""
@@ -2860,28 +2836,7 @@ class _PreallocDetailPanel(QWidget):
 
     def _on_copy(self):
         if self._current_path:
-            self._copy_cb(self._current_path)
-
-    def _state_workspace_note(self, is_workspace: bool):
-        """Say why there is no button, where the button would have been.
-
-        A missing action with no explanation reads as a bug. This one is a
-        judgement: the folder holds several separate projects, so the thing to
-        act on is a project, not the folder around them.
-        """
-        lbl = getattr(self, "_workspace_lbl", None)
-        if lbl is None:
-            return
-        if not is_workspace:
-            lbl.setVisible(False)
-            return
-        p = get_palette()
-        lbl.setStyleSheet(f"font-size: 11px; color: {p.get('text_dim', '#8a9b8f')};")
-        lbl.setText(tr(
-            "This folder holds several separate projects, so there is nothing "
-            "here to remove as one piece. Open a project inside and decide "
-            "about it on its own."))
-        lbl.setVisible(True)
+            self._copy_cb(self._shown_path())
 
     def _state_scope(self, entity: dict, allow_recycle: bool):
         """Say what the button takes, whenever that is more than the row says.
@@ -2893,6 +2848,7 @@ class _PreallocDetailPanel(QWidget):
         """
         from app.models.deletion_scope import (
             contained_bytes, excluded_paths, keeps_something_inside)
+        from app.models.entity_contents import findings_kept
 
         lbl = getattr(self, "_scope_lbl", None)
         if lbl is None:
@@ -2900,18 +2856,236 @@ class _PreallocDetailPanel(QWidget):
         if not allow_recycle or not keeps_something_inside(entity):
             lbl.setVisible(False)
             return
-        p = get_palette()
-        lbl.setStyleSheet(
-            f"font-size: 11px; color: {p.get('text_dim', '#8a9b8f')};")
         # Reassurance, not a warning. The figure on the button is the figure
         # on the row; this says what stays behind and why, so a folder that
         # survives the removal is expected rather than alarming.
         lbl.setText(tr(
             "{n} finding(s) inside are listed separately and will be kept "
             "({size}).",
-            n=len(excluded_paths(entity)),
+            n=findings_kept(excluded_paths(entity),
+                            self._entities_cb() if self._entities_cb else []),
             size=_format_size(contained_bytes(entity))))
         lbl.setVisible(True)
+
+    def _on_primary(self):
+        if self._primary == PRIMARY_REVIEW_PARTS and self._review_parts_cb:
+            self._review_parts_cb(self._current_entity, list(self._generated))
+        elif self._primary == PRIMARY_RECYCLE_PARTS and self._recycle_parts_cb:
+            self._recycle_parts_cb(self._parts_scope()[0])
+        elif self._primary == PRIMARY_WINDOWS_APPS and self._windows_apps_cb:
+            self._windows_apps_cb()
+        elif self._primary == PRIMARY_OPEN_BIN and self._open_bin_cb:
+            self._open_bin_cb()
+        elif self._primary == PRIMARY_SHOW_UNINSTALLER:
+            self._open_cb(self._current_entity.get("own_uninstaller", ""))
+
+    def _blocked_reason(self) -> str:
+        return (self._blocked_cb() if self._blocked_cb else "") or ""
+
+    def _decide_primary(self, entity: dict) -> str:
+        """The headline action for *entity*. Read by the preview and the
+        buttons, so the two cannot describe different things.
+
+        The rules decide which buttons there are. An AI answer that is more
+        careful than they are can only stop removal from being the suggestion.
+        """
+        lead = self._rules_lead(entity)
+        self._stance = disagreement(entity, lead, _entity_actionability(entity))
+        if self._stance == MORE_CAREFUL and lead in (PRIMARY_RECYCLE, PRIMARY_OPEN_BIN):
+            return PRIMARY_NONE
+        return lead
+
+    def _rules_lead(self, entity: dict) -> str:
+        removable = _entity_actionability(entity) not in ("protected", "kept", "missing")
+        return primary_action(
+            entity, destructive=self._destructive_action(entity),
+            generated=len(self._generated),
+            bin_fit=self._bin_outlook.fit if self._bin_outlook.refused else "",
+            through_windows=(
+                self._windows_apps_cb is not None and removable
+                and finding_case.leaves_through_windows(entity)),
+            shows_uninstaller=removable and bool(entity.get("own_uninstaller")),
+            files_chosen=bool(self._file_selection_active and self._checked_files))
+
+    def _as_ticked(self, entity: dict) -> dict:
+        """*entity*, narrowed to the files ticked in its list, if any are."""
+        if not (self._file_selection_active and self._checked_files):
+            return entity
+        return {**entity, "cleanup_selected_paths": sorted(self._checked_files)}
+
+    def _parts_scope(self) -> tuple[list, bool]:
+        """(the parts the group's button would remove, chosen by hand?)"""
+        ticked = [self._as_cleaned(row, part) for row, part in self._parts
+                  if self._parts_checked_cb and self._parts_checked_cb(row)]
+        return parts_to_remove([part for _row, part in self._parts], ticked,
+                               finding_case.can_tick, self._parts_choice())
+
+    def _parts_choice(self) -> str:
+        """What the user has decided about these parts; see the table model."""
+        if getattr(self, "_parts_choice_cb", None) is None:
+            return ""
+        return self._parts_choice_cb([row for row, _part in self._parts])
+
+    def _sync_actions(self):
+        """Put the buttons, their order and the text above them in step."""
+        entity = self._current_entity or {}
+        destructive = self._destructive_action(entity)
+        offered = destructive in ("recycle", "folder")
+        blocked = self._blocked_reason() if destructive else ""
+        parts, chosen = (self._parts_scope() if destructive == "parts" else ([], False))
+        if destructive == "parts":
+            self._bin_outlook = together_outlook(parts)
+        elif offered:
+            self._bin_outlook = bin_outlook(self._as_ticked(entity))
+        outlook = self._bin_outlook
+        # What no Recycle Bin can take is offered as what it is.
+        self._for_good = outlook.refused and only_permanently(
+            parts if destructive == "parts" else [self._as_ticked(entity)]
+            if destructive == "recycle" else [])
+        from app.models.deletion_scope import is_folder_backed
+        from app.models.detail_actions import FOLDER_TOO_LARGE
+        folder = (destructive == "recycle" and is_folder_backed(entity)
+                  and entity.get("is_dir", True) and not entity.get("is_group")
+                  and finding_case.can_tick(entity))
+        self._choose_files.setVisible(folder)
+        self._choose_files.setEnabled(not blocked)
+        if folder:
+            title = (tr("Choose files that fit…") if outlook.fit == FOLDER_TOO_LARGE
+                     else tr("Choose files…"))
+            if self._file_selection_active:
+                title += " · " + tr("{n} selected", n=len(self._checked_files))
+            self._choose_files.setToolTip("\n".join(sorted(self._checked_files)[:20]))
+            self._choose_files.setText(title)
+        self._primary = primary = self._decide_primary(entity)
+
+        parts_size = _format_size(sum(deletion_scope_bytes(p) for p in parts))
+        label = {
+            PRIMARY_WINDOWS_APPS: tr("Open Installed apps"),
+            PRIMARY_OPEN_BIN: tr("Open Recycle Bin"),
+            PRIMARY_SHOW_UNINSTALLER: tr("Show its uninstaller"),
+            PRIMARY_RECYCLE_PARTS: (
+                tr("Move parts to Recycle Bin") if not parts else
+                tr("Delete permanently…") + f" · {parts_size}" if self._for_good else
+                tr_count("Move {n} ticked parts to Recycle Bin · {size}", len(parts),
+                         singular="Move {n} ticked part to Recycle Bin · {size}",
+                         n=len(parts), size=parts_size) if chosen else
+                tr_count("Move {n} safe parts to Recycle Bin · {size}", len(parts),
+                         singular="Move {n} safe part to Recycle Bin · {size}",
+                         n=len(parts), size=parts_size)),
+            PRIMARY_REVIEW_PARTS: tr_count(
+                "Review {n} generated parts", len(self._generated),
+                singular="Review {n} generated part", n=len(self._generated)),
+        }.get(primary, "")
+        self._btn_primary.setText(label)
+        refused = outlook.refused and not self._for_good
+        self._btn_primary.setEnabled(primary != PRIMARY_RECYCLE_PARTS
+                                     or bool(parts) and not blocked and not refused)
+
+        size = deletion_scope_bytes(self._as_ticked(entity))
+        if self._there_now[0] and self._there_now[0] == entity.get("path", ""):
+            size = min(size, self._there_now[1])
+        text = (tr("Remove program folder…") if destructive == "folder"
+                else tr("Delete permanently…") if self._for_good
+                else tr("Move to Recycle Bin"))
+        self._btn_recycle.setText(
+            f"{text} · {_format_size(size)}" if size > 0 else text)
+        nothing_ticked = self._file_selection_active and not self._checked_files
+        self._btn_recycle.setEnabled(
+            offered and not blocked and not refused and not nothing_ticked)
+        lead = primary == PRIMARY_RECYCLE
+        style_button(self._btn_recycle, "main" if lead else "danger")
+        style_button(self._btn_primary, "danger" if primary == PRIMARY_RECYCLE_PARTS
+                     and (self._for_good or self._stance == MORE_CAREFUL) else "main")
+        self._answers.set_stance(
+            tr("More careful than Podbye's own rules, so removing this is not "
+               "the suggested step any more.") if self._stance == MORE_CAREFUL else
+            tr("Less careful than Podbye's own rules. Podbye goes by its rules.")
+            if self._stance == LESS_CAREFUL else "")
+        self._bottom_lbl.setText(bottom_line(
+            entity, action=_entity_actionability(entity),
+            lead=self._rules_lead(entity), blocked=bool(blocked),
+            refused=outlook.refused, stance=self._stance) if entity else "")
+        self._offer_steps(entity, destructive, blocked, parts, nothing_ticked)
+
+        # The card's heading says what the list under it is. What a button does
+        # is said under that button.
+        previewing = not all(section.isHidden() for section in (
+            self._parts_section, self._contents_section, self._dup_section))
+        # What stays, for a group: its folder usually holds more than its parts.
+        if destructive == "parts" and not entity.get("parts_review"):
+            self._scope_lbl.setText(tr(
+                "Only these parts are removed. Everything else in the folder stays."))
+            self._scope_lbl.setVisible(True)
+        copies = not self._dup_section.isHidden()
+        self._preview_title.setText(
+            tr("DUPLICATE COPIES") if copies else
+            tr("WHAT'S INSIDE") if previewing and not (self._shows_split and lead
+                                                       and not blocked)
+            else tr("WHAT WILL HAPPEN"))
+        self._action_card.setVisible(previewing or not all(
+            step.isHidden() for step in self._steps()))
+
+    def _offer_steps(self, entity: dict, destructive: str, blocked: str,
+                     parts: list, nothing_ticked: bool):
+        """Show each button that applies, with its own line under it."""
+        primary, outlook = self._primary, self._bin_outlook
+        off = blocked or (refusal_text(outlook)
+                          if outlook.refused and not self._for_good else "")
+        in_bin = permanent_text(outlook) if self._for_good else in_turns_text(
+            outlook) if outlook.fit == TOGETHER_TOO_LARGE else tr(
+            "Moves to the Recycle Bin. You can usually restore it from "
+            "there, but Windows may remove old items when the bin is full.")
+        warn = "review" if self._for_good else "text_dim"
+
+        if primary == PRIMARY_RECYCLE_PARTS:
+            choice = self._parts_choice()
+            does = off if blocked else (
+                tr("Podbye took your ticks away because these items changed. "
+                   "Tick what you still want to remove.")
+                if not parts and choice == RESET else
+                tr("Nothing is ticked, so nothing would be removed.")
+                if not parts and choice == CLEARED else
+                tr("Tick the parts you want to remove.") if not parts else
+                off or in_bin)
+        else:
+            does = {
+                PRIMARY_WINDOWS_APPS: tr(
+                    "Opens Windows' own list of installed apps. Podbye "
+                    "removes nothing there."),
+                PRIMARY_SHOW_UNINSTALLER: tr(
+                    "Opens its folder with the uninstaller selected. Podbye "
+                    "does not run it."),
+                PRIMARY_REVIEW_PARTS: tr(
+                    "Opens the generated parts, each with its own checkbox. "
+                    "Nothing is removed yet."),
+                PRIMARY_OPEN_BIN: tr(
+                    "Opens the Recycle Bin. Its size limit is in its Properties."),
+            }.get(primary, "")
+        about_parts = bool(off) and primary == PRIMARY_RECYCLE_PARTS
+        self._primary_step.offer(
+            bool(self._btn_primary.text()), does,
+            "review" if about_parts else
+            warn if primary == PRIMARY_RECYCLE_PARTS else "text_dim", shrink=about_parts)
+
+        self._btn_uninstall.setEnabled(destructive == "uninstall" and not blocked)
+        self._uninstall_step.offer(
+            destructive == "uninstall",
+            blocked or tr("Starts the program's own uninstaller, which decides "
+                          "what is removed."),
+            "review" if blocked else "text_dim", shrink=bool(blocked))
+
+        if destructive == "folder":
+            does = finding_case.folder_removal_note(entity) + " " + tr(
+                "Only files go to the Recycle Bin, and each is checked first. Folders stay in place.")
+        elif entity.get("_folder_members") and self._checked_files:
+            does = tr("Only these files are removed — the folder they are in stays.") + " " + in_bin
+        elif finding_case.is_store_data(entity):
+            does = tr("Only resets the app, which stays installed.") + " " + in_bin
+        else:
+            does = tr("Tick the files you want to remove.") if nothing_ticked else in_bin
+        self._recycle_step.offer(
+            destructive in ("recycle", "folder"), off or does,
+            "review" if off else warn, shrink=bool(off))
 
     def _on_recycle(self):
         if self._current_entity and self._recycle_cb:
@@ -2926,36 +3100,36 @@ class _PreallocDetailPanel(QWidget):
         if self._current_entity and self._uninstall_cb:
             self._uninstall_cb(self._current_entity)
 
-    def _on_ask_ai_clicked(self):
-        """User asked to explain just this item. Kick off the request first; if
-        it couldn't start (e.g. no model) leave the button as-is. On success,
-        show 'Analyzing…' until the answer streams back via the
-        finding_updated → populate() signal path."""
+    def _on_ask_ai(self, depth: str, replace: bool):
+        """Ask for the answer the box is showing. *replace* overwrites one."""
         if not (self._current_entity and self._ask_ai_cb):
             return
-        # The label is the state: with an answer on screen this is a
-        # regeneration, and the cached one must be stepped over.
-        regenerate = self._ai_ask_btn.text() == tr("Ask again")
-        reason = self._ask_ai_cb(self._current_entity, regenerate)
+        detailed = depth == DETAILED
+        reason = (self._ask_ai_cb(self._current_entity, replace, True) if detailed
+                  else self._ask_ai_cb(self._current_entity, replace))
         if reason:
             return  # couldn't queue (handled/announced by the callback)
-        # Optimistic in-progress state so the panel reacts instantly. Keep the
-        # button visible but disabled and relabelled, so the response is obvious
-        # right where the user clicked — not only in the AI block further down,
-        # which is often scrolled out of view.
-        self._ai_ask_btn.setEnabled(False)
-        self._ai_ask_btn.setText(tr("Asking AI…"))
-        self._ai_section.setVisible(True)
-        self._ai_state_badge.setText(tr("Analyzing"))
-        self._ai_state_badge.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; "
-            f"color: {get_palette().get('review', '#d8b46a')};"
-        )
-        self._ai_content_lbl.setText(tr("Reasoning will appear when analysis finishes."))
-        # The previous selection may have had AI prose. Without this reset the
-        # stale flag re-showed its answer under the "analyzing" note.
-        self._ai_has_long_reasoning = False
-        self._apply_ai_reasoning_visibility()
+        # Shown at once, where the click was. Forgotten as a state, so the
+        # result is drawn even when it is word for word the previous one.
+        self._current_signature = ()
+        if detailed:
+            self._current_entity["ai_detailed"] = dict(
+                self._current_entity.get("ai_detailed") or {}, status="analyzing")
+        else:
+            self._current_entity["ai_status"] = "analyzing"
+        self._show_answers()
+
+    def _show_answers(self):
+        entity = self._current_entity
+        is_group = bool(entity.get("is_group"))
+        self._answers.set_answers(
+            item_key(entity), answers_of(entity),
+            deep=can_look_deeper(entity),
+            # A group is a way of listing things. Unless one of them is the
+            # folder itself there is nothing an answer could be kept with.
+            can_ask=(self._ask_ai_cb is not None and not entity.get("gone")
+                     and not entity.get("parts_review")
+                     and (not is_group or bool(entity.get("has_root", True)))))
 
     # ── Contained-files list ──────────────────────────────────────────
 
@@ -2967,6 +3141,8 @@ class _PreallocDetailPanel(QWidget):
     # ── Contents ──────────────────────────────────────
 
     _CONTENT_ROWS_SHOWN = 5
+    # How many more each click adds. A folder of projects can hold thousands.
+    _CONTENT_PAGE = 50
 
     def _contents_inputs(self, entity: dict, mode: str) -> tuple:
         """Everything that can change what a walk of this entity would find.
@@ -2987,8 +3163,9 @@ class _PreallocDetailPanel(QWidget):
         from app.models.entity_contents import file_paths_of
 
         return (entity.get("path", ""), mode,
+                tuple(part.get("path", "") for part in self._generated),
                 bool(entity.get("is_group")), entity.get("name", ""),
-                self._shown_as_parts(),
+                self._shown_as_parts(), entity.get("gone", ""),
                 tuple(excluded_paths(entity)), tuple(file_paths_of(entity)))
 
     def _populate_contents(self, entity: dict):
@@ -3021,7 +3198,7 @@ class _PreallocDetailPanel(QWidget):
 
         self._contents_inputs_seen = inputs
         self._stop_contents_walk()
-        self._contents_expanded = False
+        self._contents_pages = 0
         # Per-selection state for the deeper walk. Cleared here so moving to
         # another row cannot inherit the previous one's escalation.
         self._deep_walk_for = ""
@@ -3029,7 +3206,23 @@ class _PreallocDetailPanel(QWidget):
         self._contents_file_paths = []
         self._contents_exclude = []
 
-        world = self._entities_cb() if self._entities_cb else []
+        if entity.get("gone"):
+            self._hide_contents()
+            return
+        if entity.get("is_group") and self._parts:
+            # A group is the parts listed above and nothing else. Measuring the
+            # folder they share put a second, larger total under the first:
+            # Google read 4.5 GB in 31 parts, then "Chrome 6.7 GB", which is
+            # mostly the browser profile, a finding of its own elsewhere.
+            self._hide_contents()
+            return
+
+        # Everything the scan found, for a folder of projects: what is inside it
+        # is filed under other categories too, and each of those has to open.
+        workspace = entity.get("entity_type") == "dev_workspace"
+        source = self._whole_scan_cb if workspace else None
+        source = source or self._entities_cb
+        world = source() if source else []
         # Things that live inside win over parts that explain: if real
         # entities sit within this one, they are what a person needs to see,
         # and each is its own decision rather than a component of this.
@@ -3048,7 +3241,8 @@ class _PreallocDetailPanel(QWidget):
         kept = excluded_paths(entity)
         items = (items_summary(entity, world, exclude=self._shown_as_parts(),
                                restrict_to=kept or None,
-                               total_bytes=contained_bytes(entity) if kept else None)
+                               total_bytes=contained_bytes(entity) if kept else None,
+                               **({"max_depth": None} if workspace else {}))
                  if world else None)
         if mode == MODE_NONE and not items:
             # A single file, or a folder with nothing inside worth naming.
@@ -3056,6 +3250,20 @@ class _PreallocDetailPanel(QWidget):
             self._hide_contents()
             return
 
+        if self._generated:
+            from app.models.entity_contents import (
+                MODE_ITEMS, ContentRow, Contents)
+            rows = [ContentRow(
+                        label=part.get("name", ""), path=part.get("path", ""),
+                        size_bytes=int(part.get("size_bytes", 0) or 0), named=True,
+                        key=item_key(part),
+                        file_count=int(part.get("file_count", 0) or 0),
+                        note=(tr("Can be rebuilt")
+                              if rebuild_confirmed(part.get("path", "")) else ""))
+                    for part in self._generated]
+            items = Contents(mode=MODE_ITEMS, rows=rows,
+                             total_bytes=sum(r.size_bytes for r in rows),
+                             total_files=sum(r.file_count for r in rows))
         if items:
             self._contents = items
             self._render_contents()
@@ -3076,7 +3284,12 @@ class _PreallocDetailPanel(QWidget):
 
     # ── Parts ─────────────────────────────────────────────────────────
 
-    def set_parts(self, parts: list, checked_cb=None, selected_path: str = ""):
+    def _as_cleaned(self, row: int, part: dict) -> dict:
+        """*part* as cleanup would receive it, chosen files included."""
+        return self._part_scope_cb(row) if self._part_scope_cb else part
+
+    def set_parts(self, parts: list, checked_cb=None, selected_key: str = "",
+                  scope_cb=None, choice_cb=None):
         """The entities inside this one, or [] when it has none.
 
         *parts* is [(source row, entity)] — the row index travels with the
@@ -3085,25 +3298,19 @@ class _PreallocDetailPanel(QWidget):
         """
         self._parts = list(parts or [])
         self._parts_checked_cb = checked_cb
-        self._selected_part_path = selected_path or ""
+        self._part_scope_cb = scope_cb
+        self._parts_choice_cb = choice_cb
+        self._selected_part_key = selected_key or ""
         self._parts_expanded = False
         self._render_parts()
 
     def part_rows(self) -> dict:
-        """path -> row, for the callers that update one row in place."""
+        """item key -> row, for the callers that update one row in place."""
         rows = {}
         for row in self._part_row_pool:
             if not row.isHidden():
-                rows[row.entity().get("path", "") or f"row:{row.source_row()}"] = row
+                rows[item_key(row.entity()) or f"row:{row.source_row()}"] = row
         return rows
-
-    def set_selected_part(self, path: str):
-        self._selected_part_path = path or ""
-        for row in self._part_row_pool:
-            if row.isHidden():
-                continue
-            row_path = row.entity().get("path", "")
-            row.set_selected(bool(path) and row_path == path)
 
     def _set_parts_meta(self):
         """Scale, count, and how much of it is armed — the line that has to
@@ -3138,6 +3345,8 @@ class _PreallocDetailPanel(QWidget):
                                  and self._parts_checked_cb(row.source_row())))
         if self._parts:
             self._set_parts_meta()
+            if self._current_entity.get("is_group"):
+                self._sync_actions()
 
     def _on_parts_more(self):
         self._parts_expanded = not self._parts_expanded
@@ -3167,8 +3376,8 @@ class _PreallocDetailPanel(QWidget):
                 row.check_toggled.connect(self.part_toggled.emit)
                 self._part_row_pool.append(row)
                 self._parts_rows.addWidget(row)
-            row.set_selected(bool(self._selected_part_path)
-                             and entity.get("path", "") == self._selected_part_path)
+            row.set_selected(bool(self._selected_part_key)
+                             and item_key(entity) == self._selected_part_key)
             row.setVisible(True)
         for spare in self._part_row_pool[len(shown):]:
             spare.setVisible(False)
@@ -3271,6 +3480,7 @@ class _PreallocDetailPanel(QWidget):
                   and self._deep_walk_for != path)
         self._measuring_more = deepen
         self._render_contents()
+        self._sync_actions()
         if deepen:
             self._deep_walk_for = path
             self._start_contents_walk(
@@ -3293,6 +3503,7 @@ class _PreallocDetailPanel(QWidget):
         none is exactly that sequence.
         """
         self._contents = None
+        self._shows_split = False
         # _contents_inputs_seen is deliberately kept. It records what is being
         # *measured*, not what is on screen, and _render_contents calls this
         # whenever the provisional summary has nothing worth showing yet — so
@@ -3308,7 +3519,7 @@ class _PreallocDetailPanel(QWidget):
         self._consequence_lbl.setVisible(False)
 
     def _destructive_action(self, entity: dict) -> str:
-        """"recycle", "uninstall", or "" — what this panel actually offers.
+        """"recycle", "uninstall", "parts", "folder" or "" — what this panel offers.
 
         The single source for both the button and the wording above the
         contents. They were computed separately for one release and
@@ -3320,37 +3531,38 @@ class _PreallocDetailPanel(QWidget):
         one function and two callers.
         """
         path = entity.get("path", "")
-        has_path = bool(path and path != "—")
-        is_app = _is_application_action_target(entity)
-        has_uninstaller = _has_uninstaller(entity)
-        actionability = _entity_actionability(entity)
-        is_group = bool(entity.get("is_group"))
-
-        # Not gated on "review_only", and that is deliberate. It reads like the
-        # taxonomy forbidding a delete button, and excluding it here was tried:
-        # it removes the button from 18 types — dev_project, document_folder,
-        # every media collection, mixed and unknown folders — and, because
-        # _removal_split returns None for anything that is not "recycle", it
-        # takes the whole contents breakdown with it. 30 tests caught that.
-        # _REVIEW_ONLY_TYPES says deleting the whole thing is "rarely what the
-        # user wants", which is about what Quick Cleanup may select in bulk,
-        # not about whether a person may remove one folder they are looking at.
-        allow_recycle = (
-            has_path and self._recycle_cb is not None
-            and not is_group
-            and actionability not in ("protected", "kept")
-        )
-        if is_app and has_uninstaller:
-            allow_recycle = False
-        if entity.get("entity_type") == "dev_workspace":
-            allow_recycle = False
-        if allow_recycle:
-            return "recycle"
-
-        can_uninstall = (is_app and has_uninstaller
-                         and actionability != "kept"
-                         and self._uninstall_cb is not None)
-        return "uninstall" if can_uninstall else ""
+        if entity.get("is_group"):
+            # Its path is the folder its parts happen to share, so nothing
+            # here may act on that path. Its parts can still go.
+            return ("parts" if self._recycle_parts_cb is not None
+                    and any(finding_case.can_tick(p) for _row, p in self._parts)
+                    else "")
+        # Not gated on "review_only", and that is deliberate: it says deleting
+        # the whole thing is rarely what the user wants, which is about what
+        # Quick Cleanup may select in bulk, not about whether a person may
+        # remove one folder they are looking at.
+        if (not path or path == "—"
+                or _entity_actionability(entity) in ("protected", "kept", "missing")):
+            return ""
+        # A program's own uninstaller, and only that: recycling the install
+        # tree leaves its registry entries behind. Only a program can have one;
+        # this used to match any item in the Applications category, protected
+        # Windows components included.
+        if finding_case.is_program(entity) and _has_uninstaller(entity):
+            return "uninstall" if self._uninstall_cb is not None else ""
+        # A folder of several projects is not one thing to delete.
+        if entity.get("entity_type") == "dev_workspace" or self._recycle_cb is None:
+            return ""
+        # Copies on different drives, inside programs, or not all accounted
+        # for: shown only.
+        if inspection_only(entity):
+            return ""
+        # Nor is an installed program: without its folder it is broken, not
+        # gone. A portable one is its folder, which may go after a question of
+        # its own.
+        if finding_case.goes_alone(entity):
+            return "folder" if finding_case.folder_can_go(entity) else ""
+        return "recycle"
 
     def _action_header(self, action: str) -> str:
         """What the section is about to do, in the words of the button.
@@ -3422,15 +3634,21 @@ class _PreallocDetailPanel(QWidget):
         from app.models.deletion_scope import keeps_something_inside
 
         entity = self._current_entity or {}
-        if (split is None or not split.remain.rows
-                or not keeps_something_inside(entity)):
+        if self._generated and self._contents:
+            split = self._project_remainder(entity)
+        elif split is not None and not keeps_something_inside(entity):
+            split = None
+        if split is None or not split.remain.rows:
             self._remain_hdr_host.setVisible(False)
             self._remain_rows_host.setVisible(False)
             for spare in self._remain_row_pool:
                 spare.setVisible(False)
             return
 
-        self._remain_title.setText(tr("WILL REMAIN"))
+        self._remain_title.setText(
+            tr("STAYS IN PLACE") if self._generated
+            else tr("WILL REMAIN") if self._decide_primary(entity) == PRIMARY_RECYCLE
+            else tr("FINDINGS INSIDE"))
         meta = [_format_size(split.remain.total_bytes)]
         if split.remain.hidden:
             # The cap hides rows, never bytes: the total above is every
@@ -3450,26 +3668,60 @@ class _PreallocDetailPanel(QWidget):
             # Never selectable: each of these is a finding with its own row
             # and its own button, and it is not part of this action.
             widget.bind(row, selectable=False, checked=False,
-                        provisional=False, drillable=True, analysed=False)
+                        provisional=False, drillable=bool(row.path),
+                        askable=False)
             widget.setVisible(True)
         for spare in self._remain_row_pool[len(split.remain.rows):]:
             spare.setVisible(False)
         self._remain_rows_host.setVisible(True)
 
-    def _render_contents(self):
-        from app.models.deletion_scope import own_bytes
+    def _project_remainder(self, entity: dict):
+        """What a project keeps when its generated parts are reviewed.
+
+        The project's own figure is everything that is not a separate finding,
+        so it is the source and whatever else nobody listed. Other findings
+        inside are named beside it rather than folded into it.
+        """
         from app.models.entity_contents import (
-            MODE_FILES, MODE_ITEMS, ContentRow, removal_consequence,
+            REMAIN_ROWS_SHOWN, Branch, ContentRow, RemovalSplit, child_entities)
+
+        shown = {p.get("path", "") for p in self._generated}
+        world = self._entities_cb() if self._entities_cb else []
+        rows = [ContentRow(label=tr("Source and other project files"),
+                           size_bytes=own_bytes(entity), named=True)]
+        rows += [ContentRow(label=child.get("name", ""), named=True,
+                            path=child.get("path", ""), key=item_key(child),
+                            size_bytes=int(child.get("size_bytes", 0) or 0))
+                 for child in child_entities(entity, world)
+                 if child.get("path", "") not in shown]
+        return RemovalSplit(remain=Branch(
+            total_bytes=sum(r.size_bytes for r in rows),
+            rows=rows[:REMAIN_ROWS_SHOWN],
+            hidden=max(0, len(rows) - REMAIN_ROWS_SHOWN)))
+
+    def _render_contents(self):
+        from app.models.deletion_scope import keeps_something_inside
+        from app.models.entity_contents import (
+            MODE_FILES, MODE_ITEMS, ContentRow, Contents, removal_consequence,
         )
+        entity = self._current_entity or {}
         contents = self._contents
-        if not contents or self._repeats_what_is_above(contents):
+        picked = entity.get("_folder_members") if self._file_selection_active else None
+        if picked:
+            # The summary of a whole folder can group several files into one
+            # row. Once narrowed, show exactly the chosen files instead.
+            rows = [ContentRow(os.path.relpath(path, entity["path"]), size, path, file_count=1)
+                    for path, size in picked.items()]
+            contents = Contents(mode=MODE_FILES, rows=rows,
+                                total_bytes=sum(picked.values()), total_files=len(rows))
+        if not contents or (not picked and self._repeats_what_is_above(contents)):
             self._hide_contents()
             return
 
         # The split. Present only where a separately listed finding keeps a
         # material amount — 4% of findings on a real scan. Everywhere else
         # this stays None and the section renders exactly as it always has.
-        split = self._removal_split(contents)
+        split = None if picked else self._removal_split(contents)
         if split is not None:
             contents = replace(contents, rows=split.removed.rows)
 
@@ -3482,15 +3734,26 @@ class _PreallocDetailPanel(QWidget):
         # scope line on the button; this says what the list actually is.
         # What pressing the button does, in the button's own words — or the
         # neutral heading when there is no button to describe.
-        entity = self._current_entity or {}
+        # Only what the headline button would do. Offered underneath, removal is
+        # a possibility and not something the preview may announce.
         action = self._destructive_action(entity)
+        if (action in ("recycle", "folder")
+                and self._decide_primary(entity) != PRIMARY_RECYCLE
+                or action and self._blocked_reason()):
+            action = ""
         # Never over FINDINGS INSIDE. Those rows are separate findings that
         # this cleanup leaves alone — they are the *remain* side — so naming
         # the action above them would say the exact opposite of what happens.
-        action_header = ("" if is_items or (is_files and self._file_selection_active) else
-                         self._action_header(action) if action else "")
+        # And only where the list is that result: something named in a second
+        # list stays behind. Everywhere else it is what is inside, whatever
+        # button is under it, and the button's own line says what that does.
+        self._shows_split = bool(action and split is not None
+                                 and split.remain.rows
+                                 and keeps_something_inside(entity))
+        action_header = self._action_header(action) if self._shows_split else ""
         self._contents_title.setText(
             action_header if action_header else
+            tr("POTENTIALLY RECLAIMABLE") if is_items and self._generated else
             tr("FINDINGS INSIDE") if is_items else
             tr("FILES") if is_files else tr("CONTENTS"))
 
@@ -3502,7 +3765,7 @@ class _PreallocDetailPanel(QWidget):
         # folder they are in stays, so a root row would say the opposite of
         # what happens. removal_consequence() says as much in words.
         root_row = None
-        if action and not is_files and not is_items and entity.get("path"):
+        if self._shows_split and entity.get("path"):
             root_row = ContentRow(
                 label=entity.get("name") or os.path.basename(
                     str(entity.get("path", "")).rstrip("/\\")),
@@ -3535,8 +3798,8 @@ class _PreallocDetailPanel(QWidget):
             shown = [ContentRow(label=tr("Measuring contents…"))]
             hidden = 0
         else:
-            shown = (contents.rows if self._contents_expanded
-                     else contents.rows[:self._CONTENT_ROWS_SHOWN])
+            shown = contents.rows[:self._CONTENT_ROWS_SHOWN
+                                  + self._contents_pages * self._CONTENT_PAGE]
             hidden = len(contents.rows) - len(shown)
             # The residual is appended last and the cap takes from the end, so
             # the one row that closes the accounting is the first one dropped.
@@ -3565,35 +3828,59 @@ class _PreallocDetailPanel(QWidget):
         # PARTIAL goes with it: the sentence carries what the chip was
         # carrying alone.
         known = own_bytes(entity)
-        if root_row is not None and not is_items:
+        shrunk = (not is_files and not is_items and not contents.truncated
+                  and not contents.provisional and not measuring and known > 0
+                  and contents.total_bytes < known / 2)
+        # The button said 15.5 GB beside "133 MB there now".
+        self._there_now = ((entity.get("path", ""), contents.total_bytes)
+                           if shrunk else ("", 0))
+        self._sync_actions()
+        if shrunk:
+            if root_row is not None:
+                root_row.size_bytes = contents.total_bytes
+            meta = [tr("{size} there now, less than when scanned",
+                       size=_format_size(contents.total_bytes))]
+        elif root_row is not None and not is_items:
             # The size moved to the root row, beside the name of the thing it
             # is the size of. Repeating it here said one number twice and
             # still left the reader to work out what it was the size *of*.
             #
-            # The "Measuring more details…" line that used to live here is
-            # gone: the placeholder row below sits exactly where the
-            # breakdown will appear and says the same thing once.
+            meta = []
+        elif measuring:
+            # The placeholder row sits exactly where the breakdown will
+            # appear and says it once.
             meta = []
         elif contents.truncated and known > 0:
             meta = [tr("{measured} of {total} measured so far",
                        measured=_format_size(contents.total_bytes),
                        total=_format_size(known))]
         else:
-            meta = [_format_size(contents.total_bytes)]
+            # Said only where it differs from the figure in the facts above.
+            total = _format_size(contents.total_bytes)
+            meta = ([total] if is_files or is_items or contents.truncated
+                    or total != _format_size(known) else [])
             if contents.truncated:
                 meta.append(tr("PARTIAL"))
+        if contents.inside and not measuring:
+            # "1.0" alone was the whole list for gstreamer. The rows are from
+            # the folder that holds (nearly) everything, named here.
+            meta.append(tr("in {folder}", folder=contents.inside.replace("/", os.sep)))
         if is_files or is_items:
-            meta.insert(0, tr("{n} items", n=len(contents.rows)))
+            listed = contents.deeper + sum(not r.residual for r in contents.rows)
+            meta.insert(0, tr_count("{n} items", listed, singular="1 item", n=listed))
         if is_files and self._file_selection_active:
-            from app.models.deletion_scope import deletion_scope_bytes
             scope = {**entity, "cleanup_selected_paths": sorted(self._checked_files)}
             meta = [tr("{n} selected", n=len(self._checked_files)),
                     _format_size(deletion_scope_bytes(scope))]
         self._contents_meta.setText(" · ".join(meta))
+        self._contents_meta.setVisible(bool(meta))
         self._contents_meta.setToolTip(
             tr("Only part of this folder was measured, so the breakdown "
-               "covers what was reached.") if contents.truncated else "")
+               "covers what was reached.") if contents.truncated else
+            contents.inside.replace("/", os.sep))
 
+        # The files of a protected or kept item are listed, not offered.
+        tickable = is_files and not picked and finding_case.can_tick(entity)
         drawn = ([(root_row, 0)] if root_row is not None else []) +                 [(row, 1 if root_row is not None else 0) for row in shown]
         for index, (row, depth) in enumerate(drawn):
             if index < len(self._content_row_pool):
@@ -3608,37 +3895,52 @@ class _PreallocDetailPanel(QWidget):
             is_root = row is root_row
             is_placeholder = measuring and not is_root
             checked = (row.path in self._checked_files
-                       if is_files and not is_root and not is_placeholder
+                       if tickable and not is_root and not is_placeholder
                        else False)
             # No checkbox on an item: it is a finding in its own right, with
             # its own row and its own buttons one click away. Two ways to arm
             # one thing is how a screen starts disagreeing with itself. The
             # root is the row already selected, so it is not armable here
             # either.
-            widget.bind(row, selectable=(is_files and not is_root
+            widget.bind(row, selectable=(tickable and not is_root
                                          and not is_placeholder),
                         checked=checked,
                         # provisional blanks a zero size, which is what keeps
                         # the placeholder from reading as "0 B".
                         provisional=((contents.provisional or is_placeholder)
                                      and not is_root),
-                        drillable=is_items and not is_root and not is_placeholder,
-                        analysed=bool(self._analysed_cb
-                                      and row.path
-                                      and self._analysed_cb(row.path)),
+                        drillable=(is_items and not is_root and not is_placeholder
+                                   and not row.residual),
+                        askable=False, analysed=bool(self._analysed_cb
+                                      and row.key
+                                      and self._analysed_cb(row.key)),
                         indent=depth, strong=is_root)
             widget.setVisible(True)
         for spare in self._content_row_pool[len(drawn):]:
             spare.setVisible(False)
 
         self._render_remain(split)
+        # The card's own heading already says "What will happen" or "What's
+        # inside". This one speaks only where it adds something: which list
+        # this is, or which of two branches.
+        self._contents_title.setVisible(is_items or is_files or bool(action_header))
 
-        self._btn_contents_more.setVisible(bool(hidden) or self._contents_expanded)
+        # As drawn: a row may have been added to those that were measured.
+        self._contents_hidden = hidden
+        self._btn_contents_more.setVisible(bool(hidden or self._contents_pages))
         self._btn_contents_more.setText(
-            tr("Show less") if self._contents_expanded
-            else tr("+{n} more", n=hidden))
+            tr("+{n} more", n=hidden) if hidden else tr("Show less"))
 
-        consequence = removal_consequence(self._current_entity, contents)
+        consequence = (removal_consequence(entity, self._contents)
+                       if picked and self._contents and entity.get("cloud_sync_provider")
+                       else "" if is_files and not tickable
+                       else removal_consequence(entity, contents))
+        if (is_items and entity.get("entity_type") == "dev_workspace"
+                and own_bytes(entity) > 0):
+            # Real: 381 GB in the header above a list of 38 GB.
+            consequence = tr(
+                "{size} more is in files that belong to none of these. Open the "
+                "folder in Explorer to see them.", size=_format_size(own_bytes(entity)))
         self._consequence_lbl.setText(consequence)
         self._consequence_lbl.setVisible(bool(consequence))
         self._apply_contents_style()
@@ -3673,13 +3975,8 @@ class _PreallocDetailPanel(QWidget):
         return all(_path_key(row.path) in above for row in named)
 
     def _apply_contents_style(self):
-        p = get_palette()
-        self._contents_meta.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {p.get('text_faint', '#57685e')};")
-        self._consequence_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; "
-            f"color: {p.get('text_dim', '#8a9b8f')};")
+        self._contents_meta.setStyleSheet(text_qss("sub"))
+        self._consequence_lbl.setStyleSheet(text_qss("note"))
         for widget in self._content_row_pool:
             if not widget.isHidden():
                 widget.apply_style()
@@ -3701,7 +3998,8 @@ class _PreallocDetailPanel(QWidget):
         super().closeEvent(event)
 
     def _on_contents_more(self):
-        self._contents_expanded = not self._contents_expanded
+        """A page more, or back to the first few once everything is listed."""
+        self._contents_pages = self._contents_pages + 1 if self._contents_hidden else 0
         self._render_contents()
 
     def _on_content_toggled(self, path: str, checked: bool):
@@ -3710,7 +4008,8 @@ class _PreallocDetailPanel(QWidget):
         Only a collection of independently removable files gets boxes; the
         components of one folder go with it whether or not anyone ticks them.
         """
-        if path not in (self._current_entity.get("removable_file_paths") or []):
+        if (path not in (self._current_entity.get("removable_file_paths") or [])
+                or not finding_case.can_tick(self._current_entity)):
             return
         self._file_selection_active = True
         if checked:
@@ -3718,24 +4017,24 @@ class _PreallocDetailPanel(QWidget):
         else:
             self._checked_files.discard(path)
         self.file_selection_changed.emit(self._current_entity, sorted(self._checked_files))
-        self._btn_recycle.setEnabled(bool(self._checked_files))
         self._render_contents()
+        self._sync_actions()
 
     def set_file_selection(self, paths):
         """Mirror model selection without turning an empty subset into a folder."""
         self._file_selection_active = paths is not None
         self._checked_files = set(paths or [])
-        self._btn_recycle.setEnabled(paths is None or bool(paths))
         self._render_contents()
+        self._sync_actions()
 
-    def _on_content_clicked(self, path: str):
-        """Drilling into an item. Nothing else - see _on_content_ask."""
-        if not path:
-            return
-        from app.models.entity_contents import MODE_ITEMS
-        if self._contents is not None and self._contents.mode == MODE_ITEMS:
-            if self._drill_cb:
-                self._drill_cb(path)
+    def _on_content_clicked(self, key: str):
+        """Drilling into an item. Nothing else - see _on_content_ask.
+
+        Only findings have a key, so a measured folder can never get here, and
+        a finding named under one opens like any other.
+        """
+        if key and self._drill_cb:
+            self._drill_cb(key)
 
     def _on_content_ask(self, path: str):
         """The row's Ask AI button. Never a bare click on the row.
@@ -3787,171 +4086,32 @@ class _PreallocDetailPanel(QWidget):
         self._crumb_btn.setVisible(True)
 
     def _apply_block_styles(self):
-        """Quiet workstation styling for the inspector sections.
-
-        A card where a card groups something, and none where it does not. The
-        two lists — what the selected thing is made of, and where its copies
-        are — are nested tables inside a column of prose, and a box is what
-        stops them merging into the lines above and below them. The reasoning
-        block is prose itself, so it is drawn as prose: a heading and its text,
-        with space doing the separating, exactly like DETECTED AS and REMOVAL
-        METHOD, which were never boxed and always read correctly.
-
-        This is one rectangle deep now, not three. The panes above and below no
-        longer carry borders of their own — the inspector shell draws the one
-        card, and these sit inside it.
-        """
-        p = get_palette()
-        border = p.get("border", "#213028")
-        self._ai_frame.setStyleSheet(
-            "QFrame#ReasoningBlock { background: transparent; border: none; }"
-        )
-        if self._ai_frame.layout():
-            self._ai_frame.layout().setContentsMargins(0, 4, 0, 4)
-        self._dup_section.setStyleSheet(
-            f"QFrame#DuplicateLocationsBlock {{ background: transparent; "
-            f"border: 1px solid {border}; border-radius: 2px; }}"
-        )
-        if self._dup_section.layout():
-            self._dup_section.layout().setContentsMargins(10, 9, 10, 9)
-        self._name_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 15px; font-weight: bold; color: {p.get('text', '#d6e2da')};"
-        )
-        # The identity block: one bright line (what kind of thing), two quiet
-        # ones (where, how big). No repeated column headings.
-        self._kind_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; "
-            f"color: {p.get('text_dim', '#8a9b8f')};"
-        )
-        for lbl in (self._path_lbl, self._scale_lbl):
-            lbl.setStyleSheet(
-                f"font-family: 'JetBrains Mono'; font-size: 11px; "
-                f"color: {p.get('text_faint', '#57685e')};"
-            )
-        self._contents_section.setStyleSheet(
-            f"QFrame#ContentsBlock {{ background: transparent; "
-            f"border: 1px solid {border}; border-radius: 2px; }}"
-        )
-        if self._contents_section.layout():
-            self._contents_section.layout().setContentsMargins(10, 9, 10, 9)
-        # A rung above CONTENTS and well below the findings list: the brighter
-        # of the two borders, because every row in here is a decision with its
-        # own checkbox and its own risk, and the reader has to see at a glance
-        # that this list is not the passive one.
-        self._parts_section.setStyleSheet(
-            f"QFrame#PartsBlock {{ background: transparent; "
-            f"border: 1px solid {p.get('border_alt', '#2b3d33')}; "
-            f"border-radius: 2px; }}"
-        )
-        if self._parts_section.layout():
-            self._parts_section.layout().setContentsMargins(10, 9, 10, 9)
-        self._parts_meta.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {p.get('text_dim', '#8a9b8f')};")
+        """Dress every part from the shared set in app.widgets.detail."""
+        for card in (self._ai_frame, self._action_card):
+            card.restyle()
+        for label, role in (
+                (self._name_lbl, "title"), (self._bottom_lbl, "bottom"),
+                (self._kind_lbl, "kind"),
+                (self._path_lbl, "path"), (self._scale_lbl, "caption"),
+                (self._rec_text_lbl, "reason"), (self._rec_evidence_lbl, "advice"),
+                (self._scope_lbl, "note"),
+                (self._contents_title, "sub"), (self._remain_title, "sub"),
+                (self._parts_title, "sub"),
+                (self._parts_meta, "sub"), (self._remain_meta, "sub"),
+                (self._dup_meta, "sub"), (self._why_author, "caption")):
+            label.setStyleSheet(text_qss(role))
+        self._verdict_line.restyle()
+        self._dup_text.setStyleSheet(f"QTextEdit {{ {text_qss('caption')} }}")
         self._apply_contents_style()
-        self._ai_content_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 12px; color: {p.get('text', '#d6e2da')};"
-        )
-        self._ai_text.setStyleSheet(
-            f"QTextEdit {{ background: transparent; border: none; padding: 0; "
-            f"font-family: 'JetBrains Mono'; font-size: 12px; color: {p.get('text', '#d6e2da')}; }}"
-        )
-        self._dup_meta.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; color: {p.get('text_dim', '#8a9b8f')};"
-        )
-        self._dup_text.setStyleSheet(
-            f"QTextEdit {{ background: transparent; border: none; padding: 0; "
-            f"font-family: 'JetBrains Mono'; font-size: 11px; color: {p.get('text', '#d6e2da')}; }}"
-        )
-        self._btn_recycle.setStyleSheet(
-            f"font-size: 11px; padding: 6px 10px; "
-            f"color: {p.get('bg_deep', '#080d0a')}; "
-            f"background: {p.get('accent', '#7cc596')}; "
-            f"border: 1px solid {p.get('accent', '#7cc596')}; border-radius: 2px;"
-        )
-        # _finding_rgba, not a hex alpha suffix: "#d8b46a" + "88" is an
-        # eight-digit hex and Qt reads those as #AARRGGBB, so the border was
-        # drawn in a rotated colour rather than a faded review gold. 136 is the
-        # 0x88 it meant. Third site of this bug, after Analyze's stage chips
-        # and History's badges — and this file already had the helper.
-        self._btn_uninstall.setStyleSheet(
-            f"font-size: 11px; padding: 5px 10px; "
-            f"color: {p.get('review', '#d8b46a')}; "
-            f"background: transparent; "
-            f"border: 1px solid {_finding_rgba(p.get('review', '#d8b46a'), 136)}; "
-            "border-radius: 2px;"
-        )
-        utility_style = (
-            "QPushButton#SecondaryAction { "
-            f"font-size: 11px; padding: 5px 10px; "
-            f"color: {p.get('text', '#d6e2da')}; "
-            f"background: {p.get('panel_alt', '#18241e')}; "
-            f"border: 1px solid {p.get('border_alt', '#2b3d33')}; "
-            "border-radius: 2px; } "
-            "QPushButton#SecondaryAction:hover { "
-            f"background: {p.get('panel_hover', '#1d2c25')}; "
-            f"border-color: {p.get('border_hover', '#3a5648')}; }} "
-            "QPushButton#SecondaryAction:disabled { "
-            f"color: {p.get('text_faint', '#57685e')}; "
-            f"background: {p.get('bg_deep', '#080d0a')}; "
-            f"border-color: {p.get('border', '#213028')}; }}"
-        )
-        self._btn_open.setStyleSheet(utility_style)
-        self._btn_copy.setStyleSheet(utility_style)
-        # Keep was left out, so it alone kept the base #SecondaryAction rule:
-        # a larger font and 7px/14px padding against the other two at 11px and
-        # 5px/10px. Same object name, same row, different button — which is
-        # what made it read as a label sitting between two controls.
-        self._btn_keep.setStyleSheet(utility_style)
-        self._apply_recommendation_card_style(self._current_recommendation_accent)
-
-    def _apply_recommendation_card_style(self, accent: str):
-        p = get_palette()
-        border = _finding_rgba(accent, 130)
-        self._recommendation_frame.setStyleSheet(
-            "QFrame#FindingRecommendationSection { background: transparent; border: none; }"
-        )
-        self._rec_status_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {accent}; padding: 1px 6px; border: 1px solid {border}; "
-            "border-radius: 2px; background: transparent;"
-        )
-        self._detected_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 12px; "
-            f"color: {p.get('text', '#d6e2da')};"
-        )
-        self._rec_text_lbl.setStyleSheet(
-            f"font-size: 12px; font-weight: 650; color: {p.get('text', '#d6e2da')};"
-        )
-        self._rec_evidence_lbl.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 10px; "
-            f"color: {p.get('text_dim', '#8a9b8f')};"
-        )
-
-    def _style_open_as_primary(self, primary: bool):
-        """Promote 'Open in Explorer' to the prominent action when no
-        whole-folder delete is offered (content containers)."""
-        p = get_palette()
-        if primary:
-            self._btn_open.setStyleSheet(
-                "QPushButton { "
-                f"font-size: 11px; padding: 6px 10px; "
-                f"color: {p.get('bg_deep', '#080d0a')}; "
-                f"background: {p.get('accent', '#7cc596')}; "
-                f"border: 1px solid {p.get('accent', '#7cc596')}; border-radius: 2px; }}"
-            )
-        else:
-            self._btn_open.setStyleSheet(
-                "QPushButton#SecondaryAction { "
-                f"font-size: 11px; padding: 5px 10px; "
-                f"color: {p.get('text', '#d6e2da')}; "
-                f"background: {p.get('panel_alt', '#18241e')}; "
-                f"border: 1px solid {p.get('border_alt', '#2b3d33')}; "
-                "border-radius: 2px; } "
-                "QPushButton#SecondaryAction:hover { "
-                f"background: {p.get('panel_hover', '#1d2c25')}; "
-                f"border-color: {p.get('border_hover', '#3a5648')}; }}"
-            )
+        self._answers.restyle()
+        style_button(self._btn_primary, "main")
+        style_button(self._btn_uninstall, "main")
+        style_button(self._btn_recycle,
+                     "main" if self._primary == PRIMARY_RECYCLE else "danger")
+        for button in (self._btn_open, self._btn_copy, self._btn_keep,
+                       self._crumb_btn, self._btn_contents_more,
+                       self._btn_parts_more, self._btn_select_parts):
+            style_button(button, "small")
 
     def changeEvent(self, event):
         from PySide6.QtCore import QEvent
@@ -3965,12 +4125,24 @@ class _PreallocDetailPanel(QWidget):
     def populate(self, entity: dict):
         """Update all widgets in-place for the given entity dict."""
         path = entity.get("path", "")
+        generated = (generated_parts(entity, self._entities_cb())
+                     if entity.get("entity_type") == "dev_project"
+                     and self._entities_cb else [])
         signature = (
-            path,
+            item_key(entity),
+            bool(entity.get("parts_review")),
+            tuple(part.get("path", "") for part in generated),
+            self._blocked_reason(),
             normalize_risk(entity.get("risk", "Review")),
             entity.get("ai_status", "none"),
             entity.get("ai_explanation", ""),
+            entity.get("ai_advice", ""),
             entity.get("ai_error", ""),
+            str(entity.get("ai_detailed") or ""),
+            entity.get("uninstall_string", ""),
+            # A group is its parts, so it has changed when they have.
+            tuple((p.get("path", ""), p.get("risk", ""), _entity_actionability(p))
+                  for p in entity.get("group_parts") or []),
             entity.get("recommendation", ""),
             entity.get("dup_reclaimable", 0),
             tuple(entity.get("removable_duplicate_paths") or []),
@@ -3990,35 +4162,25 @@ class _PreallocDetailPanel(QWidget):
         )
         if path and signature == self._current_signature:
             return
-        if (path, entity.get("entity_type")) != (
-                self._current_path, self._current_entity.get("entity_type")):
+        if item_key(entity) != item_key(self._current_entity):
             self._checked_files.clear()
             self._file_selection_active = False
         self._current_path = path
         self._current_entity = dict(entity)
         self._current_signature = signature
-        self._ai_has_long_reasoning = False
+        # Read before the contents, whose heading depends on both.
+        self._generated = generated
+        self._bin_outlook = (bin_outlook(entity)
+                             if self._destructive_action(entity) in ("recycle", "folder")
+                             else BinOutlook())
 
         name = entity.get("name", "Unknown")
-        size = entity.get("size", "—")
-        category = entity.get("category", "—")
         risk = normalize_risk(entity.get("risk", "Review"))
         self._current_risk = risk
-        file_count = entity.get("file_count", 0)
-        folder_count = entity.get("folder_count", 0)
-        item_count = file_count + folder_count
-        ai_status = entity.get("ai_status", "none")
-        ai_explanation = entity.get("ai_explanation", "")
-        ai_recommendation = entity.get("recommendation", "")
-        self._current_recommendation = ai_recommendation
-        semantic_label = entity.get("entity_type_label", entity.get("semantic_label", ""))
-        owner_confidence = entity.get("owner_confidence", "none")
-        activity_text = _entity_activity_text(entity)
-        importance_text = _entity_importance_text(entity)
-        contains_text = _entity_contains_text(entity)
+        self._activity_lbl_text = _entity_activity_text(entity)
         is_duplicate = entity.get("entity_type") == "duplicate_group"
-        if is_duplicate:
-            self._current_recommendation = _duplicate_recommendation(entity)
+        self._current_recommendation = (_duplicate_recommendation(entity) if is_duplicate
+                                        else entity.get("recommendation", ""))
 
         # Header
         self._name_lbl.setText(_duplicate_title(entity) if is_duplicate else name)
@@ -4028,35 +4190,19 @@ class _PreallocDetailPanel(QWidget):
         # second button and the button read as a label. The row above the
         # inspector says the same thing, because two badges disagreeing about
         # one path is what makes a screen untrustworthy.
-        if is_kept(path):
+        if entity.get("gone"):
+            self._risk_badge.set_badge(_gone_badge(entity).upper(), "locked")
+        elif is_kept(path):
             self._risk_badge.set_badge(tr("Kept").upper(), "locked")
         else:
             self._risk_badge.set_badge(tr(risk).upper(), _status_variant(risk))
 
-        _pal = get_palette()
-        _ai_safe  = _pal.get("safe",       "#7aa88a")
-        _ai_warn  = _pal.get("review",     "#c7a66c")
-        _ai_risk  = _pal.get("risk",       "#c67a69")
-        _ai_idle  = _pal.get("text_faint", "#57685e")
-        _ai_map = {
-            # U+25D4, not U+25D0 — see _AI_SYMBOL in findings_table_model.
-            "ready": ("✓ AI", _ai_safe), "done":      ("✓ AI", _ai_safe),
-            "pending": ("◔ AI", _ai_warn), "analyzing": ("◔ AI", _ai_warn), "stopping": ("◔ AI", _ai_warn),
-            "failed": ("✗ AI", _ai_risk), "error":     ("✗ AI", _ai_risk),
-            "none": ("— AI", _ai_idle), "disabled": ("⊘ AI", _ai_idle),
-        }
-        ai_txt, ai_col = _ai_map.get(ai_status, ("—", _ai_idle))
-        self._ai_badge.setText(ai_txt)
-        self._ai_badge.setStyleSheet(
-            f"font-family: 'JetBrains Mono'; font-size: 11px; color: {ai_col};"
-        )
+        self._risk_badge.setToolTip(
+            "" if entity.get("gone") else
+            verdict_help("Kept" if is_kept(path) else risk))
 
         # ── Identity: what is this? ──────────────────────────────
-        # The category is the screen the user is already standing on, so it is
-        # only worth a line when the entity disagrees with it.
-        # The same words as DETECTED AS below. They read "Archive Files"
-        # here and "Archives" there — two names for one thing, two lines
-        # apart. The confidence has its own row now and is not repeated.
+        # The one place the type is named.
         kind = _detected_as_text(entity)
         self._kind_lbl.setText(kind)
         self._kind_lbl.setVisible(bool(kind))
@@ -4065,168 +4211,23 @@ class _PreallocDetailPanel(QWidget):
             _norm_path(_duplicate_path_preview(entity)) if is_duplicate
             else (_norm_path(path) if path else "—"))
 
-        self._scale_lbl.setText(_entity_scale_text(entity))
-        self._activity_lbl_text = activity_text
+        scale = _entity_scale_text(entity)
+        self._scale_lbl.setText(scale)
+        self._scale_lbl.setVisible(bool(scale))
 
-        rec_status, rec_text, rec_evidence, rec_accent = _finding_recommendation(entity)
-        self._current_recommendation_accent = rec_accent
-        self._detected_lbl.setText(_detected_as_text(entity))
-        self._rec_status_lbl.setText(_detection_confidence_text(entity))
-        self._rec_text_lbl.setText(_removal_method_text(entity))
-        # The old "Recommendation: …" prose becomes the reason line under the
-        # method, which is where the evidence for it belongs.
-        self._rec_evidence_lbl.setText(rec_evidence or rec_text)
-        self._apply_recommendation_card_style(rec_accent)
+        caption = _verdict_caption(entity)
+        self._rec_status_lbl.setText(caption)
+        self._rec_status_lbl.setVisible(bool(caption))
+        why, meaning = _why_lines(entity)
+        self._rec_text_lbl.setText(why)
+        self._rec_evidence_lbl.setText(meaning)
+        self._rec_evidence_lbl.setVisible(bool(meaning))
 
         # ── Contents: what exactly will be removed? ────────────────
         self._populate_contents(entity)
-
-        # ── Reasoning section ─────────────────────────────────────────
-        # Duplicates always carry a plain-language explanation (rule-based)
-        # when the model hasn't produced its own prose, so the panel reads as
-        # reasoning rather than a second copy of the path list.
-        has_ai_prose = ai_status in ("ready", "done") and bool(ai_explanation)
-        is_container = (_is_content_container(entity)
-                        and ai_status not in ("failed", "error", "cancelled"))
-        # On-demand: offer "Ask AI" when this item has no answer yet (or failed)
-        # and an explainer is wired. This lets the user get reasoning for a
-        # single item even if the bulk AI pass never ran.
-        # Offered whether or not an answer exists: with one it regenerates,
-        # which is the only way to get a different reading after switching
-        # models or changing tone. It used to disappear the moment an answer
-        # arrived, so the one point at which re-asking becomes useful was the
-        # point the control went away.
-        can_ask_ai = (
-            self._ask_ai_cb is not None
-            and ai_status not in ("pending", "analyzing")
-        )
-        ask_again = can_ask_ai and has_ai_prose
-        show_ai = (
-            bool(ai_explanation or ai_status in ("pending", "analyzing", "stopping",
-                                                  "failed", "error"))
-            or is_duplicate
-            or is_container
-            or can_ask_ai
-        )
-        self._ai_section.setVisible(show_ai)
-        self._ai_ask_btn.setText(tr("Ask again") if ask_again else tr("Ask AI"))
-        self._ai_ask_btn.setToolTip(
-            tr("Generate a new explanation and replace the saved one")
-            if ask_again else "")
-        self._ai_ask_btn.setVisible(can_ask_ai)
-        self._ai_ask_btn.setEnabled(True)
-        if show_ai:
-            # Quiet, integrated reasoning block — no accent glow.
-            self._apply_block_styles()
-            if ai_status in ("pending", "analyzing", "stopping"):
-                self._ai_has_long_reasoning = False
-                # Waiting its turn, being answered, or being stopped: three
-                # different things to wait for.
-                self._ai_state_badge.setText(
-                    tr("Analyzing") if ai_status == "analyzing"
-                    else tr("Stopping") if ai_status == "stopping" else tr("Queued"))
-                self._ai_state_badge.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('review', '#d8b46a')};"
-                )
-                self._ai_content_lbl.setText(
-                    tr("Stopping… waiting for the AI server to finish the request it is "
-                       "already working on.") if ai_status == "stopping"
-                    else tr("Reasoning will appear when analysis finishes."))
-                self._ai_content_lbl.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                    f"color: {get_palette().get('review', '#d8b46a')};"
-                )
-                self._apply_ai_reasoning_visibility()
-            elif has_ai_prose:
-                self._ai_has_long_reasoning = True
-                # Signpost the language so a Ukrainian explanation under an
-                # English UI reads as intentional, not a glitch.
-                ai_lang = (entity.get("ai_language") or "").strip()
-                # "Available" described whether text existed, not who wrote
-                # it — the one thing a reader needs in order to weigh it. The
-                # rule-based blocks below said "Summary" in the same style, so
-                # a model's guess and Podbye's own reasoning were
-                # indistinguishable at a glance.
-                self._ai_state_badge.setText(
-                    tr("AI answer · {lang}").format(lang=ai_lang) if ai_lang
-                    # Older sessions stored the prose but predate ai_language.
-                    # Preserve that evidence verbatim; a generic "AI answer"
-                    # would make it look as though it followed today's answer
-                    # language setting when it may not have.
-                    else tr("AI answer · original language unknown")
-                )
-                self._ai_state_badge.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-                )
-                self._ai_text.setPlainText(ai_explanation)
-                self._apply_ai_reasoning_visibility()
-            elif is_duplicate and ai_status not in ("failed", "error", "cancelled"):
-                # Rule-based duplicate explanation in place of AI prose.
-                self._ai_has_long_reasoning = False
-                self._ai_state_badge.setText(tr("Podbye's summary"))
-                self._ai_state_badge.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-                )
-                self._ai_content_lbl.setText(_duplicate_explanation(entity))
-                self._ai_content_lbl.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                    f"color: {get_palette().get('text', '#d6e2da')};"
-                )
-                self._apply_ai_reasoning_visibility()
-            elif is_container:
-                # Rule-based help for personal/mixed containers — what it holds
-                # and how to reclaim space without deleting the whole folder.
-                self._ai_has_long_reasoning = False
-                self._ai_state_badge.setText(tr("Podbye's summary"))
-                self._ai_state_badge.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-                )
-                self._ai_content_lbl.setText(_container_explanation(entity))
-                self._ai_content_lbl.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                    f"color: {get_palette().get('text', '#d6e2da')};"
-                )
-                self._apply_ai_reasoning_visibility()
-            elif ai_status in ("failed", "error", "cancelled"):
-                self._ai_has_long_reasoning = False
-                self._ai_state_badge.setText(tr("Stopped") if ai_status == "cancelled"
-                                             else tr("Unavailable"))
-                self._ai_state_badge.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('risk', '#d68a78')};"
-                )
-                from app.services.ai_explainer import explain_ai_error
-                ai_error = entity.get("ai_error", "") or tr("Unknown error")
-                self._ai_content_lbl.setText(tr("Analysis was cancelled.")
-                    if ai_status == "cancelled" else explain_ai_error(ai_error))
-                self._ai_content_lbl.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                    f"color: {get_palette().get('risk', '#d68a78')}; "
-                )
-                self._apply_ai_reasoning_visibility()
-            elif can_ask_ai:
-                # No reasoning yet — invite the user to ask about this item.
-                self._ai_has_long_reasoning = False
-                self._ai_state_badge.setText(tr("Not analyzed"))
-                self._ai_state_badge.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_dim', '#8a9b8f')};"
-                )
-                self._ai_content_lbl.setText(
-                    tr("No AI reasoning yet — click Ask AI to explain this item.")
-                )
-                self._ai_content_lbl.setStyleSheet(
-                    f"font-family: 'JetBrains Mono'; font-size: 12px; "
-                    f"color: {get_palette().get('text_dim', '#8a9b8f')};"
-                )
-                self._apply_ai_reasoning_visibility()
-            else:
-                self._ai_state_badge.setText("")
-                self._ai_body.setVisible(False)
-        else:
-            self._ai_state_badge.setText("")
-            self._ai_body.setVisible(False)
+        self._show_answers()
 
         if is_duplicate:
-            self._dup_title.setText(tr("DUPLICATE COPIES"))
             locations = _duplicate_locations(entity)
             self._dup_meta.setText(tr("// {n} copies",
                                       n=len(locations) or _duplicate_copy_count(entity)))
@@ -4239,75 +4240,19 @@ class _PreallocDetailPanel(QWidget):
         self._apply_block_styles()
 
         # Buttons — actionability decides which destructive action is even
-        # offered. Content containers (personal/mixed) never expose a
-        # whole-folder Recycle; Open in Explorer becomes the primary action.
+        # offered; _sync_actions decides which button leads.
         has_path = bool(path and path != "—")
-        is_app = _is_application_action_target(entity)
-        has_uninstaller = _has_uninstaller(entity)
         actionability = _entity_actionability(entity)
-        # A group stands for its parts, and its path is the folder they happen
-        # to share — for Discord's four npm folders that is the whole Discord
-        # installation, hundreds of megabytes of application under a header
-        # reading "4 MB". Nothing here may act on that path. Removal is what
-        # the parts' own checkboxes are for, and the parts are on screen.
         is_group = bool(entity.get("is_group"))
-        allow_recycle = (
-            has_path and self._recycle_cb is not None
-            and not is_group
-            and actionability not in ("protected", "kept")
-        )
-        # For an application, Deep Uninstall (the app's own uninstaller) is the
-        # correct removal — recycling the install tree leaves registry/state
-        # behind. So when a real uninstaller exists, it's the ONLY destructive
-        # action; recycle is offered only as a fallback when none is registered.
-        if is_app and has_uninstaller:
-            allow_recycle = False
-        # A workspace is not one thing to delete, and Podbye already says so:
-        # _retype_workspaces reclassifies "a folder that holds several
-        # separate projects rather than being one", and the assessment on
-        # screen reads "It is not one thing to delete — open the projects
-        # inside and decide about each of them". A full-width primary button
-        # offering to recycle 255 GB of someone's source code contradicted
-        # every other thing the panel said about it. The projects inside are
-        # each their own finding, with their own button.
-        is_workspace = entity.get("entity_type") == "dev_workspace"
-        if is_workspace:
-            allow_recycle = False
-        # Asserted rather than recomputed: _destructive_action is what the
-        # contents section reads, and the two must never part company.
-        assert allow_recycle == (self._destructive_action(entity) == "recycle")
-        self._btn_recycle.setVisible(allow_recycle)
-        self._btn_recycle.setEnabled(allow_recycle)
-        self._state_workspace_note(is_workspace)
-        self._state_scope(entity, allow_recycle)
-        # Only offer Deep Uninstall when an uninstaller actually exists. Plenty
-        # of Program Files folders (WSL, gstreamer, Fortinet, vendor
-        # components…) register no uninstall command.
-        #
-        # This used to stay visible-but-disabled, carrying the reason in a
-        # tooltip. Reported as confusing, and rightly: a tooltip is invisible
-        # until you hover and unreachable from the keyboard, so what the user
-        # actually sees is a button for an action the app cannot perform. Don't
-        # offer the affordance unless it works — recycle stays available as the
-        # fallback, because allow_recycle is only suppressed when a real
-        # uninstaller exists.
-        can_uninstall = (is_app and has_uninstaller
-                         and actionability != "kept"
-                         and self._uninstall_cb is not None)
-        self._btn_uninstall.setVisible(can_uninstall)
-        self._btn_uninstall.setEnabled(can_uninstall)
-        self._btn_open.setEnabled(has_path)
+        destructive = self._destructive_action(entity)
+        self._state_scope(entity, destructive in ("recycle", "folder"))
+        self._btn_open.setEnabled(has_path and entity.get("gone") not in (MISSING, OFFLINE))
         self._btn_copy.setEnabled(has_path)
 
-        # Protected is Podbye's refusal, Keep is the user's; neither can be
-        # armed. The checked state itself comes from the model, through
-        # set_armed().
-        # A group has no row of its own to arm — its parts each have one, and
-        # they are listed directly above with their own boxes.
-        armable = (has_path and not is_group
-                   and actionability not in ("protected", "kept"))
-        self._check_btn.setEnabled(armable)
-        self._check_btn.setVisible(armable)
+        # The checked state itself comes from the model, through set_armed().
+        self._tickable = has_path and not is_group and finding_case.can_tick(entity)
+        self._check_btn.setEnabled(self._tickable)
+        self._check_btn.setVisible(self._tickable)
 
         # Keep: offered on anything with a real path that is not already
         # protected by Podbye, and never on a group, whose path names one of
@@ -4315,19 +4260,18 @@ class _PreallocDetailPanel(QWidget):
         # back out, so it says so.
         kept_now = actionability == "kept"
         can_offer = (self._keep_cb is not None and has_path and not is_group
-                     and actionability != "protected"
+                     and actionability not in ("protected", "missing")
                      and (kept_now or can_keep(path)))
         self._btn_keep.setVisible(can_offer)
         # "Remove from Keep" names the list it acts on. "Stop keeping" read as
         # an instruction to the user rather than a description of the button.
-        self._btn_keep.setText(tr("Remove from Keep") if kept_now else tr("Keep"))
+        self._btn_keep.setText(tr("Remove from Keep") if kept_now
+                               else tr("Keep · never clean up"))
         self._btn_keep.setToolTip(
             tr("Podbye will offer this for cleanup again")
             if kept_now else
             tr("Never select or delete this, in this or any later scan"))
-        # When no whole-folder delete is offered, make Open the prominent action.
-        self._style_open_as_primary(is_container and not allow_recycle and not is_app)
-
+        self._sync_actions()
 
 
 class RightSidebar(QFrame):
@@ -4347,6 +4291,12 @@ class RightSidebar(QFrame):
         entities_cb: Callable | None = None,
         drill_cb: Callable | None = None,
         back_cb: Callable | None = None,
+        review_parts_cb: Callable | None = None,
+        recycle_parts_cb: Callable | None = None,
+        windows_apps_cb: Callable | None = None,
+        open_bin_cb: Callable | None = None,
+        whole_scan_cb: Callable | None = None,
+        blocked_cb: Callable | None = None,
         scrolls: bool = True,
         parent=None,
     ):
@@ -4367,14 +4317,22 @@ class RightSidebar(QFrame):
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
-        title = QLabel(tr("SELECTED ITEM"))
-        apply_tactical_label(title, font_size=8, letter_spacing=1)
+        # The same style as the list's title beside it: they are one level.
+        # Not "selected": in this screen that word means ticked for cleanup, and
+        # what is merely open is not.
+        title = QLabel(tr("DETAILS"))
+        apply_tactical_label(title, font_size=9, letter_spacing=2)
         hdr.addWidget(title)
-        self._meta = QLabel(tr("// details"))
+        self._meta = ElidedLabel("")
         self._meta.setObjectName("Muted")
         self._meta.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 9px;")
-        hdr.addWidget(self._meta)
-        hdr.addStretch()
+        hdr.addWidget(self._meta, stretch=1)
+        self._jump = QPushButton(tr("Actions") + " ↓")
+        self._jump.setObjectName("Subtle")
+        self._jump.setStyleSheet("font-size: 11px; padding: 2px 6px;")
+        self._jump.clicked.connect(self._show_actions)
+        self._jump.hide()
+        hdr.addWidget(self._jump)
         layout.addLayout(hdr)
 
         self._sep = QFrame()
@@ -4414,10 +4372,21 @@ class RightSidebar(QFrame):
             entities_cb=entities_cb,
             drill_cb=drill_cb,
             back_cb=back_cb,
+            review_parts_cb=review_parts_cb,
+            recycle_parts_cb=recycle_parts_cb,
+            windows_apps_cb=windows_apps_cb,
+            open_bin_cb=open_bin_cb,
+            whole_scan_cb=whole_scan_cb,
+            blocked_cb=blocked_cb,
             compact=True,
         )
         style_container(self.detail_widget, "background: transparent; border: none;")
-        self.detail_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        # Preferred inside a scroll area, so it is as tall as its text needs at
+        # this width. Minimum took the size hint instead, which measures wrapped
+        # text at a narrow width: 815px for 741px of content.
+        self.detail_widget.setSizePolicy(
+            QSizePolicy.Expanding,
+            QSizePolicy.Preferred if scrolls else QSizePolicy.Minimum)
         # The page the stack shows when there is something to inspect: the
         # scroll area, or the panel itself when the scrolling is somebody
         # else's job.
@@ -4459,9 +4428,11 @@ class RightSidebar(QFrame):
                  parent_name: str = ""):
         self.detail_widget.populate(entity)
         self.detail_widget.set_trail(trail or [])
-        # Name the parent when there is one. "// selected" says this is the
-        # selection; "// part of Discord" says what it is a selection *in*,
-        # which is the sentence the pane was missing.
+        # An item with a row in the list is ticked on that row. Two boxes for
+        # one thing is one too many.
+        self.detail_widget._check_btn.setVisible(
+            self.detail_widget._tickable and bool(trail or parent_name))
+        # Name the parent when there is one: "// part of Discord".
         if parent_name:
             # Set only when this is a part of something and nothing has been
             # drilled into, so it outranks the generic "inside".
@@ -4469,14 +4440,23 @@ class RightSidebar(QFrame):
         elif trail:
             self._meta.setText(tr("// inside"))
         else:
-            self._meta.setText(tr("// selected"))
+            self._meta.setText("")
         self._stack.setCurrentWidget(self._content_page)
+        self._jump.setVisible(self._scroll is not None)
+
+    def _show_actions(self):
+        panel = self.detail_widget
+        target = (panel._choose_files if panel._choose_files.isVisible()
+                  else panel._recycle_step if panel._recycle_step.isVisible()
+                  else panel._btn_keep)
+        self._scroll.verticalScrollBar().setValue(target.mapTo(panel, target.rect().topLeft()).y())
 
     def clear(self):
+        self._jump.hide()
         self.detail_widget._current_path = ""
         self.detail_widget._current_entity = {}
         self.detail_widget._current_signature = ()
-        self._meta.setText(tr("// details"))
+        self._meta.setText("")
         self._stack.setCurrentWidget(self._empty)
 
 
@@ -4484,21 +4464,61 @@ class RightSidebar(QFrame):
 _FindingSelectionCheckBox = TacticalCheckBox
 
 
+class _ProgramCopiesHeader(QFrame):
+    """Opens the copies inside programs, and says why they have no checkbox."""
+
+    toggled = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 10, 2, 4)
+        lay.setSpacing(4)
+        self.button = QPushButton()
+        self.button.setCursor(Qt.PointingHandCursor)
+        self.button.clicked.connect(lambda _checked=False: self.toggled.emit())
+        lay.addWidget(self.button, alignment=Qt.AlignLeft)
+        self.count = WrapLabel()
+        self.note = WrapLabel(tr("Programs keep their own copies of libraries. Removing "
+                                 "one can stop a program from starting."))
+        lay.addWidget(self.count)
+        lay.addWidget(self.note)
+        theme_signaller().theme_changed.connect(self._restyle)
+        self._restyle()
+
+    def _restyle(self, *_):
+        style_button(self.button, "small")
+        self.count.setStyleSheet(text_qss("note"))
+        self.note.setStyleSheet(text_qss("note"))
+
+    def show_group(self, things: list, opened: bool, cap: int):
+        self.button.setText(("▾ " if opened else "▸ ")
+                            + tr("Copies inside apps and builds"))
+        n = sum(len(thing["parts"]) for thing in things)
+        text = tr_count("{n:,} groups · {size}", n, singular="{n} group · {size}", n=n,
+                        size=_format_size(sum(thing["size_bytes"] for thing in things)))
+        if opened and len(things) > cap:
+            text += " " + tr("// first {shown:,} shown — search or filter for the rest",
+                             shown=cap)
+        self.count.setText(text)
+
+
 class ThingRow(QFrame):
     """One *thing* in the left pane: an app, a folder, a group of both.
 
-    It carries no checkbox, and that is the whole point of the redesign. The
-    old list mixed rolled-up headers and plain rows, each with a box, and a
-    collapsed header could not say how much of what was under it was armed —
-    reported as "we are grouping up items and it can be unclear for the user
-    what exactly he is deleting". Here a thing is only ever a place to look;
-    arming happens in the right pane, on parts you can see.
+    Two states, drawn differently: *highlighted* is the one open on the right,
+    *ticked* is what cleanup would take. For a while the row had no box and
+    selecting meant opening each item and finding one beside its title, so the
+    list could not say how to select anything.
 
-    What it must always show is how much of itself is selected, so a thing can
-    never hide a decision the way the old header did.
+    An earlier box was removed because a collapsed group could not say how much
+    of what was under it was ticked. This one can: it shows a dash for some and
+    a tick for all, "2 of 31 selected" stands beside it, and ticking a group
+    opens it, so what was just selected is on screen.
     """
 
     clicked = Signal(str)          # thing key
+    tick_requested = Signal(str)   # thing key; the list decides what it means
 
     def __init__(self, thing: dict, parent=None):
         super().__init__(parent)
@@ -4515,8 +4535,18 @@ class ThingRow(QFrame):
         outer.setContentsMargins(12, 8, 12, 8)
         outer.setSpacing(10)
 
-        center = QVBoxLayout()
-        center.setSpacing(3)
+        self._check = _FindingSelectionCheckBox()
+        # Rows without one keep the space, so the names stay in one column.
+        policy = self._check.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self._check.setSizePolicy(policy)
+        self._check.clicked.connect(self._on_ticked)
+        outer.addWidget(self._check, alignment=Qt.AlignVCenter)
+
+        # Two lines. The name shares the first with the rating and the size,
+        # each in a column of its own; what is under it has the second.
+        lines = QVBoxLayout()
+        lines.setSpacing(3)
 
         title_row = QHBoxLayout()
         title_row.setSpacing(6)
@@ -4534,25 +4564,29 @@ class ThingRow(QFrame):
         self._lock_lbl.setFixedWidth(14)
         title_row.addWidget(self._lock_lbl, alignment=Qt.AlignVCenter)
         self._risk_badge = Badge(tr("Review"), "review")
-        title_row.addWidget(self._risk_badge, alignment=Qt.AlignVCenter)
-        center.addLayout(title_row)
+        # As wide as its word, like the badges in Startups. The column is as
+        # wide as the list's widest, see set_badge_width().
+        self._badge_col = QWidget()
+        badge_lay = QHBoxLayout(self._badge_col)
+        badge_lay.setContentsMargins(4, 0, 0, 0)
+        badge_lay.addWidget(self._risk_badge)
+        badge_lay.addStretch()
+        title_row.addWidget(self._badge_col, alignment=Qt.AlignVCenter)
+        self._size_lbl = QLabel("")
+        self._size_lbl.setStyleSheet(
+            "font-family: 'JetBrains Mono'; font-size: 12px; font-weight: 600;")
+        self._size_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._size_lbl.setMinimumWidth(66)
+        title_row.addWidget(self._size_lbl)
+        lines.addLayout(title_row)
 
         self._meta_lbl = ElidedLabel("")
         self._meta_lbl.setObjectName("Muted")
         self._meta_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 10px;")
-        center.addWidget(self._meta_lbl)
-        outer.addLayout(center, stretch=1)
-
-        right = QVBoxLayout()
-        right.setSpacing(2)
-        right.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
-        self._size_lbl = QLabel("")
-        self._size_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono'; font-size: 12px; font-weight: 600;")
-        self._size_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self._size_lbl.setMinimumWidth(78)
-        right.addWidget(self._size_lbl)
+        details = QHBoxLayout()
+        details.setSpacing(8)
+        details.addWidget(self._meta_lbl, stretch=1)
 
         # The armed count. Never hidden once anything in the thing is armed —
         # a thing that is partly selected has to say so on its own row.
@@ -4560,11 +4594,15 @@ class ThingRow(QFrame):
         self._armed_lbl.setStyleSheet(
             "font-family: 'JetBrains Mono'; font-size: 10px;")
         self._armed_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self._armed_lbl.setMinimumWidth(78)
-        right.addWidget(self._armed_lbl)
-        outer.addLayout(right)
+        details.addWidget(self._armed_lbl)
+        lines.addLayout(details)
+        outer.addLayout(lines, stretch=1)
 
         self.bind(thing)
+
+    def set_badge_width(self, width: int):
+        """Every row of a list gives the ratings the same room."""
+        self._badge_col.setFixedWidth(width + 4)
 
     # ── binding ───────────────────────────────────────────────────
 
@@ -4573,8 +4611,14 @@ class ThingRow(QFrame):
         self._thing = thing
         self._name_lbl.setText(thing.get("name") or tr("Unknown"))
         risk = normalize_risk(thing.get("risk", "Review"))
-        self._risk_badge.set_badge(tr(risk), _status_variant(risk))
+        parts = thing.get("parts") or []
+        if parts and all(part.get("gone") for part in parts):
+            self._risk_badge.set_badge(_gone_badge(parts[0]), "locked")
+        else:
+            self._risk_badge.set_badge(tr(risk), _status_variant(risk))
+            self._risk_badge.setToolTip(verdict_help(risk))
         self._meta_lbl.setText(thing.get("meta", ""))
+        self._meta_lbl.setToolTip(thing.get("more") or thing.get("meta", ""))
         self._size_lbl.setText(_format_size(thing.get("size_bytes", 0)))
         self.refresh_armed()
         self._apply_style()
@@ -4585,9 +4629,32 @@ class ThingRow(QFrame):
     def thing(self) -> dict:
         return self._thing
 
+    def _on_ticked(self, _checked: bool = False):
+        # Qt steps a three-state box through its states. What a click means
+        # here is decided by the list, and the box is then redrawn from it.
+        self.refresh_armed()
+        self.tick_requested.emit(self.key())
+
+    def _refresh_check(self, armed: int, tickable: int):
+        self._check.setVisible(tickable > 0)
+        partial = armed and (armed < tickable or self._thing.get("some_files"))
+        state = (Qt.Unchecked if not armed
+                 else Qt.PartiallyChecked if partial else Qt.Checked)
+        self._check.blockSignals(True)
+        self._check.setTristate(False)
+        self._check.setCheckState(state)
+        self._check.blockSignals(False)
+        name = self._thing.get("name", "")
+        self._check.setAccessibleName(name)
+        self._check.setToolTip(
+            tr("Include this in the cleanup selection") if tickable == 1 else
+            tr("Select every part that can be removed ({n})", n=tickable))
+        self._check.update()
+
     def refresh_armed(self):
         armed = int(self._thing.get("armed", 0) or 0)
         total = len(self._thing.get("parts") or [])
+        self._refresh_check(armed, len(self._thing.get("tickable") or []))
         kept = int(self._thing.get("kept", 0) or 0)
         p = get_palette()
         if armed and armed == total:
@@ -4677,6 +4744,12 @@ class ThingRow(QFrame):
         self.refresh_armed()
 
 
+def _gone_badge(entity: dict) -> str:
+    return (tr("One copy") if entity.get("gone") == LAST_COPY
+            else tr("Copies missing") if entity.get("gone") == KEEPER_GONE
+            else tr("Offline") if entity.get("gone") == OFFLINE else tr("Not found"))
+
+
 class PartRow(QFrame):
     """One selectable part in the right pane — the only place arming happens.
 
@@ -4753,7 +4826,9 @@ class PartRow(QFrame):
         self.setToolTip(_part_reason_text(entity))
 
         action = _entity_actionability(entity)
-        if action == "kept":
+        if action == "missing":
+            self._risk_badge.set_badge(_gone_badge(entity), "locked")
+        elif action == "kept":
             # "locked", not a risk colour: Keep is the user's own decision,
             # not a warning about the files. "Kept" because this reports what
             # is true of the path, not what pressing something would do.
@@ -4762,7 +4837,11 @@ class PartRow(QFrame):
             risk = normalize_risk(entity.get("risk", "Review"))
             self._risk_badge.set_badge(tr(risk), _status_variant(risk))
 
-        selectable = action not in ("protected", "kept")
+        selectable = finding_case.can_tick(entity)
+        policy = self._check_btn.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self._check_btn.setSizePolicy(policy)
+        self._check_btn.setVisible(selectable)
         self._check_btn.setEnabled(selectable)
         self._check_btn.blockSignals(True)
         self._check_btn.setChecked(bool(checked) and selectable)
@@ -4843,6 +4922,8 @@ def _group_risk(group: dict) -> str:
     entities = list(group.get("members") or [])
     if group.get("root") is not None:
         entities.append(group["root"])
+    # What is gone cannot make the rest any riskier.
+    entities = [e for e in entities if not e.get("gone")] or entities
     worst, worst_idx = "Safe", -1
     for e in entities:
         risk = normalize_risk(e.get("risk", "Review"))
@@ -4997,6 +5078,11 @@ class FolderTreeView(QFrame):
             self.entity_activated.emit(node.entity)
 
 
+# The list beside the panel: the least it gets, and what it leaves the panel.
+_LIST_MIN_WIDTH = 300
+_PANEL_NEEDS = 430
+
+
 class CategoryDetailView(QFrame):
     """Category drill-down using a calmer list with right-side inspection."""
 
@@ -5004,6 +5090,7 @@ class CategoryDetailView(QFrame):
     #: the dashboard and on to the shell, which is the only object that knows
     #: where Settings is.
     ai_settings_requested = Signal()
+    #: "Scan again" in the inspector, over results cleanup will not act on.
 
     def __init__(self, parent=None, on_back: Callable = None):
         super().__init__(parent)
@@ -5012,15 +5099,19 @@ class CategoryDetailView(QFrame):
         self.entities: list = []
         self._scan_state = None
         self._session_context = None
-        self._selected_path: str = ""
+        # Item keys, not paths: one folder can be listed as several items.
+        self._selected_key: str = ""
         # What the inspector is showing, and how it got there. Equal to
         # the selection until someone drills into an item.
-        self._inspected_path: str = ""
+        self._inspected_key: str = ""
         self._inspect_trail: list = []
+        # [(source row, entity)] while a project's generated parts are open.
+        self._review_rows: list = []
         # Left pane: one pooled row per thing. Right pane: one per part, and
-        # _row_widgets maps a part's path to its row so a single entity update
+        # _row_widgets maps a part's key to its row so a single entity update
         # can find it without a rebuild.
         self._row_pool: list[ThingRow] = []
+        self._resolved: dict = {}       # keep_list.remember(), for this category
         self._row_widgets: dict[str, PartRow] = {}
         self._things_by_key: dict[str, dict] = {}
         self._selected_thing_key: str = ""
@@ -5076,11 +5167,26 @@ class CategoryDetailView(QFrame):
 
         layout.addLayout(nav)
 
+        # Duplicates only: what they are, and what the comparison did not read.
+        self._dup_header = QWidget()
+        self._dup_header_lay = QVBoxLayout(self._dup_header)
+        self._dup_header_lay.setContentsMargins(0, 0, 0, 0)
+        self._dup_header_lay.setSpacing(8)
+        self._dup_intro = WrapLabel(tr(
+            "A duplicate is a file with exactly the same contents as another one, "
+            "whatever its name. “Keep one copy, select the rest” ticks the extra copies "
+            "and leaves the newest of each. Nothing is removed until you confirm."))
+        self._dup_header_lay.addWidget(self._dup_intro)
+        self._dup_header.setVisible(False)
+        layout.addWidget(self._dup_header)
+        self._comparison: DuplicateStrip | None = None
+
         # AI status bar
         ai_bar = QHBoxLayout()
         ai_bar.setSpacing(16)
 
-        self._ai_summary_lbl = QLabel(tr("AI queue idle"))
+        self._ai_summary_lbl = QLabel("")
+        self._ai_summary_lbl.setVisible(False)
         self._ai_summary_lbl.setStyleSheet(
             f"font-family: 'JetBrains Mono'; font-size: 11px; color: {get_palette().get('text_faint', '#57685e')};"
         )
@@ -5145,8 +5251,8 @@ class CategoryDetailView(QFrame):
 
         sel_bar.addStretch()
 
-        # Bulk select — shown only for disposable-data categories (see
-        # _BULK_SELECT_CATEGORIES). Selects every item passing the current
+        # Bulk select, both buttons — shown only for disposable-data categories
+        # (see _BULK_SELECT_CATEGORIES). They select items passing the current
         # filters, skipping anything Protected.
         self._btn_select_all = QPushButton(tr("Select all"))
         self._btn_select_all.setObjectName("Subtle")
@@ -5155,6 +5261,32 @@ class CategoryDetailView(QFrame):
         self._btn_select_all.clicked.connect(self._select_all_visible)
         self._btn_select_all.setVisible(False)
         sel_bar.addWidget(self._btn_select_all)
+        self._select_by_risk = QPushButton(tr("Select by risk…"))
+        self._select_by_risk.setObjectName("Subtle")
+        self._select_by_risk.setStyleSheet("font-size: 10px; padding: 2px 8px;")
+        menu = QMenu(self._select_by_risk)
+        menu.setObjectName("SelectByRisk")
+        self._risk_actions = {}
+        for risk in ("Safe", "Optional", "Review"):
+            action = menu.addAction(tr(risk))
+            action.triggered.connect(lambda checked=False, tier=risk: self._select_risk(tier))
+            self._risk_actions[risk] = action
+        menu.aboutToShow.connect(self._refresh_select_all_label)
+        self._select_by_risk.setMenu(menu)
+        self._select_by_risk.setVisible(False)
+        sel_bar.addWidget(self._select_by_risk)
+
+        # Duplicates only, where a tick means the extra copies of a group.
+        self._btn_keep_one = QPushButton(tr("Keep one copy, select the rest"))
+        self._btn_keep_one.setObjectName("Subtle")
+        self._btn_keep_one.setStyleSheet("font-size: 10px; padding: 2px 8px;")
+        self._btn_keep_one.setCursor(Qt.PointingHandCursor)
+        self._btn_keep_one.setToolTip(tr(
+            "Selects the extra copies of every listed group and leaves the newest. "
+            "Groups with a copy marked Keep are left out."))
+        self._btn_keep_one.clicked.connect(self._select_extra_copies)
+        self._btn_keep_one.setVisible(False)
+        sel_bar.addWidget(self._btn_keep_one)
 
         self._btn_clear_sel = QPushButton(tr("Clear"))
         self._btn_clear_sel.setObjectName("Subtle")
@@ -5164,7 +5296,7 @@ class CategoryDetailView(QFrame):
         self._btn_clear_sel.setVisible(False)
         sel_bar.addWidget(self._btn_clear_sel)
 
-        self._btn_clean = QPushButton(tr("Move to Recycle Bin"))
+        self._btn_clean = QPushButton(tr("Review selection…"))
         self._btn_clean.setObjectName("Primary")
         self._btn_clean.setStyleSheet("font-size: 11px; padding: 4px 14px;")
         self._btn_clean.setCursor(Qt.PointingHandCursor)
@@ -5203,12 +5335,17 @@ class CategoryDetailView(QFrame):
         results_shell_layout.addWidget(self._results_stack, stretch=4)
 
         # ── Left pane: the things ────────────────────────────────
-        # Apps and folders, with no checkbox anywhere on them. Selecting is
-        # the right pane's job, on parts the user can actually see.
+        # Apps and folders. Clicking a row opens it on the right; its box adds
+        # it to the cleanup selection.
         self._list_panel = QFrame()
         self._list_panel.setObjectName("PanelAlt")
         self._list_panel.setMinimumHeight(320)
-        self._list_panel.setMinimumWidth(300)
+        self._list_panel.setMinimumWidth(_LIST_MIN_WIDTH)
+        # A name keeps its room beside the rating in a small window too. The
+        # words for the ratings are up to twice as long in some languages.
+        self._list_wanted = _LIST_MIN_WIDTH + 4 + max(
+            Badge(tr(risk)).sizeHint().width()
+            for risk in ("Safe", "Optional", "Review", "Protected"))
         self._list_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         list_outer = QVBoxLayout(self._list_panel)
         list_outer.setContentsMargins(0, 0, 0, 0)
@@ -5224,6 +5361,12 @@ class CategoryDetailView(QFrame):
         list_hdr.addWidget(self._list_count_lbl)
         list_hdr.addStretch()
         list_outer.addLayout(list_hdr)
+        # A missing checkbox reads as a fault unless somebody says why.
+        self._no_box_lbl = QLabel("")
+        self._no_box_lbl.setWordWrap(True)
+        self._no_box_lbl.setContentsMargins(14, 0, 14, 10)
+        self._no_box_lbl.setVisible(False)
+        list_outer.addWidget(self._no_box_lbl)
 
         self._list_sep = QFrame()
         self._list_sep.setFixedHeight(1)
@@ -5245,8 +5388,15 @@ class CategoryDetailView(QFrame):
         self._list_empty_lbl.setAlignment(Qt.AlignCenter)
         self._list_empty_lbl.setObjectName("Muted")
         self._list_empty_lbl.setStyleSheet("font-size: 13px; padding: 24px 0px;")
+        self._list_empty_lbl.setWordWrap(True)
         self._list_empty_lbl.setVisible(False)
         self._list_layout.addWidget(self._list_empty_lbl)
+        # Duplicates only, under the user's own files.
+        self._apps_open = False
+        self._apps_header = _ProgramCopiesHeader()
+        self._apps_header.toggled.connect(self._toggle_program_copies)
+        self._apps_header.setVisible(False)
+        self._list_layout.addWidget(self._apps_header)
         self._list_layout.addStretch()
         self._list_scroll.setWidget(self._list_host)
         list_outer.addWidget(self._list_scroll, stretch=1)
@@ -5260,12 +5410,18 @@ class CategoryDetailView(QFrame):
             uninstall_cb=self._handle_deep_uninstall,
             ask_ai_cb=self._on_ask_ai,
             ask_ai_file_cb=self._on_ask_ai_file,
-            analysed_cb=self._path_has_explanation,
+            analysed_cb=self._has_explanation,
             keep_cb=self._toggle_keep,
-            arm_cb=self._arm_path,
+            arm_cb=self._arm_item,
             entities_cb=self._all_entities,
             drill_cb=self._drill_into,
             back_cb=self._drill_back,
+            review_parts_cb=self._review_generated_parts,
+            recycle_parts_cb=self._clean_parts,
+            windows_apps_cb=self._open_windows_apps,
+            open_bin_cb=self._open_recycle_bin,
+            whole_scan_cb=self._whole_scan,
+            blocked_cb=self._cleanup_blocked_reason,
         )
         self._detail_widget = self._right_sidebar.detail_widget
         # Arming and opening both come from rows the inspector owns now, so
@@ -5274,6 +5430,9 @@ class CategoryDetailView(QFrame):
         self._detail_widget.part_toggled.connect(self._set_checked_state)
         self._detail_widget.parts_select_all.connect(self._select_all_parts)
         self._detail_widget.file_selection_changed.connect(self._on_file_selection_changed)
+        self._detail_widget._choose_files.clicked.connect(self._choose_folder_files)
+        # The panel has its share up to a readable width; the list has the rest.
+        self._right_sidebar.setMaximumWidth(PANEL_MAX_WIDTH)
         results_shell_layout.addWidget(self._right_sidebar, stretch=7)
 
         soft_line = QColor(get_palette().get("border", "#213028"))
@@ -5326,25 +5485,50 @@ class CategoryDetailView(QFrame):
             f"letter-spacing: 3px; color: {color};"
         )
 
-    def set_category(self, category: str, entities: list, cap_notice: str = ""):
+    def _show_total(self):
+        total_size = sum(e.get("size_bytes", 0) for e in self.entities)
+        n = getattr(self, "_found", 0) or len(self.entities)
+        # The size of what was loaded: the largest ones, so nearly all of it.
+        self._stats_lbl.setText(tr_count(
+            "// {n:,} items · {size}", n, singular="// {n} item · {size}",
+            n=n, size=_format_size(total_size)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # As much as the ratings ask for, while the panel keeps what it needs.
+        spare = self._results_shell.width() - 12 - _PANEL_NEEDS
+        self._list_panel.setMinimumWidth(
+            max(_LIST_MIN_WIDTH, min(self._list_wanted, spare)))
+
+    def set_category(self, category: str, entities: list, total: int = 0):
         """Set the category and entities to display."""
+        if category != self.category:
+            self._apps_open = False
+        self._resolved = {}
         self._session_context = getattr(self._scan_state, "session_context", None)
         if self._session_context is not None:
             entities = [dict(entity, _session_context=self._session_context) for entity in entities]
+        # Before anything reads them, so the list, the filters, Select all and
+        # the panel hold the same verdict and the same uninstaller.
+        entities = [finding_case.prepare(entity) for entity in entities]
         self.category = category
         self.entities = entities
-        self._selected_path = ""
+        # How many the scan found, where that is more than were loaded.
+        self._found = max(total, len(entities))
+        self._selected_key = ""
         self._update_selection_display()
         self._clear_detail_sidebar()
         self._btn_select_all.setVisible(category in _BULK_SELECT_CATEGORIES)
-        self._refresh_select_all_label()
+        self._btn_keep_one.setVisible(category == "Duplicates")
+        self._dup_header.setVisible(category == "Duplicates")
+        self._dup_intro.setStyleSheet(text_qss("advice"))
+        self._list_title_lbl.setText(tr("YOUR FILES") if category == "Duplicates"
+                                     else tr("APPS & FOLDERS"))
 
-        self._title_lbl.setText(category.upper())
+        self._title_lbl.setText(tr(category).upper())
         self._apply_title_color()
 
-        total_size = sum(e.get("size_bytes", 0) for e in entities)
-        self._stats_lbl.setText(tr("// {n} items · {size}",
-                                   n=len(entities), size=_format_size(total_size)))
+        self._show_total()
 
         ai_analyzed = sum(1 for e in entities if e.get("ai_status") in ("ready", "done"))
         ai_pending = sum(1 for e in entities if e.get("ai_status") in ("pending", "analyzing", "stopping"))
@@ -5360,17 +5544,35 @@ class CategoryDetailView(QFrame):
         elif ai_analyzed:
             msg = tr("AI reviewed {count} item(s)", count=ai_analyzed)
         else:
-            msg = tr("AI queue idle")
+            msg = ""        # nothing asked, nothing running: nothing to say
         self._ai_summary_lbl.setText(msg)
+        self._ai_summary_lbl.setVisible(bool(msg))
 
+        self._no_box_lbl.setStyleSheet(text_qss("note"))
+        self._no_box_lbl.setText(self._why_no_box(entities))
+        self._no_box_lbl.setVisible(bool(self._no_box_lbl.text()))
         self._model.set_entities(entities)
         self._rebuild_entity_rows()
-        if cap_notice:
-            self._cap_lbl.setText(f"[!]  {cap_notice}")
-            self._cap_lbl.setVisible(True)
-        else:
-            self._cap_lbl.setVisible(False)
+        left_out = self._found - len(entities)
+        self._cap_lbl.setText(tr(
+            "The {n:,} smallest items are not listed or searched here.", n=left_out))
+        self._cap_lbl.setVisible(left_out > 0)
         self._update_footer()
+
+    @staticmethod
+    def _why_no_box(entities: list) -> str:
+        """Why some rows here have no checkbox, and what to do with them."""
+        open_to = [e for e in entities
+                   if normalize_risk(e.get("risk", "Review")) != "Protected"]
+        lines = []
+        if any(map(finding_case.goes_alone, open_to)):
+            lines.append(tr("Programs have no checkbox. Open one to see how to "
+                            "remove it."))
+        if any(e.get("entity_type") == "dev_workspace" for e in open_to):
+            lines.append(tr("Folders that hold several projects have no checkbox. "
+                            "Open one, then a project under “What's inside”, to "
+                            "decide about it."))
+        return "\n".join(lines)
 
     def _on_model_data_changed(self, top_left, bottom_right, roles):
         if roles and Qt.CheckStateRole not in roles:
@@ -5388,7 +5590,7 @@ class CategoryDetailView(QFrame):
             entity = self._model.get_entity(src)
             if not entity:
                 continue
-            row = self._row_widgets.get(entity.get("path", f"row:{src}"))
+            row = self._row_widgets.get(item_key(entity) or f"row:{src}")
             if row is not None and row.source_row() == src:
                 row.set_checked(self._model.is_checked(src))
         # The left pane states how much of each thing is armed. It used to be
@@ -5398,8 +5600,7 @@ class CategoryDetailView(QFrame):
         self._sync_inspector_arm()
         thing = self._current_thing()
         if thing is not None:
-            thing["armed"] = sum(1 for r in thing["rows"]
-                                 if r >= 0 and self._model.is_checked(r))
+            self._count_armed(thing)
         self._detail_widget.refresh_parts_state()
 
     def _on_search_text_changed(self, text: str):
@@ -5429,13 +5630,76 @@ class CategoryDetailView(QFrame):
         self._rebuild_entity_rows()
         self._update_footer()
 
-    def _eligible_rows(self) -> set:
-        """Every filtered row a bulk action may arm.
+    def _selection_identity(self, rows):
+        return self._session_context, tuple(item_key(self._model.get_entity(i)) for i in sorted(rows))
 
-        Protected is Podbye's own refusal; Keep is the user's. Neither is ever
-        swept up by a bulk action, and Keep is checked live because the mark
-        can be made after the scan that produced these rows.
+    def _select_risk(self, risk: str):
+        if self.category not in _BULK_SELECT_CATEGORIES:
+            return              # no menu leads here
+        rows = self._eligible_rows(risk)
+        if rows and (risk == "Safe" or self._agreed(
+                tr("Select by risk…"),
+                tr("Add {n} matching items rated {risk}? Check the selection before cleanup.",
+                   n=len(rows), risk=tr(risk)),
+                rows, lambda: self._eligible_rows(risk))):
+            self._model.set_checked_rows(rows, True)
+
+    def _agreed(self, title: str, text: str, rows: set, again) -> bool:
+        """Ask before *rows* are ticked. False too when, by the time of the
+        answer, they are not the rows that were asked about."""
+        identity = self._selection_identity(rows)
+        return (QMessageBox.question(
+                    self, title, text,
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+                and rows == again() and identity == self._selection_identity(rows))
+
+    def _extra_copy_rows(self):
+        """Yield the listed groups whose extra copies may be ticked together.
+
+        A tick on a group never covers the copy that stays: can_tick() refuses
+        one whose rows do not establish which copy that is. A group holding a
+        copy the user keeps is left to be ticked by hand.
         """
+        for proxy_row in range(self._proxy.rowCount()):
+            src = self._proxy.mapToSource(self._proxy.index(proxy_row, COL_NAME)).row()
+            entity = self._model.get_entity(src) or {}
+            extras = [p for p in entity.get("removable_duplicate_paths") or [] if p]
+            if (extras and entity.get("entity_type") == "duplicate_group"
+                    and not self._model.is_checked(src)
+                    and finding_case.can_tick(entity)
+                    and not any(map(is_kept, extras))):
+                yield src
+
+    def _refresh_keep_one_button(self):
+        if self.category == "Duplicates":
+            self._btn_keep_one.setEnabled(next(self._extra_copy_rows(), None) is not None)
+
+    def _select_extra_copies(self):
+        if self.category != "Duplicates":
+            return              # no button leads here
+        rows = set(self._extra_copy_rows())
+        if not rows:
+            return
+        text = tr_count(
+            "Select the extra copies in {n} groups? The newest copy in each stays. "
+            "Check the selection before cleanup.", len(rows),
+            singular="Select the extra copies in {n} group? The newest copy stays. "
+                     "Check the selection before cleanup.", n=len(rows))
+        review = sum(normalize_risk(self._model.get_entity(src).get("risk", "Review")) == "Review"
+                     for src in rows)
+        if review:
+            text += "\n\n" + tr("Groups rated {risk}: {n}. Their copies may belong to "
+                                "different programs.", risk=tr("Review"), n=review)
+        if self._agreed(tr("Keep one copy, select the rest"), text, rows,
+                        lambda: set(self._extra_copy_rows())):
+            self._model.set_checked_rows(rows, True)
+
+    def _eligible_rows(self, risk="Safe") -> set:
+        """Keep one-click selection Safe. Never widen a hand-picked subset."""
+        with keep_list.remember(self._resolved):
+            return self._bulk_rows(risk)
+
+    def _bulk_rows(self, risk) -> set:
         rows: set[int] = set()
         for proxy_row in range(self._proxy.rowCount()):
             src = self._proxy.mapToSource(
@@ -5443,7 +5707,10 @@ class CategoryDetailView(QFrame):
             entity = self._model.get_entity(src)
             if not entity:
                 continue
-            if _entity_actionability(entity) in ("protected", "kept"):
+            if ((risk and normalize_risk(entity.get("risk", "Review")) != risk)
+                    or (risk in ("Optional", "Review") and self._model.is_checked(src))
+                    or self._model.file_selection(src) is not None
+                    or not finding_case.can_tick(entity)):
                 continue
             rows.add(src)
         return rows
@@ -5463,9 +5730,22 @@ class CategoryDetailView(QFrame):
 
     def _refresh_select_all_label(self):
         """Say how many the button will arm, before it is pressed."""
-        n = len(self._eligible_rows())
-        self._btn_select_all.setText(tr("Select all {n}", n=n) if n
-                                     else tr("Select all"))
+        counts = dict.fromkeys(self._risk_actions, 0)
+        for src in self._eligible_rows(None):
+            risk = normalize_risk(self._model.get_entity(src).get("risk", "Review"))
+            if risk in counts and (risk == "Safe" or not self._model.is_checked(src)):
+                counts[risk] += 1
+        for risk, action in self._risk_actions.items():
+            count = counts[risk]
+            action.setText(f"{tr(risk)} ({count:,})")
+            action.setEnabled(bool(count))
+        self._select_by_risk.setVisible(
+            self.category in _BULK_SELECT_CATEGORIES and self._proxy.rowCount() > 0)
+        self._refresh_keep_one_button()
+        n = counts["Safe"]
+        self._btn_select_all.setText(
+            tr_count("Select {n:,} safe items", n, singular="Select {n} safe item", n=n)
+            if n else tr("No safe items to select"))
         self._btn_select_all.setEnabled(bool(n))
 
     def _on_sort_changed(self, index: int):
@@ -5476,16 +5756,19 @@ class CategoryDetailView(QFrame):
         self._proxy.sort(COL_NAME, Qt.AscendingOrder)
         self._rebuild_entity_rows()
 
+    def _narrowed(self) -> bool:
+        """True while a search or a rating chip hides something."""
+        return (bool(self._search.text().strip())
+                or any(not btn.isChecked() for btn in self._risk_btns.values()))
+
     def _update_footer(self, *args):
         visible = self._proxy.rowCount()
         total = self._model.rowCount()
-        has_search = bool(self._search.text().strip())
-        has_filter = any(not btn.isChecked() for btn in self._risk_btns.values())
-        show_footer = has_search or has_filter or visible != total
+        show_footer = self._narrowed() or visible != total
         self._footer_lbl.setVisible(show_footer)
         if show_footer:
-            self._footer_lbl.setText(tr("Showing {visible:,} of {total:,} items",
-                                        visible=visible, total=total))
+            self._footer_lbl.setText(tr("{visible:,} match your search and filters",
+                                        visible=visible))
 
     def _refresh_risk_chip_styles(self):
         """Uniform industrial chips — active shows the muted status accent,
@@ -5539,39 +5822,98 @@ class CategoryDetailView(QFrame):
         panel = getattr(self._right_sidebar, "detail_widget", None)
         # Drilled in, the inspector is showing an item rather than the row
         # that is selected in the list, and its tick belongs to that item.
-        path = self._inspected_path or self._selected_path
-        if panel is None or not path:
+        key = self._inspected_key or self._selected_key
+        if panel is None or not key:
             return
-        row = self._model.row_for_entity({"path": path})
+        row = self._model.row_for_key(key)
         if row < 0:
-            for candidate in range(self._model.rowCount()):
-                entity = self._model.get_entity(candidate)
-                if (entity and entity.get("path", "") == path
-                        and entity.get("entity_type") == panel._current_entity.get("entity_type")):
-                    row = candidate
-                    break
+            panel._check_btn.setVisible(False)    # no row here to tick
         panel.set_armed(row >= 0 and self._model.is_checked(row))
-        panel.set_file_selection(self._model.file_selection(row) if row >= 0 else None)
+        if row >= 0:
+            panel._current_entity["_folder_members"] = self._model.cleanup_entity(row).get("_folder_members")
+            panel.set_file_selection(self._model.file_selection(row))
 
     def _all_entities(self) -> list:
         """Every entity the model holds, for working out what lives inside what."""
         return [e for e in (self._model.get_entity(row)
                             for row in range(self._model.rowCount())) if e]
 
-    def _drill_into(self, path: str):
+    def _entity_by_key(self, key: str) -> dict | None:
+        row = self._model.row_for_key(key) if key else -1
+        return self._model.get_entity(row) if row >= 0 else None
+
+    def _whole_scan(self) -> list:
+        """Every entity of the scan, whatever its category."""
+        if getattr(self._scan_state, "has_entities", False):
+            return self._scan_state.display_items()
+        return self._all_entities()
+
+    def _finding_by_key(self, key: str) -> dict | None:
+        """The finding with this key, listed on this page or not.
+
+        What is inside a folder of projects is filed under other categories
+        too, and a long category lists only its largest.
+        """
+        entity = self._entity_by_key(key)
+        if entity is not None or not key:
+            return entity
+        found = next((e for e in self._whole_scan() if item_key(e) == key), None)
+        if found is None:
+            return None
+        return finding_case.prepare(dict(found, _session_context=self._session_context))
+
+    def _drill_into(self, key: str):
         """Inspect an item that lives inside whatever is on screen now.
 
         Only ever an entity: the ITEMS list is built from findings, so there
-        is no path here that is not already something Podbye has a verdict
+        is no key here that is not already something Podbye has a verdict
         about. That is what keeps this from turning into a file browser.
         """
-        for entity in self._all_entities():
-            if entity.get("path", "") != path:
-                continue
-            if self._inspected_path:
-                self._inspect_trail.append(self._inspected_path)
-            self._show_detail_sidebar(entity, keep_trail=True)
+        entity = self._finding_by_key(key)
+        if entity is None:
             return
+        if self._inspected_key:
+            self._inspect_trail.append(self._inspected_key)
+        self._show_detail_sidebar(entity, keep_trail=True)
+
+    def _review_generated_parts(self, project: dict, parts: list):
+        """Open a project's generated parts, each with its own checkbox.
+
+        Opens them and nothing else: ticking arms a part exactly as its row in
+        the list would, and removal still goes through the footer button and
+        its confirmation.
+        """
+        if len(parts) == 1:
+            self._drill_into(item_key(parts[0]))
+            return
+        rows = []
+        for part in parts:
+            row = self._model.row_for_key(item_key(part))
+            if row >= 0:
+                rows.append((row, self._model.get_entity(row)))
+        if not rows:
+            return
+        if self._inspected_key and self._inspect_trail[-1:] != [self._inspected_key]:
+            self._inspect_trail.append(self._inspected_key)
+        self._show_detail_sidebar({
+            "name": tr("Generated parts"),
+            "path": project.get("path", ""),
+            "size_bytes": sum(int(e.get("size_bytes", 0) or 0) for _r, e in rows),
+            "size": _format_size(sum(int(e.get("size_bytes", 0) or 0)
+                                     for _r, e in rows)),
+            "file_count": sum(int(e.get("file_count", 0) or 0) for _r, e in rows),
+            "category": project.get("category", ""),
+            "risk": _group_risk({"members": [e for _r, e in rows]}),
+            "entity_type": "dev_artifacts",
+            "entity_type_label": "Dev Artifacts",
+            "is_group": True,
+            "parts_review": True,
+        }, keep_trail=True, review_rows=rows)
+
+    def _cleanup_blocked_reason(self) -> str:
+        """Why nothing may be removed from these results, in one line, or ""."""
+        from app.state.result_freshness import cleanup_block_reason
+        return cleanup_block_reason(self._scan_state)
 
     def _drill_back(self):
         """Up one level, to whatever we drilled in from."""
@@ -5579,36 +5921,33 @@ class CategoryDetailView(QFrame):
             # Not drilled into anything, so the crumb is the one over a part:
             # it points at the thing the part belongs to.
             if self._opened_thing_name():
-                self._selected_path = ""
+                self._selected_key = ""
                 self._sync_row_selection()
                 self._inspect_parent()
             return
-        path = self._inspect_trail.pop()
-        for entity in self._all_entities():
-            if entity.get("path", "") == path:
-                self._show_detail_sidebar(entity, keep_trail=True)
-                return
+        entity = self._finding_by_key(self._inspect_trail.pop())
+        if entity is not None:
+            self._show_detail_sidebar(entity, keep_trail=True)
+            return
         # The row it came from is gone — deleted, or filtered away. Land on
         # the selection rather than on nothing.
         self._inspect_trail = []
-        if self._selected_path:
-            self.select_by_path(self._selected_path)
+        if self._selected_key:
+            self._select_key(self._selected_key)
 
     def _trail_names(self) -> list:
-        names = []
-        for path in self._inspect_trail:
-            for entity in self._all_entities():
-                if entity.get("path", "") == path:
-                    names.append(entity.get("name") or path)
-                    break
-        return names
+        return [entity.get("name") or entity.get("path", "")
+                for key in self._inspect_trail
+                if (entity := self._finding_by_key(key)) is not None]
 
-    def _show_detail_sidebar(self, entity: dict, keep_trail: bool = False):
+    def _show_detail_sidebar(self, entity: dict, keep_trail: bool = False,
+                             review_rows: list | None = None):
         """Populate the persistent right-side inspector."""
         if not keep_trail:
             # A fresh click in either pane leaves wherever you had drilled to.
             self._inspect_trail = []
-        self._inspected_path = entity.get("path", "")
+        self._inspected_key = item_key(entity)
+        self._review_rows = list(review_rows or [])
         # Two different crumbs, and only one at a time. Drilling into contents
         # keeps its own trail; a part with no trail gets a crumb back to the
         # thing it belongs to, which is what makes the parts a way *into*
@@ -5621,8 +5960,8 @@ class CategoryDetailView(QFrame):
         # A page shows the parts of the thing it is about. The thing has them;
         # a part of it does not, and its own contents take that place instead.
         thing = self._current_thing()
-        parts = []
-        if entity.get("is_group") and thing is not None and len(thing["parts"]) > 1:
+        parts = self._review_rows
+        if not parts and entity.get("is_group") and thing is not None and len(thing["parts"]) > 1:
             parts = list(zip(thing["rows"], thing["parts"]))
         try:
             # Parts first: the contents section asks the page what it is
@@ -5631,7 +5970,9 @@ class CategoryDetailView(QFrame):
             # itself — the duplication this order exists to prevent.
             self._detail_widget.set_parts(
                 parts, checked_cb=lambda row: row >= 0 and self._model.is_checked(row),
-                selected_path=self._selected_path)
+                selected_key=self._selected_key,
+                scope_cb=self._model.cleanup_entity,
+                choice_cb=self._model.choice_state)
             self._row_widgets = self._detail_widget.part_rows()
             self._right_sidebar.populate(entity, trail, parent_name=parent)
             self._sync_inspector_arm()
@@ -5642,15 +5983,17 @@ class CategoryDetailView(QFrame):
             self._right_sidebar.clear()
 
     def _ensure_selected_row_visible(self):
-        if not self._selected_path:
+        if not self._selected_key:
             return
-        row = self._row_widgets.get(self._selected_path)
+        row = self._row_widgets.get(self._selected_key)
         if row:
             self._list_scroll.ensureWidgetVisible(row, 0, 28)
 
     def _clear_detail_sidebar(self):
         self._inspect_trail = []
-        self._inspected_path = ""
+        self._inspected_key = ""
+        # Row numbers, which mean something else once cleaned rows are gone.
+        self._review_rows = []
         self._right_sidebar.clear()
 
     def _open_in_explorer(self, path: str):
@@ -5684,31 +6027,42 @@ class CategoryDetailView(QFrame):
     def set_scan_state(self, scan_state):
         self._scan_state = scan_state
 
-    def _find_live_item(self, path: str):
-        """Map a displayed entity/finding path back to its live object so the
+    def set_comparison(self, analyze):
+        """*analyze* runs the duplicate comparison and knows what it left out."""
+        self._comparison = DuplicateStrip(analyze)
+        self._dup_header_lay.addWidget(self._comparison)
+
+    def refresh_comparison(self):
+        if self._comparison is not None:
+            self._comparison.refresh()
+
+    def _find_live_item(self, entity: dict):
+        """Map a displayed entity/finding back to its live object so the
         AI explainer can mutate the same instance the UI reads from.
 
         Uses ScanState's indexed lookup — a linear scan over a large findings
         list would stall the UI on every click.
         """
-        if not path or not self._scan_state:
+        if not self._scan_state:
             return None
-        return self._scan_state.find_by_path(path)
+        return self._scan_state.find_by_key(answer_key(entity))
 
-    def _on_ask_ai(self, entity: dict, regenerate: bool = False):
+    def _on_ask_ai(self, entity: dict, regenerate: bool = False,
+                   detailed: bool = False):
         """On-demand 'Ask AI' for a single item — works even when the bulk AI
         pass was never run. The explanation streams back via ai_finding_updated,
         which refreshes the inspector in place.
 
         *regenerate* is "Ask again": step over the stored answer and write the
-        new one in its place.
+        new one in its place. *detailed* asks for the other answer, for which
+        the folder itself is sampled first.
         """
         if not self._scan_state:
             return "unavailable"
         ai = getattr(self._scan_state, "ai_explainer", None)
         if not ai:
             return "unavailable"
-        live = self._find_live_item(entity.get("path", ""))
+        live = self._find_live_item(entity)
         if live is None:
             return "unavailable"
         # Stamp the current session so the streamed result isn't discarded as
@@ -5718,8 +6072,10 @@ class CategoryDetailView(QFrame):
         # SmartEntity carries those figures itself, but a plain Finding does
         # not — the scanner records every directory as 0 bytes — so they are
         # sent with the request rather than left for the model to guess.
-        reason = ai.explain_item(live, force_refresh=regenerate,
-                                 facts=_entity_facts(entity))
+        facts = _entity_facts(entity)
+        if detailed:
+            facts = {**facts, "detailed": True}
+        reason = ai.explain_item(live, force_refresh=regenerate, facts=facts)
         if reason == "no-model":
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(
@@ -5729,14 +6085,14 @@ class CategoryDetailView(QFrame):
             )
         return reason
 
-    def _path_has_explanation(self, path: str) -> bool:
-        """True when this path already carries an answer worth reopening.
+    def _has_explanation(self, key: str) -> bool:
+        """True when this item already carries an answer worth reopening.
 
         Read from the live item rather than a cache probe: the cache is keyed
         on model, tone, length and language, so asking it whether *some* answer
         exists would say yes for a reading the user can no longer get back.
         """
-        live = self._find_live_item(path)
+        live = self._scan_state.find_by_key(key) if self._scan_state else None
         if live is None:
             return False
         return (getattr(live, "ai_status", "") in ("ready", "done")
@@ -5754,7 +6110,7 @@ class CategoryDetailView(QFrame):
         if not ai:
             return
         facts = dict(facts or {})
-        live = (self._find_live_item(path)
+        live = (self._scan_state.find_by_path(path)
                 or _finding_for_path(path, facts.get("size_bytes", 0)))
         if live is None:
             from PySide6.QtWidgets import QMessageBox
@@ -5775,6 +6131,7 @@ class CategoryDetailView(QFrame):
     # ── Selection & cleanup ───────────────────────────────────────
 
     def _update_selection_display(self):
+        self._refresh_keep_one_button()
         checked = self._model.checked_entities()
         count = sum(len(e["cleanup_selected_paths"])
                     if "cleanup_selected_paths" in e else 1 for e in checked)
@@ -5783,12 +6140,18 @@ class CategoryDetailView(QFrame):
             self._sel_size_lbl.setText("")
             self._btn_clear_sel.setVisible(False)
             self._btn_clean.setEnabled(False)
+            self._btn_clean.setToolTip("")
         else:
             total_size = self._model.checked_size()
             self._sel_count_lbl.setText(tr("{n} selected", n=count))
             self._sel_size_lbl.setText(f"· {_format_size(total_size)}")
             self._btn_clear_sel.setVisible(True)
-            self._btn_clean.setEnabled(True)
+            # The same two questions the panel's button answers. The keep list
+            # is asked at the click: it resolves every path on disk.
+            blocked = self._cleanup_blocked_reason()
+            self._btn_clean.setEnabled(not blocked and all(
+                finding_case.can_tick(e, kept=False) for e in checked))
+            self._btn_clean.setToolTip(blocked)
 
     def _clear_selection_state(self):
         self._model.clear_checked()
@@ -5796,28 +6159,110 @@ class CategoryDetailView(QFrame):
 
     def _show_cleanup(self):
         checked = self._model.checked_entities()
-        if self._run_cleanup(checked):
+        if not all(map(finding_case.can_tick, checked)):
+            return              # no box leads here
+        if self._run_cleanup(checked, review=True):
             self._clear_selection_state()
 
+    def _fits_the_bin(self, items: list[dict]) -> bool:
+        """Say why nothing was moved when the Recycle Bin takes none of *items*.
+
+        Read again at the click: the bin's size is a Windows setting and may
+        have changed since the panel was drawn. Items that fit one by one but
+        not all together pass: cleanup leaves what no longer fits.
+        """
+        outlook = together_outlook(items)
+        if not outlook.refused or only_permanently(items):
+            return True
+        QMessageBox.information(
+            self, tr("Nothing was moved"),
+            tr("Nothing was moved.") + "\n\n" + refusal_text(outlook))
+        return False
+
     def _show_selected_cleanup(self, entity: dict):
+        if finding_case.goes_alone(entity) and not self._confirm_program_folder(entity):
+            return
         if self._run_cleanup([entity]):
-            path = entity.get("path", "")
-            if path and path == self._selected_path:
-                self._selected_path = ""
+            if item_key(entity) == self._selected_key:
+                self._selected_key = ""
                 self._sync_row_selection()
                 self._clear_detail_sidebar()
+
+    def _confirm_program_folder(self, entity: dict) -> bool:
+        """Name the folder, its size and what removing it does not undo."""
+        return QMessageBox.question(
+            self, tr("Remove program folder"),
+            tr("Move the files in {path} ({size}) to the Recycle Bin? The folder stays.",
+               path=os.path.normpath(entity.get("path", "")),
+               size=_format_size(deletion_scope_bytes(entity)))
+            + "\n\n" + finding_case.folder_removal_note(entity),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+    def _clean_parts(self, parts: list):
+        """Recycle several parts of one group, as its button says."""
+        if any(map(finding_case.goes_alone, parts)):
+            return
+        if parts and self._run_cleanup(parts):
+            self._clear_selection_state()
+
+    def _open_recycle_bin(self):
+        """The Recycle Bin's own window, where its Properties are."""
+        try:
+            os.startfile("shell:RecycleBinFolder")
+        except (AttributeError, OSError):
+            self._show_toast(tr("Windows did not open the Recycle Bin."))
+
+    def _open_windows_apps(self):
+        """Windows' list of installed apps. Opens it; changes nothing."""
+        try:
+            os.startfile("ms-settings:appsfeatures")
+        except (AttributeError, OSError):
+            self._show_toast(tr("Windows Settings did not open."))
+
+    def _choose_folder_files(self):
+        self._pick_files(self._inspected_key)
+
+    def _pick_files(self, key: str, *, fit=False):
+        """Choose files of one folder: a listed row, or the one drilled into."""
+        from app.screens.folder_files import FolderFileDialog
+        from app.models.deletion_scope import is_folder_backed
+        context = self._session_context
+        inspected = self._inspected_key
+        row = self._model.row_for_key(key)
+        # Drilling into another category has no bulk row. The inspector
+        # owns that file selection until the user opens a different item.
+        panel = self._detail_widget
+        item = self._model.get_entity(row) if row >= 0 else panel._current_entity
+        if (not item or item_key(item) != key or not context or not self._scan_state or self._cleanup_blocked_reason()
+                or context != self._scan_state.session_context or not is_folder_backed(item)
+                or not finding_case.can_tick(item)):
+            return
+        previous = self._model.file_selection(row) if row >= 0 else panel._checked_files
+        dialog = FolderFileDialog(item, self._scan_state.findings or (), previous, self, fit=fit)
+        try:
+            if (dialog.exec() and dialog.files and context == self._scan_state.session_context
+                    and self._inspected_key == inspected and finding_case.can_tick(item)
+                    and not self._cleanup_blocked_reason()):
+                # Only selected members travel to the model. The folder itself
+                # remains a folder for a later, explicit whole-row selection.
+                chosen = {p: dialog.files.sizes[p] for p in dialog.files.paths
+                          if p in dialog.files.checked}
+                if row >= 0 and self._model.get_entity(row) is item:
+                    self._model.set_file_selection(row, list(chosen), folder_sizes=chosen)
+                elif row < 0 and panel._current_entity is item:
+                    item["_folder_members"] = chosen
+                    panel.set_file_selection(list(chosen))
+        finally:
+            dialog.deleteLater()
 
     def _on_file_selection_changed(self, entity: dict, paths: list[str]):
         if entity.get("_session_context") != self._session_context:
             return
-        for row in range(self._model.rowCount()):
-            candidate = self._model.get_entity(row)
-            if (candidate.get("path"), candidate.get("entity_type")) == (
-                    entity.get("path"), entity.get("entity_type")):
-                self._model.set_file_selection(row, paths)
-                return
+        row = self._model.row_for_key(item_key(entity))
+        if row >= 0 and finding_case.can_tick(self._model.get_entity(row)):
+            self._model.set_file_selection(row, paths)
 
-    def _run_cleanup(self, items: list[dict]) -> bool:
+    def _run_cleanup(self, items: list[dict], *, review=False) -> bool:
         if not items or not self._scan_state:
             return False
         # Recycling into a bin that is midway through being emptied races the
@@ -5830,6 +6275,9 @@ class CategoryDetailView(QFrame):
                 tr("The Recycle Bin is being emptied. Wait for that to finish, "
                    "then try again."))
             return False
+        if any(map(finding_case.goes_alone, items)) and (
+                len(items) > 1 or not finding_case.folder_can_go(items[0])):
+            return False        # no button or tick leads here
         context = self._session_context
         if (context is None or context != self._scan_state.session_context
                 or any(item.get("_session_context") != context for item in items)):
@@ -5840,24 +6288,31 @@ class CategoryDetailView(QFrame):
         # dialog and the worker hold their own guards - this one is about the
         # age and provenance of the plan itself.
         from app.state.result_freshness import (
-            OUTDATED, STALE, cleanup_gate, outdated_results_message)
+            OUTDATED, STALE, cleanup_block_reason, cleanup_gate,
+            outdated_results_message)
         gate = cleanup_gate(self._scan_state)
         if gate == OUTDATED:
             QMessageBox.information(
                 self, tr("Scan again before cleaning up"),
                 outdated_results_message())
             return False
+        if blocked := cleanup_block_reason(self._scan_state):
+            QMessageBox.information(
+                self, tr("Scan again before cleaning up"), blocked)
+            return False
         if gate == STALE:
             answer = QMessageBox.question(
                 self, tr("These results are more than a day old"),
-                tr("Files may have changed since this scan, and folders are "
-                   "moved whole. Scanning again is safer. Clean up from these "
-                   "results anyway?"),
+                tr("Files may have changed since this scan. Scanning again is "
+                   "safer. Clean up from these results anyway?"),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer != QMessageBox.Yes:
                 return False
-        if self._scan_state.session_context != context:
+        if (not self._fits_the_bin(items)
+                or self._scan_state.session_context != context):
             return False
+        if together_outlook(items).refused:
+            return self._delete_for_good(items, context)
         def _log(msg: str):
             if hasattr(self._scan_state, "log_line"):
                 self._scan_state.log_line.emit(msg)
@@ -5867,23 +6322,60 @@ class CategoryDetailView(QFrame):
         # asked about. The dialog decides that, not this call.
         store = getattr(self._scan_state, "_settings_store", None)
         confirm = store.get("confirm_risky_cleanup", True) if store else True
+        outlook = together_outlook(items)
         dlg = CleanupConfirmDialog(
             items=items,
             scan_state=self._scan_state,
             session_id=context[0],
             session_context=context,
             log_fn=_log,
-            auto_confirm=not confirm,
+            auto_confirm=(not review and not confirm and not outlook.fit
+                          and not any("cleanup_selected_paths" in item for item in items)),
+            capacity_note=(in_turns_text(outlook)
+                           if outlook.fit == TOGETHER_TOO_LARGE else ""),
             parent=self,
         )
         dlg.exec()
-        result = dlg.cleanup_result()
+        # Only after it has closed: each way on is a question of its own.
+        if self._scan_state.session_context == context:
+            if dlg.pick_files is not None:
+                self._pick_files(item_key(items[dlg.pick_files]), fit=True)
+                return False
+            if dlg.for_good:
+                return self._delete_for_good([items[i] for i in dlg.for_good], context)
+        return self._show_cleaned(dlg.cleanup_result(), context)
+
+    def _delete_for_good(self, items: list[dict], context) -> bool:
+        """Ask about, and then delete, what no Recycle Bin can take."""
+        from app.screens.permanent_cleanup import PermanentCleanupDialog
+        state = self._scan_state
+        dlg = PermanentCleanupDialog.for_findings(
+            items, session_id=context[0], observations=getattr(state, "findings", None),
+            session_is_current=lambda: (state.session_context == context
+                                        and not getattr(state, "is_running", False)),
+            parent=self, afterwards=getattr(state, "prepare_removal", None))
+        dlg.exec()
+        result, prepared = dlg.result, dlg.follow_up
+        dlg.deleteLater()
+        if result and result.succeeded and state.session_context == context:
+            state.remove_entities_by_path(
+                set(result.succeeded), bytes_by_path=result.bytes_by_path, prepared=prepared)
+        return self._show_cleaned(result, context)
+
+    def _show_cleaned(self, result, context) -> bool:
+        """Take what *result* removed off this view and say how much it was."""
         if result and result.succeeded and self._scan_state.session_context == context:
             # Remove the cleaned rows from THIS category view immediately so the
             # user can't re-click cleanup on items that are already gone.
-            self._model.remove_cleaned(result.succeeded, bytes_by_path=result.bytes_by_path)
+            self._found -= self._model.remove_cleaned(
+                result.succeeded, bytes_by_path=result.bytes_by_path)
+            self._sync_shrunk_rows(result.succeeded)
+            self.entities = [self._model.get_entity(row)
+                             for row in range(self._model.rowCount())]
+            self._show_total()
             self._rebuild_entity_rows()
             self._update_footer()
+            self._update_selection_display()
             self._clear_detail_sidebar()
             permanently_deleted = set(getattr(result, "not_recycled", ()))
             recycled = [path for path in result.succeeded if path not in permanently_deleted]
@@ -5905,16 +6397,54 @@ class CategoryDetailView(QFrame):
             return True
         return False
 
+    def _sync_shrunk_rows(self, succeeded):
+        """Rows that lost files but stay take their size and count from the scan.
+
+        The scan has already taken the recycled files out. Without this a folder
+        kept showing them, ticked, until its category was opened again.
+        """
+        from app.models.item_key import AMBIGUOUS, index_by_key
+
+        def norm(path):
+            return (path or "").replace("\\", "/").rstrip("/").lower()
+
+        gone = set(map(norm, succeeded))
+        touched = set(gone)
+        for path in gone:
+            while (path := path.rpartition("/")[0]) and path not in touched:
+                touched.add(path)
+        live = index_by_key(getattr(self._scan_state, "entities", None) or ())
+        as_shown = getattr(self._scan_state, "as_shown", None)
+        changed = {}
+        for row in range(self._model.rowCount()):
+            entity = self._model.get_entity(row)
+            if (norm(entity.get("path")) not in touched and gone.isdisjoint(
+                    map(norm, entity.get("removable_duplicate_paths") or ()))):
+                continue
+            item = live.get(item_key(entity))
+            if item is None or item is AMBIGUOUS:
+                continue
+            shown = dict(as_shown(item) if callable(as_shown) else item.to_dict(),
+                         _session_context=self._session_context)
+            changed[item_key(entity)] = finding_case.prepare(shown)
+        rows = self._model.replace_entities(changed)
+        for row in rows:
+            self._model.forget_recycled(row, gone)
+        self._model.reset_rows([row for row in rows if not finding_case.can_tick(
+            self._model.get_entity(row))])
+        self._proxy.invalidate()
+
     def _handle_deep_uninstall(self, entity: dict):
-        name = entity.get("name") or entity.get("path") or "this application"
+        # As Windows lists it: that is what the uninstaller removes, and it is
+        # not always the name of the folder.
+        name = (entity.get("uninstall_name") or entity.get("name")
+                or entity.get("path") or tr("this application"))
         uninstall_cmd = (entity.get("uninstall_string") or "").strip()
 
         if not uninstall_cmd:
             QMessageBox.information(
                 self, tr("No uninstaller found"),
-                tr("Windows has no registered uninstaller for {name}.\n\n"
-                   "Use “Move to Recycle Bin” to remove leftover files you "
-                   "recognize instead.").format(name=name),
+                tr("Windows has no registered uninstaller for {name}.").format(name=name),
             )
             return
 
@@ -5929,24 +6459,48 @@ class CategoryDetailView(QFrame):
                 self, tr("Uninstaller is missing"),
                 tr("Windows still lists an uninstaller for {name}, but the file "
                    "it points to is gone — the entry is left over from a "
-                   "program that was already removed or moved.\n\n"
-                   "Use “Move to Recycle Bin” for any leftover files you "
-                   "recognise.").format(name=name),
+                   "program that was already removed or moved.").format(name=name),
             )
             return
 
+        # The list is read again here: since these results were shown, the
+        # program may have been removed, moved or replaced by another version.
+        from app.services import uninstall_lookup
+        uninstall_lookup.reset_cache()
+        entry = uninstall_lookup.find_uninstaller(
+            entity.get("path", ""), uninstall_cmd).entry
+        if entry is None or entry.command != uninstall_cmd:
+            QMessageBox.information(
+                self, tr("Nothing was started"),
+                tr("Windows' app list has changed: this uninstaller is no longer "
+                   "registered for this folder. Look for {name} in Installed "
+                   "apps.").format(name=name))
+            self.update_entity(entity)
+            return
+        name = entry.name or name
+
+        # Installed for this account only (HKCU): no administrator needed,
+        # and elevating would run it as whoever approves the prompt.
+        per_user = entry.scope == "user"
+        if per_user:
+            question = tr("Run the official uninstaller for {name}?\n\n"
+                          "This launches the application's own uninstaller. It "
+                          "was installed for your Windows account only, so "
+                          "Windows asks for permission only if the uninstaller "
+                          "itself requires it.").format(name=name)
+        else:
+            question = tr("Run the official uninstaller for {name}?\n\n"
+                          "This launches the application's own uninstaller. Windows will "
+                          "ask for permission first, because uninstalling needs "
+                          "administrator rights.").format(name=name)
         reply = QMessageBox.question(
-            self, tr("Run uninstaller"),
-            tr("Run the official uninstaller for {name}?\n\n"
-               "This launches the application's own uninstaller. Windows will "
-               "ask for permission first, because uninstalling needs "
-               "administrator rights.").format(name=name),
+            self, tr("Run uninstaller"), question,
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if reply != QMessageBox.Yes:
             return
 
-        outcome, message = launch_uninstaller(uninstall_cmd)
+        outcome, message = launch_uninstaller(uninstall_cmd, elevate=not per_user)
         if self._scan_state and hasattr(self._scan_state, "log_line"):
             self._scan_state.log_line.emit(f"[uninstall] {name}: {message}")
         if outcome == CANCELLED:
@@ -5960,7 +6514,9 @@ class CategoryDetailView(QFrame):
             try:
                 from app.services.entity_detector import invalidate_installed_programs_cache
                 from app.services.app_presence import reset_cache as reset_presence_cache
+                from app.services.uninstall_lookup import reset_cache as reset_uninstallers
                 invalidate_installed_programs_cache()
+                reset_uninstallers()
                 reset_presence_cache()
             except Exception:
                 pass
@@ -5986,33 +6542,40 @@ class CategoryDetailView(QFrame):
 
     def clear_selection(self):
         """Clear selection and reset the inspector. Called when navigating back."""
-        self._model.clear_checked()
-        self._selected_path = ""
+        self._model.forget_choices()
+        self._selected_key = ""
         for row in self._row_widgets.values():
             row.set_selected(False)
         self._refresh_thing_counters()
         self._clear_detail_sidebar()
 
     def select_by_path(self, path: str) -> bool:
-        """Open the thing that owns *path* and highlight that part.
+        """Open the item at *path*; the first one when it holds several."""
+        rows = self._model.rows_for_path(path)
+        return bool(rows) and self.select_item(self._model.get_entity(rows[0]))
+
+    def select_item(self, entity: dict) -> bool:
+        """Open the thing that owns *entity* and highlight that part.
 
         Used when the by-folder view hands an entity back: the user found it
         by location, so both panes have to land on it rather than merely open
         in the vicinity.
         """
-        for row in range(self._model.rowCount()):
-            entity = self._model.get_entity(row)
-            if not entity or entity.get("path", "") != path:
-                continue
-            self._selected_path = path
-            self._rebuild_entity_rows()
-            for thing in self._things_by_key.values():
-                if any(e.get("path", "") == path for e in thing["parts"]):
-                    self._select_thing(thing["key"])
-                    break
-            self._show_detail_sidebar(entity)
-            return True
-        return False
+        return self._select_key(item_key(entity))
+
+    def _select_key(self, key: str) -> bool:
+        entity = self._entity_by_key(key)
+        if entity is None:
+            return False
+        self._selected_key = key
+        self._apps_open = self._apps_open or in_programs(entity)
+        self._rebuild_entity_rows()
+        for thing in self._things_by_key.values():
+            if any(item_key(e) == key for e in thing["parts"]):
+                self._select_thing(thing["key"])
+                break
+        self._show_detail_sidebar(entity)
+        return True
 
     # ── grouping ──────────────────────────────────────────────────
 
@@ -6034,6 +6597,10 @@ class CategoryDetailView(QFrame):
         with one rhythm, instead of the old mix of rolled-up headers and bare
         rows where only some carried a chevron.
         """
+        with keep_list.remember(self._resolved):
+            return self._list_things()
+
+    def _list_things(self) -> list[dict]:
         ordered = []
         for proxy_row in range(self._proxy.rowCount()):
             sr = self._proxy.mapToSource(
@@ -6042,8 +6609,19 @@ class CategoryDetailView(QFrame):
             if entity:
                 ordered.append((sr, entity))
 
-        groups = group_entities([e for _sr, e in ordered], self._app_index())
         row_of = {id(e): sr for sr, e in ordered}
+        # The user's duplicates first, never in one row with those of programs.
+        theirs = [e for _sr, e in ordered if in_programs(e)]
+        things = self._things_of(
+            [e for _sr, e in ordered if not in_programs(e)] if theirs
+            else [e for _sr, e in ordered], row_of)
+        if theirs:
+            things += [dict(thing, key="apps:" + thing["key"], in_programs=True)
+                       for thing in self._things_of(theirs, row_of)]
+        return things
+
+    def _things_of(self, entities: list, row_of: dict) -> list[dict]:
+        groups = group_entities(entities, self._app_index())
 
         # A thing's row shows the whole thing's total, so it has to be RANKED
         # by that total. Left in first-appearance order it was positioned by
@@ -6066,31 +6644,35 @@ class CategoryDetailView(QFrame):
             solo = parts[0] if len(parts) == 1 else None
             if solo is not None:
                 key = f"row:{rows[0]}"
-                name = solo.get("name", "")
-                meta = _entity_contains_text(solo)
+                name = (_duplicate_title(solo) if solo.get("entity_type") == "duplicate_group"
+                        else solo.get("name", ""))
+                meta, more = _row_meta_text(solo), _entity_contains_text(solo)
                 risk = normalize_risk(solo.get("risk", "Review"))
                 size_bytes = int(solo.get("size_bytes", 0) or 0)
             else:
                 key = "group:" + (group.get("owner") or "").lower()
                 header = self._group_header_entity(group, len(parts))
                 name = header["name"]
-                meta = _entity_contains_text(header)
+                meta, more = _row_meta_text(header), _entity_contains_text(header)
                 risk = header["risk"]
                 size_bytes = header["size_bytes"]
-            things.append({
+            kept = [is_kept(e.get("path", "")) for e in parts]
+            thing = {
                 "key": key,
                 "name": name,
                 "meta": meta,
+                "more": more,
                 "risk": risk,
                 "size_bytes": size_bytes,
                 "parts": parts,
                 "rows": rows,
                 "group": None if solo is not None else group,
-                "armed": sum(1 for r in rows
-                             if r >= 0 and self._model.is_checked(r)),
-                "kept": sum(1 for e in parts
-                            if _entity_actionability(e) == "kept"),
-            })
+                "tickable": [r for r, e, k in zip(rows, parts, kept)
+                             if r >= 0 and finding_case.can_tick(e, k)],
+                "kept": sum(kept),
+            }
+            self._count_armed(thing)
+            things.append(thing)
         return things
 
     def _group_header_entity(self, group: dict, total: int) -> dict:
@@ -6110,6 +6692,16 @@ class CategoryDetailView(QFrame):
             if not representative or candidate.get("entity_type") == representative.get("entity_type"):
                 representative = candidate
                 break
+        # What most of it is. It used to fall back to "application", so all 36
+        # groups in Cache & Temp explained themselves as installed programs.
+        weight: dict = {}
+        for member in members:
+            kind = member.get("entity_type", "")
+            weight[kind] = weight.get(kind, 0) + int(member.get("size_bytes", 0) or 0)
+        main_type = root.get("entity_type") or max(weight, key=weight.get, default="")
+        kind_label = next((e.get("entity_type_label") or e.get("semantic_label") or ""
+                           for e in members if e.get("entity_type") == main_type), "")
+        count = tr_count("{n} parts", total, singular="1 part", n=total)
         return {
             "name": group_label(group),
             "path": group.get("owner", ""),
@@ -6123,12 +6715,21 @@ class CategoryDetailView(QFrame):
             "category": root.get("category", "") or next(
                 (e.get("category", "") for e in members if e.get("category")), ""),
             "risk": _group_risk(group),
-            "entity_type": root.get("entity_type", "application"),
-            "entity_type_label": tr("{n} items in this app", n=total),
+            "entity_type": main_type,
+            # The count first: the row is narrow and cuts from the end.
+            "entity_type_label": f"{count} · {tr(kind_label)}" if kind_label else count,
+            "kind_label": kind_label,
+            "group_parts": members,
+            # Whether the folder is itself one of the findings, which is what
+            # an AI answer needs to be kept with.
+            "has_root": bool(representative),
+            "answer_key": item_key(representative) if representative else "",
             "group_locations": group_locations(group),
             "is_group": True,
             **{key: representative.get(key, "none" if key == "ai_status" else "")
-               for key in ("ai_status", "ai_explanation", "ai_error", "ai_language", "ai_model")},
+               for key in ("ai_status", "ai_explanation", "ai_error", "ai_language", "ai_model",
+                           "ai_advice")},
+            "ai_detailed": representative.get("ai_detailed") or {},
         }
 
     # Every row is a real widget in one QVBoxLayout, and each one's
@@ -6153,36 +6754,48 @@ class CategoryDetailView(QFrame):
 
     def _rebuild_entity_rows(self):
         """Repopulate the left pane, reusing pooled row widgets."""
-        things = self._things()
-        visible = self._proxy.rowCount()
+        everything = self._things()
+        things = [t for t in everything if not t.get("in_programs")]
+        theirs = everything[len(things):]
+        visible = self._proxy.rowCount() - sum(len(t["parts"]) for t in theirs)
         total_things = len(things)
         if total_things > self._ROW_RENDER_CAP:
             things = things[:self._ROW_RENDER_CAP]
+        own = len(things)
+        if self._apps_open:
+            things = things + theirs[:self._ROW_RENDER_CAP]
         self._things_by_key = {t["key"]: t for t in things}
-        shown = len(things)
+        shown = own
         if total_things > shown:
             self._list_count_lbl.setText(tr(
-                "// showing {shown:,} of {total:,} — search or filter to narrow",
-                shown=shown, total=total_things))
+                "// first {shown:,} shown — search or filter for the rest",
+                shown=shown))
         else:
             self._list_count_lbl.setText(
                 tr("// {n:,} visible", n=shown) if shown == visible
                 else tr("// {shown:,} rows · {total:,} items",
                         shown=shown, total=visible))
 
+        self._apps_header.setVisible(bool(theirs))
+        self._apps_header.show_group(theirs, self._apps_open, self._ROW_RENDER_CAP)
+        self._list_empty_lbl.setText(
+            tr("No duplicates among your files.") if theirs and not self._narrowed()
+            else tr("No findings match the current search or status filters."))
+        self._list_empty_lbl.setVisible(not own)
         if not things:
             for row in self._row_pool:
                 row.setVisible(False)
-            self._list_empty_lbl.setVisible(True)
             self._selected_thing_key = ""
-            self._selected_path = ""
+            self._selected_key = ""
             self._rebuild_parts()
             self._refresh_select_all_label()
             self._update_footer()
             return
 
-        self._list_empty_lbl.setVisible(False)
         self._populate_rows(things)
+        # After the user's own rows; the pooled ones keep their order.
+        self._list_layout.removeWidget(self._apps_header)
+        self._list_layout.insertWidget(1 + own, self._apps_header)
 
         if self._selected_thing_key not in self._things_by_key:
             self._select_thing(things[0]["key"])
@@ -6190,6 +6803,10 @@ class CategoryDetailView(QFrame):
             self._rebuild_parts()
         self._refresh_select_all_label()
         self._update_footer()
+
+    def _toggle_program_copies(self):
+        self._apps_open = not self._apps_open
+        self._rebuild_entity_rows()
 
     def _populate_rows(self, things: list):
         """Bind or build one row per thing, then hide the unused tail.
@@ -6206,6 +6823,7 @@ class CategoryDetailView(QFrame):
             else:
                 row = ThingRow(thing)
                 row.clicked.connect(self._select_thing)
+                row.tick_requested.connect(self._toggle_thing)
                 self._row_pool.append(row)
                 # Insert before the trailing stretch so order stays stable.
                 self._list_layout.insertWidget(
@@ -6218,6 +6836,10 @@ class CategoryDetailView(QFrame):
             row.set_selected(thing["key"] == self._selected_thing_key)
         for j in range(len(things), len(self._row_pool)):
             self._row_pool[j].setVisible(False)
+        shown = self._row_pool[:len(things)]
+        width = max((row._risk_badge.sizeHint().width() for row in shown), default=0)
+        for row in shown:
+            row.set_badge_width(width)
 
     def _select_thing(self, key: str):
         """Open a thing in the right pane."""
@@ -6238,9 +6860,31 @@ class CategoryDetailView(QFrame):
             thing = self._things_by_key.get(row.key())
             if thing is None:
                 continue
-            thing["armed"] = sum(1 for r in thing["rows"]
-                                 if r >= 0 and self._model.is_checked(r))
+            self._count_armed(thing)
             row.refresh_armed()
+
+    def _count_armed(self, thing: dict):
+        armed = [r for r in thing["rows"] if r >= 0 and self._model.is_checked(r)]
+        thing["armed"] = len(armed)
+        # A bucket of files with only some of them ticked is not all of it.
+        thing["some_files"] = any(
+            (chosen := self._model.file_selection(r)) is not None
+            and len(chosen) < (_entity_file_group_size(self._model.get_entity(r))
+                               or self._model.get_entity(r).get("file_count", 0))
+            for r in armed)
+
+    def _toggle_thing(self, key: str):
+        """The box on a row: all of it, or none of it once all of it is on."""
+        thing = self._things_by_key.get(key)
+        if thing is None:
+            return
+        rows = set(thing["tickable"])
+        every = (all(self._model.is_checked(r) for r in rows)
+                 and not thing.get("some_files"))
+        self._model.set_checked_rows(rows, not every)
+        # A group is opened, so what was ticked is on screen.
+        if not every and len(thing["parts"]) > 1:
+            self._select_thing(key)
 
     # ── Parts: the right pane ─────────────────────────────────────
 
@@ -6294,15 +6938,13 @@ class CategoryDetailView(QFrame):
         # Discord's own location, scale and risk appeared nowhere. The thing
         # you opened is the subject; its parts are how you go deeper, and
         # picking one puts a crumb back to here.
-        paths = [e.get("path", "") for e in thing["parts"]]
-        if self._selected_path not in paths:
-            self._selected_path = ""
+        entity = next((e for e in thing["parts"]
+                       if item_key(e) == self._selected_key), None)
+        if entity is None:
+            self._selected_key = ""
             self._inspect_parent(thing)
         else:
-            entity = next((e for e in thing["parts"]
-                           if e.get("path", "") == self._selected_path), None)
-            if entity is not None:
-                self._show_detail_sidebar(entity)
+            self._show_detail_sidebar(entity)
 
     def _thing_summary(self, thing: dict) -> str:
         """The line under a thing's name: its size, its parts, its state."""
@@ -6320,21 +6962,18 @@ class CategoryDetailView(QFrame):
     def _select_all_parts(self):
         """Arm every part of the thing on screen — and only those."""
         thing = self._current_thing()
-        if thing is None:
+        if thing is None and not self._review_rows:
             return
-        rows = {r for r, e in zip(thing["rows"], thing["parts"])
-                if r >= 0 and _entity_actionability(e)
-                not in ("protected", "kept")}
+        listed = self._review_rows or list(zip(thing["rows"], thing["parts"]))
+        rows = {r for r, e in listed
+                if r >= 0 and finding_case.can_tick(e)}
         if rows:
             self._model.set_checked_rows(rows, True)
 
-    def _arm_path(self, path: str, checked: bool):
+    def _arm_item(self, key: str, checked: bool):
         """Tick the entity the inspector is showing."""
-        for row in range(self._model.rowCount()):
-            entity = self._model.get_entity(row)
-            if entity and entity.get("path", "") == path:
-                self._apply_check(row, checked)
-                return
+        row = self._model.row_for_key(key)
+        self._apply_check(row, checked)
 
     def _toggle_keep(self, path: str):
         """Start or stop keeping *path*, and re-read every row that shows it."""
@@ -6352,29 +6991,26 @@ class CategoryDetailView(QFrame):
             self._show_toast(tr("Could not save Keep preferences. Nothing changed. Check disk space and permissions."))
             return
         # A Keep mark can un-arm something that was already ticked.
-        for row in range(self._model.rowCount()):
-            entity = self._model.get_entity(row)
-            if entity and is_kept(entity.get("path", "")):
-                self._apply_check(row, False)
+        self._model.reset_rows([
+            row for row in range(self._model.rowCount())
+            if self._model.is_checked(row)
+            and is_kept(self._model.get_entity(row).get("path", ""))])
+        inspected = self._inspected_key
         self._rebuild_entity_rows()
-        for row in range(self._model.rowCount()):
-            entity = self._model.get_entity(row)
-            if entity and entity.get("path", "") == path:
-                self._show_detail_sidebar(entity, keep_trail=True)
-                break
+        entity = self._finding_by_key(inspected)
+        if entity is not None:
+            self._show_detail_sidebar(entity, keep_trail=True)
 
     def _sync_row_selection(self):
-        for path, row in self._row_widgets.items():
-            row.set_selected(path == self._selected_path
-                             and bool(self._selected_path))
+        for key, row in self._row_widgets.items():
+            row.set_selected(key == self._selected_key)
 
     def _sync_row_check_states(self):
         # Called on theme change: restyle each visible row and re-tint its
         # badge, which Badge only does when explicitly asked.
-        for path, row in self._row_widgets.items():
+        for key, row in self._row_widgets.items():
             row.set_checked(self._model.is_checked(row.source_row()))
-            row.set_selected(path == self._selected_path
-                             and bool(self._selected_path))
+            row.set_selected(key == self._selected_key)
             row._risk_badge.refresh_style()
         for row in self._row_pool:
             row._risk_badge.refresh_style()
@@ -6384,20 +7020,63 @@ class CategoryDetailView(QFrame):
         """Update a single entity in-place without resetting filters/checks."""
         if self._session_context is not None:
             entity = dict(entity, _session_context=self._session_context)
+        entity = finding_case.prepare(entity)
         row_idx = self._model.update_entity_by_path(entity)
+        key = item_key(entity)
         if row_idx < 0:
+            if key == self._inspected_key and not self._review_rows:
+                self._show_detail_sidebar(entity, keep_trail=True)
             return
-        path = entity.get("path", "")
-        row = self._row_widgets.get(path)
+        row = self._row_widgets.get(key)
         if row:
             checked = self._model.is_checked(row_idx)
             row.bind(row_idx, entity, checked)
-            row.set_selected(path == self._selected_path and bool(self._selected_path))
-        if path and _path_key(path) == _path_key(self._inspected_path):
-            if self._detail_widget._current_entity.get("is_group"):
+            row.set_selected(key == self._selected_key)
+        if self._review_rows:
+            return    # the project's own answer; it is shown on the way back
+        shown = self._detail_widget._current_entity
+        if shown.get("is_group") and self._inspected_key == item_key(shown):
+            if answer_key(shown) == key:
                 self._inspect_parent()
-            else:
-                self._show_detail_sidebar(entity, keep_trail=True)
+        elif key == self._inspected_key:
+            self._show_detail_sidebar(entity, keep_trail=True)
+
+    def update_presence(self, keys, entities: list):
+        """Rebind the rows in *keys* from *entities*, keeping place and ticks.
+
+        A tick on something that may no longer go is taken away by the model as
+        Podbye's own doing, so it does not read as the user's choice.
+        """
+        changed = {}
+        for entity in entities:
+            if item_key(entity) in keys:
+                if self._session_context is not None:
+                    entity = dict(entity, _session_context=self._session_context)
+                entity = finding_case.prepare(entity)
+                changed[item_key(entity)] = entity
+        if not changed:
+            if self._inspected_key in keys and not self._review_rows:
+                # Opened from a folder of projects; it has no row here.
+                entity = self._finding_by_key(self._inspected_key)
+                if entity is not None:
+                    self._show_detail_sidebar(entity, keep_trail=True)
+            return
+        self.entities = [changed.get(item_key(e), e) for e in self.entities]
+        rows = self._model.replace_entities(changed)
+        self._model.reset_rows([row for row in rows if not finding_case.can_tick(
+            self._model.get_entity(row))])
+        self._proxy.invalidate()
+        self._show_total()
+        self._refresh_select_all_label()
+        self._rebuild_entity_rows()
+        self._update_selection_display()
+        shown = self._detail_widget._current_entity or {}
+        if self._review_rows or not self._inspected_key:
+            return
+        if shown.get("is_group"):
+            self._inspect_parent()
+        elif self._inspected_key in changed:
+            self._show_detail_sidebar(changed[self._inspected_key], keep_trail=True)
 
     def _part_trail(self) -> list:
         """The crumb over a selected part: the thing it belongs to.
@@ -6413,7 +7092,12 @@ class CategoryDetailView(QFrame):
         entity = self._model.get_entity(source_row)
         if not entity:
             return
-        self._selected_path = entity.get("path", "")
+        if self._review_rows:
+            # Opened from a project's generated parts: the crumb leads back to
+            # the project, so the row selected in the list stays selected.
+            self._show_detail_sidebar(entity, keep_trail=True)
+            return
+        self._selected_key = item_key(entity)
         self._sync_row_selection()
         self._show_detail_sidebar(entity)
 
@@ -6421,7 +7105,8 @@ class CategoryDetailView(QFrame):
         self._apply_check(source_row, checked)
 
     def _apply_check(self, source_row: int, checked: bool):
-        if source_row < 0:
+        if source_row < 0 or checked and not finding_case.can_tick(
+                self._model.get_entity(source_row)):
             return
         self._model.setData(
             self._model.index(source_row, COL_CHECK),
@@ -6638,6 +7323,10 @@ class LoadingStateWidget(QFrame):
         self._stat_unknown.setText(f"{ungrouped_files:,}")
         self._stat_entities.setText(f"{entities_created:,}")
         self._stat_coverage.setText(f"{coverage_pct}%")
+
+
+# Clear space under the strips above the results.
+NOTICE_GAP = 14
 
 
 class PartialResultsNotice(QFrame):
@@ -6904,7 +7593,6 @@ class FindingsDashboard(QWidget):
         # Findings has a lot of inline-palette styling (StorageOverview cards,
         # the entity detail block, the donut chart, category cards). Re-apply
         # them when the theme changes so colours don't stay stale.
-        from app.themes.theme_manager import theme_signaller
         theme_signaller().theme_changed.connect(self._on_theme_changed)
 
         # Initial state check
@@ -6915,6 +7603,7 @@ class FindingsDashboard(QWidget):
             notice = getattr(self, "_partial_notice", None)
             if notice is not None:
                 notice.apply_style()
+            self._btn_scan_again.setStyleSheet(ask_ai_button_qss())
             if hasattr(self, "_overview_view") and self._overview_view is not None:
                 self._overview_view._apply_panel_colors()
                 if hasattr(self._overview_view, "_donut"):
@@ -6924,14 +7613,9 @@ class FindingsDashboard(QWidget):
                 # The category heading bakes its hue into a stylesheet too.
                 if getattr(cv, "category", ""):
                     cv._apply_title_color()
+                    cv._dup_intro.setStyleSheet(text_qss("advice"))
                 if hasattr(cv, "_detail_widget") and cv._detail_widget is not None:
                     cv._detail_widget._apply_block_styles()
-                    # Built with the palette that was live at construction, so
-                    # without this the Ask AI button kept the old theme's
-                    # accent and border after a switch.
-                    btn = getattr(cv._detail_widget, "_ai_ask_btn", None)
-                    if btn is not None:
-                        btn.setStyleSheet(ask_ai_button_qss())
                 # Same for the sort dropdown: apply_reference_style() bakes the
                 # palette in, and nothing re-applied it.
                 combo = getattr(cv, "_sort_combo", None)
@@ -6969,7 +7653,16 @@ class FindingsDashboard(QWidget):
         self._partial_notice = PartialResultsNotice(
             on_resume=self._on_resume_analysis)
         self._partial_notice.setVisible(False)
-        self._main_layout.addWidget(self._partial_notice)
+        # The strips own the space under them, so no view has to leave room for
+        # a strip it does not know about. The overview left none, and "Browse
+        # by folder" sat against the banner.
+        self._notices = QWidget()
+        notices = QVBoxLayout(self._notices)
+        notices.setContentsMargins(0, 0, 0, NOTICE_GAP)
+        notices.setSpacing(0)
+        notices.addWidget(self._partial_notice)
+        self._notices.setVisible(False)
+        self._main_layout.addWidget(self._notices)
 
         # Results an older classifier made, which could not be migrated, can
         # be browsed but not cleaned from. Said here, before a cleanup is
@@ -6979,14 +7672,19 @@ class FindingsDashboard(QWidget):
         _on_row = QHBoxLayout(self._outdated_notice)
         _on_row.setContentsMargins(22, 7, 22, 7)
         _on_row.setSpacing(10)
-        _on_row.addWidget(Badge(tr("SCAN AGAIN"), "partial_halted"),
-                          alignment=Qt.AlignVCenter)
+        # The only "Scan again" on the page: this is about every result shown,
+        # not about whichever one is selected.
         self._outdated_text = QLabel("")
         self._outdated_text.setObjectName("Dim")
         self._outdated_text.setWordWrap(True)
         _on_row.addWidget(self._outdated_text, stretch=1, alignment=Qt.AlignVCenter)
+        self._btn_scan_again = QPushButton(tr("Scan again"))
+        self._btn_scan_again.setCursor(Qt.PointingHandCursor)
+        self._btn_scan_again.setStyleSheet(ask_ai_button_qss())
+        self._btn_scan_again.clicked.connect(self.navigate_to_analyze.emit)
+        _on_row.addWidget(self._btn_scan_again, alignment=Qt.AlignVCenter)
         self._outdated_notice.setVisible(False)
-        self._main_layout.addWidget(self._outdated_notice)
+        notices.addWidget(self._outdated_notice)
 
         # Stacked widget for view switching
         self._stack = QStackedWidget()
@@ -7056,6 +7754,8 @@ class FindingsDashboard(QWidget):
         ss.scan_finished.connect(self._on_scan_finished)
         ss.entities_ready.connect(self._on_entities_ready)
         ss.session_restored.connect(self._on_session_restored)
+        if hasattr(ss, "presence_changed"):
+            ss.presence_changed.connect(self._on_presence_changed)
         ss.skipped_entries_updated.connect(self._on_skipped_updated)
         ss.ui_refresh.connect(self._on_ui_refresh)
         ss.ai_finding_updated.connect(self._on_ai_finding_updated)
@@ -7098,7 +7798,7 @@ class FindingsDashboard(QWidget):
         # Once entities are ready, switch to dashboard even if AI is running
         elif phase in ("filesystem", "entity_detection") or (is_active and not has_entities):
             self._show_loading(phase)
-        elif has_entities or phase in ("ai_classification", "complete"):
+        elif has_entities or phase in ("duplicates", "ai_classification", "complete"):
             self._show_dashboard()
         elif self._scan_state.display_count() > 0:
             # Findings exist but no entities (e.g. restored session) — show dashboard
@@ -7174,14 +7874,21 @@ class FindingsDashboard(QWidget):
         notice.setVisible(show)
         outdated = getattr(self, "_outdated_notice", None)
         if outdated is not None:
-            from app.state.result_freshness import outdated_results_message
+            from app.state.result_freshness import (
+                outdated_results_message, unchecked_results_message)
             is_current = getattr(self._scan_state, "classifier_is_current", None)
             stale_rules = bool(showing_results and callable(is_current)
                                and not self._scan_state.is_running
                                and not is_current())
+            unchecked = getattr(self._scan_state, "restored_without_file_checks", None)
+            no_checks = bool(showing_results and not stale_rules
+                             and callable(unchecked) and unchecked())
             if stale_rules:
                 self._outdated_text.setText(outdated_results_message())
-            outdated.setVisible(stale_rules)
+            elif no_checks:
+                self._outdated_text.setText(unchecked_results_message())
+            outdated.setVisible(stale_rules or no_checks)
+        self._notices.setVisible(show or outdated is not None and not outdated.isHidden())
 
     def _on_view_partial_results(self):
         """Open the ordinary Findings views over what the stopped run found."""
@@ -7308,15 +8015,11 @@ class FindingsDashboard(QWidget):
         so the tree hands the user back to the view that can act on it."""
         category = entity.get("category") or "Unknown"
         self._show_category(category)
-        path = entity.get("path", "")
-        if path:
-            self._category_view.select_by_path(path)
+        self._category_view.select_item(entity)
 
     def _show_category(self, category: str):
         entities, total = self._get_entities_for_category(category)
-        cap = self._ENTITY_CAP
-        cap_notice = f"Showing {cap:,} of {total:,} — use Analyze for the full list." if total > cap else ""
-        self._category_view.set_category(category, entities, cap_notice=cap_notice)
+        self._category_view.set_category(category, entities, total)
         self._stack.setCurrentWidget(self._category_view)
         # This view is reused across categories. Reset only on navigation;
         # background refreshes of the current category keep normal scrolling.
@@ -7328,6 +8031,9 @@ class FindingsDashboard(QWidget):
         self._current_category = category
         self._viewed_categories.add(category)
         self._sync_partial_notice()
+        look = getattr(self._scan_state, "look_for_missing", None)
+        if callable(look):
+            look([item_key(entity) for entity in entities])
 
     def open_category(self, category_name: str) -> bool:
         """Open Findings directly to a specific category (called from Analyze category click)."""
@@ -7413,14 +8119,27 @@ class FindingsDashboard(QWidget):
         if self._current_view != "category" or not self._current_category:
             return
         try:
-            entity = item.to_dict() if hasattr(item, "to_dict") else dict(item)
+            as_shown = getattr(self._scan_state, "as_shown", None)
+            entity = (dict(item) if not hasattr(item, "to_dict")
+                      else as_shown(item) if callable(as_shown) else item.to_dict())
         except Exception:
             return
         cat_norm = canonical_category(entity.get("category"))
-        if cat_norm != self._current_category:
+        if (cat_norm != self._current_category
+                and item_key(entity) != self._category_view._inspected_key):
             return
         self._category_view.update_entity(entity)
         
+    def _on_presence_changed(self, keys):
+        """Some items are not where the scan found them. Say so in place."""
+        self._last_category_data = None
+        if self._current_view == "category" and self._current_category:
+            self._category_view.update_presence(
+                keys, self._get_entities_for_category(self._current_category)[0])
+        else:
+            self._pending_refresh = True
+            self._do_refresh()
+
     def _do_refresh(self):
         """Perform the actual refresh (called after debounce delay)."""
         if not self._pending_refresh:
@@ -7439,11 +8158,9 @@ class FindingsDashboard(QWidget):
             return
 
         category_data = self._aggregate_by_category()
-        data_hash = f"{sum(d['size_bytes'] for d in category_data.values())}:{len(category_data)}"
-
-        if self._last_category_data == data_hash:
+        if self._last_category_data == category_data:
             return
-        self._last_category_data = data_hash
+        self._last_category_data = category_data
 
         self._dashboard_view.update_categories(category_data)
 
@@ -7507,7 +8224,9 @@ class FindingsDashboard(QWidget):
         return categories
 
     # Maximum entities to load into the table — prevents OOM on scans with millions of files.
-    _ENTITY_CAP = 5_000
+    # A whole-drive smart scan holds about 10,000 items, so it is reached only
+    # by the raw file list. The rows drawn are limited separately.
+    _ENTITY_CAP = 10_000
 
     def _get_entities_for_category(self, category: str) -> tuple[list, int]:
         """Return (capped_entities, total_count) for the given category."""
@@ -7527,6 +8246,12 @@ class FindingsDashboard(QWidget):
                 if len(matched) >= self._ENTITY_CAP * 2:
                     break
         return matched[:self._ENTITY_CAP], len(matched)
+
+    def set_comparison(self, analyze):
+        self._category_view.set_comparison(analyze)
+
+    def refresh_comparison(self):
+        self._category_view.refresh_comparison()
 
     def set_scan_state(self, scan_state):
         """Connect to shared scan state."""

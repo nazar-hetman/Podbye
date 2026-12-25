@@ -91,7 +91,7 @@ class _RowHoverFilter(QObject):
 from app.themes.theme_manager import get_palette
 from app.models.finding import _format_size
 from app.models.risk import normalized_risk_totals
-from app.i18n import tr
+from app.i18n import tr, tr_count
 from app.services.cleanup_result_classifier import (
     STATE_ALREADY_CLEAN,
     STATE_FAILED,
@@ -100,6 +100,7 @@ from app.services.cleanup_result_classifier import (
     STATE_SKIPPED,
     STATE_SUCCESS,
     assess_cleanup_counts,
+    listed_apart_text,
 )
 from app.themes.theme_manager import rgba as _rgba
 from app.widgets.panels import apply_tactical_label
@@ -242,18 +243,21 @@ def _estimated_reclaimable(record: dict) -> int:
     return 0
 
 
-def _freed_for_session(session_id: str) -> tuple[int, int]:
+def _freed_for_session(session_id: str, records: list | None = None) -> tuple[int, int]:
     """(bytes_freed, items_removed) across cleanups spawned by this scan session.
 
     Cleanup records store the scan session_id that spawned them, so an analyze
     session can report what was actually deleted from its findings — not just
     what was reclaimable. Best-effort; returns (0, 0) when nothing links.
+    *records* are the cleanup records already loaded, if the caller has them.
     """
     if not session_id:
         return 0, 0
-    from app.state.session_store import load_cleanup_records
+    if records is None:
+        from app.state.session_store import load_cleanup_records
+        records = load_cleanup_records()
     freed = items = 0
-    for rec in load_cleanup_records():
+    for rec in records:
         if rec.get("session_id") == session_id:
             freed += int(rec.get("total_bytes_freed", 0) or 0)
             items += int(rec.get("succeeded_count", 0) or 0)
@@ -432,11 +436,15 @@ def _cleanup_skipped_count(record: dict) -> int:
         "skipped_not_recyclable_count"))
 
 
+def _outcome_counts(record: dict) -> dict:
+    """Per-outcome path counts; empty for records that predate per-path outcomes."""
+    from app.state.session_store import cleanup_outcome_counts
+    return cleanup_outcome_counts(record) or {}
+
+
 def _verification_failures(record: dict) -> int:
     """Failed paths a pre-removal check refused, where the record kept them."""
-    from app.services.cleanup_engine import count_verification_failures
-    failed = (record.get("outcomes") or {}).get("failed") or []
-    return count_verification_failures(failed, record.get("errors_by_path") or {})
+    return int(_outcome_counts(record).get("verification_failed", 0) or 0)
 
 
 def _cleanup_status(record: dict) -> tuple[str, str]:
@@ -485,6 +493,7 @@ def _cleanup_assessment_for_history(record: dict):
     keeps the saved verdict and explains that the facts below are the counts
     captured at the time, rather than presenting two outcomes for one run.
     """
+    counts = _outcome_counts(record)
     assessment = assess_cleanup_counts(
         succeeded_count=record.get("succeeded_count", 0),
         in_use_count=record.get("in_use_count", 0),
@@ -493,13 +502,25 @@ def _cleanup_assessment_for_history(record: dict):
         category_label="Cleanup run",
         retry_label="the cleanup",
         all_recoverable=record.get("mode") != "permanent",
-        verification_failed_count=_verification_failures(record),
+        # Uncertain items other than mismatches, which get their own line.
+        unverified=bool(counts.get("unverified_only", 0)),
+        unattempted_count=int(counts.get("unattempted", 0) or 0),
+        verification_failed_count=int(counts.get("verification_failed", 0) or 0),
+        # Records written before the mismatched bucket existed simply do not
+        # carry the key; .get() keeps them reading exactly as they always did.
+        mismatched_count=int(counts.get("mismatched", 0) or 0),
     )
     stored = record.get("result_state")
-    if ("outcomes" in record and assessment.state == STATE_SKIPPED
+    if (counts and assessment.state == STATE_SKIPPED
             and _cleanup_skipped_count(record) > record.get("skipped_protected_count", 0)):
         assessment = replace(assessment, explanation_text=tr(
             "Nothing was removed from {label}.", label=tr("Cleanup run")))
+    apart = listed_apart_text(int(record.get("listed_apart_count", 0) or 0))
+    if apart and assessment.state == STATE_SUCCESS and stored == STATE_PARTIAL:
+        return replace(assessment, state=stored, explanation_text=apart)
+    if apart:
+        assessment = replace(assessment,
+                             explanation_text=f"{assessment.explanation_text} {apart}")
     if not stored or stored == assessment.state:
         return assessment
 
@@ -552,9 +573,28 @@ class CleanupRecordDetail(QFrame):
         layout.setSpacing(6)
 
         items = record.get("items", [])
-        if "outcomes" in record:
-            succeeded_paths = set(record["outcomes"].get("succeeded", []))
-            items = [item for item in items if item.get("path") in succeeded_paths]
+        receipt_sized = False
+        counts = _outcome_counts(record)
+        # A queued folder expands into member files, so the receipts name
+        # files while the item names the selected parent. Keep each item that
+        # holds a recycled member, credited with the receipts at or under its
+        # path (each going to the deepest item holding it), not its planned
+        # size: a partial cleanup credited 4 KB in the headline and 16 KB here.
+        # A schema-2 summary stores both per item; a complete record is
+        # credited here from its lists. Records without per-path bytes keep
+        # the item sizes they always showed.
+        if record.get("outcome_counts") is not None:
+            items = [dict(item, reclaimable_bytes=int(item.get("cleaned_bytes", 0) or 0))
+                     for item in items if item.get("cleaned")]
+            receipt_sized = True
+        elif isinstance(record.get("outcomes"), dict):
+            from app.state.session_store import credit_cleaned_items
+            outcomes = record["outcomes"]
+            receipt_bytes = outcomes.get("bytes_by_path")
+            credit = credit_cleaned_items(items, outcomes.get("succeeded", []), receipt_bytes)
+            items = [dict(item, reclaimable_bytes=size) if isinstance(receipt_bytes, dict)
+                     else item for item, (cleaned, size) in zip(items, credit) if cleaned]
+            receipt_sized = isinstance(receipt_bytes, dict)
         mode = record.get("mode", "recycle_bin")
         succeeded = record.get("succeeded_count", 0)
         in_use = record.get("in_use_count", 0)
@@ -564,9 +604,15 @@ class CleanupRecordDetail(QFrame):
         # Preserve legacy display semantics; complete new records can account
         # for every item left on disk, including safeguard refusals.
         total_exceptions = in_use + failed
-        if "outcomes" in record:
+        if counts:
             total_exceptions += _cleanup_skipped_count(record)
-            total_exceptions += len(record["outcomes"].get("unattempted", ()))
+            total_exceptions += int(counts.get("unattempted", 0) or 0)
+        # Uncertain items are a subset of failed: the run never confirmed
+        # whether the bin took them. Calling those "not removed" claims a
+        # certainty the outcome does not have, so they are counted and
+        # labelled separately from the items known to be left in place.
+        uncertain = int(counts.get("unverified", 0) or 0)
+        confirmed_exceptions = max(0, total_exceptions - uncertain)
         assessment = _cleanup_assessment_for_history(record)
 
         # ── Outcome row ───────────────────────────────────────────
@@ -582,14 +628,19 @@ class CleanupRecordDetail(QFrame):
         # repeating it here just spent the widest slot on a word the eye had
         # already read.
         _bold_keys = (tr("PERMANENTLY DELETED"),)
-        for lbl, val, col in [
+        stat_rows = [
             (tr("PERMANENTLY DELETED") if mode == "permanent" else tr("RECYCLED"),
              _format_size(freed), p.get("safe", "#7aa88a")),
             (tr("ITEMS MOVED") if mode == "recycle_bin" else tr("ITEMS REMOVED"),
              f"{succeeded:,}", ""),
-            (tr("NOT REMOVED"), f"{total_exceptions:,}" if total_exceptions else tr("None"),
-             p.get("review", "#c7a66c") if total_exceptions else ""),
-        ]:
+            (tr("NOT REMOVED"),
+             f"{confirmed_exceptions:,}" if confirmed_exceptions else tr("None"),
+             p.get("review", "#c7a66c") if confirmed_exceptions else ""),
+        ]
+        if uncertain:
+            stat_rows.append((tr("UNCERTAIN"), f"{uncertain:,}",
+                              p.get("review", "#c7a66c")))
+        for lbl, val, col in stat_rows:
             stats.addLayout(_kv(lbl, val, p, val_size=11,
                                 bold=lbl in _bold_keys, val_color=col))
         stats.addStretch()
@@ -597,8 +648,10 @@ class CleanupRecordDetail(QFrame):
 
         # ── Outcome line ──────────────────────────────────────────
         # Same shape as the scan panel's "Completed · Adaptive scan · scanned X".
+        removed = tr_count("{n:,} items removed", succeeded,
+                           singular="{n:,} item removed", n=succeeded)
         layout.addWidget(_muted_line(
-            f"{_cleanup_mode_label(mode)} · {succeeded:,} {tr('items removed')}"
+            f"{_cleanup_mode_label(mode)} · {removed}"
             f" · {_format_size(freed)} "
             # Recycling is a move, and a move on the same volume frees nothing
             # until the bin is emptied — see app/services/recycle_bin.py, where
@@ -625,8 +678,11 @@ class CleanupRecordDetail(QFrame):
             exceptions.append(tr("{n:,} in use", n=in_use))
         if failed:
             exceptions.append(tr("{n:,} failed", n=failed))
-        if record.get("outcomes", {}).get("unattempted"):
-            exceptions.append(tr("Not attempted") + f" · {len(record['outcomes']['unattempted']):,}")
+        # Folder retention is not an exception: a folder that survives with its
+        # files recycled is the intended outcome, not something to act on. It
+        # used to be appended to "Still requires attention" here.
+        if counts.get("unattempted"):
+            exceptions.append(tr("Not attempted") + f" · {int(counts['unattempted']):,}")
         if skipped:
             exceptions.append(tr("{n:,} protected skipped", n=skipped))
         for key, label in (("skipped_kept_count", tr("Keep")),
@@ -648,18 +704,23 @@ class CleanupRecordDetail(QFrame):
 
         # ── Targets — grouped, structured preview ─────────────────
         layout.addWidget(_eyebrow(tr("TOP CLEANED"), p))
-        _breakdown_rows(
-            layout,
-            _cleanup_top_categories(
+        if "cleaned_categories" in record:
+            rows = [(tr(row["category"]), row["count"], row["size"])
+                    for row in record["cleaned_categories"]]
+            rows.sort(key=lambda row: (row[2], row[1]), reverse=True)
+            rows = rows[:self._MAX_GROUPS]
+        else:
+            rows = _cleanup_top_categories(
                 items, self._MAX_GROUPS,
-                sizes_trusted=record.get("item_sizes") == "measured"),
-            p, tr("No cleaned categories recorded"))
+                sizes_trusted=(receipt_sized or record.get("item_sizes") == "measured"))
+        _breakdown_rows(layout, rows, p, tr("No cleaned categories recorded"))
 
 
 class SessionDetail(QFrame):
     """Compact contextual detail for a scan session."""
 
-    def __init__(self, record: dict, on_open, on_rerun, parent=None):
+    def __init__(self, record: dict, on_open, on_rerun, parent=None,
+                 live_checked: bool = False, cleanup_records: list | None = None):
         super().__init__(parent)
         self.setObjectName("PanelAlt")
         p = get_palette()
@@ -692,7 +753,8 @@ class SessionDetail(QFrame):
         reclaimable_text = _format_size(reclaimable) if has_reclaimable else tr("Not recorded")
         # What was actually deleted from this session's findings (cleanups link
         # back by session_id). Only shown once something has been cleaned.
-        freed_bytes, freed_items = _freed_for_session(record.get("session_id", ""))
+        freed_bytes, freed_items = _freed_for_session(record.get("session_id", ""),
+                                                      cleanup_records)
         rows = [
             # Same reasoning as the cleanup panel — this row opens on its
             # headline figure rather than on a restatement of the run's state.
@@ -749,10 +811,17 @@ class SessionDetail(QFrame):
 
         # Results that the cleanup gate will refuse say so before they open.
         from app.state.result_freshness import (
-            outdated_results_message, saved_results_need_rescan)
-        from app.state.session_store import saved_classifier_version
+            outdated_results_message, saved_results_need_rescan,
+            unchecked_results_message)
+        from app.state.session_store import (
+            saved_classifier_version, saved_results_have_file_checks)
+        message = ""
         if saved_results_need_rescan(saved_classifier_version(record)):
-            note = QLabel(outdated_results_message())
+            message = outdated_results_message()
+        elif not live_checked and saved_results_have_file_checks(record) is False:
+            message = unchecked_results_message()
+        if message:
+            note = QLabel(message)
             note.setObjectName("RescanNotice")
             note.setWordWrap(True)
             note.setStyleSheet(f"font-size: 10px; color: {p.get('review', '#c7a66c')};")
@@ -801,6 +870,7 @@ class HistoryScreen(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._scan_state = None
         self._sessions: list = []
         self._cleanup_records: list = []
 
@@ -836,6 +906,10 @@ class HistoryScreen(QWidget):
         self.refresh()
 
     # ── Public API ────────────────────────────────────────────────
+
+    def set_scan_state(self, scan_state):
+        """The live results, so a note about a saved file is not shown for them."""
+        self._scan_state = scan_state
 
     def refresh(self):
         """Reload history + cleanup records from disk and rebuild the UI."""
@@ -990,7 +1064,7 @@ class HistoryScreen(QWidget):
         t._row_hover_filter = _RowHoverFilter(t, hover_color)
         # Widths below are chosen against the English headings; this widens
         # any column a translated heading would not fit in.
-        install_header_fit(t)
+        install_header_fit(t, cells=True)
         return t
 
     def _cap_table_height(self, table: QTableWidget):
@@ -1382,6 +1456,9 @@ class HistoryScreen(QWidget):
                 with_current_classification(record),
                 on_open=lambda: self._open_findings(sid),
                 on_rerun=lambda: self.rerun_requested.emit(record.get("target", "")),
+                live_checked=bool(self._scan_state is not None
+                                  and self._scan_state.holds_checked_session(sid)),
+                cleanup_records=self._cleanup_records,
             )
             widget.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
             self._sess_detail_widget = self._set_detail_widget(

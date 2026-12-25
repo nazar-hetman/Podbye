@@ -41,7 +41,7 @@ from typing import Optional
 from app.models.finding import (Finding, _format_size, is_model_blob,
                                 _AI_ML_PATH_KEYWORDS)
 from app.models.smart_entity import SmartEntity, ENTITY_TYPES, _ENTITY_RISK
-from app.models.reasons import Reason
+from app.models.reasons import Reason, reason_key_of
 from app.models.risk import RISK_PROTECTED
 from app.services.app_presence import presence as _app_presence, PRESENT as _PRESENT
 
@@ -107,6 +107,9 @@ def _get_installed_programs(force_refresh: bool = False) -> dict[str, dict]:
         ]
         
         for hkey, path in reg_paths:
+            # HKCU entries were installed for this account only; their
+            # uninstallers run without administrator rights.
+            scope = "user" if hkey == winreg.HKEY_CURRENT_USER else "machine"
             try:
                 with winreg.OpenKey(hkey, path) as key:
                     for i in range(winreg.QueryInfoKey(key)[0]):
@@ -152,6 +155,7 @@ def _get_installed_programs(force_refresh: bool = False) -> dict[str, dict]:
                                             "publisher": publisher,
                                             "path": install_loc,
                                             "uninstall_string": uninstall,
+                                            "uninstall_scope": scope if uninstall else "",
                                         }
                                 except OSError:
                                     pass
@@ -190,48 +194,6 @@ def _is_installed_app(path: str, installed_apps: dict[str, dict]) -> Optional[di
         if "/" not in norm:
             break
         norm = norm.rsplit("/", 1)[0]
-    return None
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# GAME PLATFORM DETECTION
-# ═══════════════════════════════════════════════════════════════════════════
-
-def _detect_game_platform(path: str) -> Optional[str]:
-    """Detect which game platform a path belongs to.
-
-    Returns platform name (steam, epic, gog, ubisoft, battlenet, xbox) or None.
-
-    Uses path-SEGMENT matching (not substring) to avoid false positives such as
-    "windoWsTeam" containing "steam" or "SteamCmd" being a game installation.
-    """
-    norm = path.replace("\\", "/").lower()
-    parts = set(norm.split("/"))
-
-    # Steam — exact segment match; "steamcmd" / "steamworks" are tools, not games
-    if "steam" in parts or "steamapps" in parts:
-        return "steam"
-
-    # Epic Games — segment or two-word segment
-    if "epic games" in norm or "epicgames" in parts:
-        return "epic"
-
-    # GOG
-    if "gog games" in norm or "gog galaxy" in norm:
-        return "gog"
-
-    # Ubisoft
-    if "ubisoft" in parts or "uplay" in parts:
-        return "ubisoft"
-
-    # Battle.net
-    if "battle.net" in parts or "battlenet" in parts:
-        return "battlenet"
-
-    # Xbox
-    if "xboxgames" in parts or "microsoft games" in norm:
-        return "xbox"
-
     return None
 
 
@@ -380,6 +342,15 @@ _PROTECTED_APPDATA_DIRS = {
     "identities", "crypto", "protect", "systemcertificates",
     "packages",  # UWP store app data
 }
+
+
+# Below a package tree a folder's name is a module's, chosen by the package's
+# author: sympy/crypto, pip/_vendor/urllib3/.../protect, aws-sdk/lib/credentials.
+# None of them is a Windows store, and matching them made an application's
+# whole Python environment under AppData Protected (and refused by cleanup,
+# which asks this function) because one package had a "crypto" module. The
+# stores themselves never sit inside a package tree, so they stay protected.
+_PACKAGE_TREE_DIRS = frozenset({"site-packages", "dist-packages", "node_modules"})
 
 
 # Folder names that are too generic to stand alone as entity names.
@@ -910,6 +881,8 @@ def _is_protected_path(norm_path: str) -> bool:
         return True
     if "appdata" in parts:
         for part in parts:
+            if part in _PACKAGE_TREE_DIRS:
+                break
             if part in _PROTECTED_APPDATA_DIRS:
                 return True
     return False
@@ -2215,7 +2188,6 @@ def _emit_proven_components(ctx: "_DetectionContext", root: str) -> int:
 
         ent = _build_entity(ctx, comp.path, comp.label, comp.entity_type,
                             ctx.sample(norm), reason)
-        ent.evidence = "structure"
         ent.component_rule_id = comp.rule_id
         ent.confidence_score = 0.9
         fc = ctx.claim(norm)
@@ -2272,7 +2244,6 @@ def _apply_component_roles(entities: list) -> int:
                 f"over the network when they are next needed. Verified by "
                 f"{comp.evidence}.")
             e.__post_init__()
-            e.evidence = "structure"
             e.component_rule_id = comp.rule_id
             e.confidence_score = 0.9
             changed += 1
@@ -2735,14 +2706,18 @@ def _pass2_installed_apps(ctx: "_DetectionContext"):
                 continue
 
             children = ctx.sample(entity_norm)
-            ent = _build_entity(ctx, 
+            # Many uninstall entries have no Publisher value; the reason then
+            # ended in a bare colon ("...from registry: ").
+            publisher = str(app_info.get("publisher") or "").strip()
+            ent = _build_entity(ctx,
                 entity_path, entity_name, "application", children,
-                f"Installed application from registry: "
-                f"{app_info.get('publisher', 'Unknown')}",
+                f"Installed application from registry: {publisher}"
+                if publisher else "Installed application from registry",
                 app_version=app_info.get("version", ""),
                 app_publisher=app_info.get("publisher", ""),
                 install_date=app_info.get("install_date", ""),
                 uninstall_string=app_info.get("uninstall_string", ""),
+                uninstall_scope=app_info.get("uninstall_scope", ""),
             )
             ctx.claim(entity_norm)
             ctx.emit_entity(ent)
@@ -3124,10 +3099,24 @@ def _pass3b_games(ctx: "_DetectionContext"):
         if platform_label:
             children = ctx.sample(norm_path)
             if children:
+                # Windows registers many library games by their own folder
+                # (Steam: "steam://uninstall/<id>"); keep that, so Deep
+                # Uninstall still works. Exact folder only: walking up would
+                # hand a game the uninstaller of the Steam folder around it.
+                app_info = ctx.installed_apps.get(norm_path.rstrip("/")) or {}
                 ent = _build_entity(ctx, f.path, f.name, "game", children,
-                                    f"{platform_label} game installation")
+                                    f"{platform_label} game installation",
+                                    app_version=app_info.get("version", ""),
+                                    app_publisher=app_info.get("publisher", ""),
+                                    install_date=app_info.get("install_date", ""),
+                                    uninstall_string=app_info.get(
+                                        "uninstall_string", ""),
+                                    uninstall_scope=app_info.get(
+                                        "uninstall_scope", ""))
                 fc = ctx.claim(norm_path)
                 ctx.emit_entity(ent, fc)
+                if app_info:
+                    ctx.detected_app_paths[norm_path.rstrip("/")] = app_info
                 pass_entities += 1
 
     # Claim library containers without creating entities for them.
@@ -3976,7 +3965,11 @@ def _enrich_program_files_apps(entities: list) -> int:
     """
     changed = 0
     for e in entities:
-        if e.entity_type not in _INSTALL_ROOT_OVERRIDABLE:
+        # A development kit counts as source code by its extensions; gstreamer
+        # did. In an install root that is a program, unless it has a .git.
+        misread = (e.entity_type in ("dev_project", "dev_workspace")
+                   and not reason_key_of(e.risk_reason).startswith("Contains .git"))
+        if e.entity_type not in _INSTALL_ROOT_OVERRIDABLE and not misread:
             continue
         norm = e.path.replace("\\", "/").rstrip("/").lower()
         if not _is_install_root_child(norm):
@@ -4271,6 +4264,26 @@ _NEVER_CLEAN_WINDOWS_SUBTREES = {
 }
 
 
+_WINDOWS_MANAGED_REASON = (
+    "Managed by Windows — its paging, swap or hibernation file. Change it in "
+    "Windows settings; Podbye does not remove it")
+
+
+def _protect_if_windows_managed(e) -> bool:
+    """Make *e* Protected when it is a paging/swap/hibernation file in use."""
+    from app.services.windows_managed_files import is_windows_managed_file
+    if not is_windows_managed_file(e.path):
+        return False
+    if e.risk == RISK_PROTECTED and e.entity_type == "protected_system":
+        return False
+    e.entity_type = "protected_system"
+    e.risk = RISK_PROTECTED
+    e.risk_reason = Reason(_WINDOWS_MANAGED_REASON)
+    e.summary = (f"{ENTITY_TYPES.get('protected_system', 'Protected')} · "
+                 f"{e.file_count:,} files · {e.size}")
+    return True
+
+
 def _enforce_system_protection(entities: list, log_fn=None) -> int:
     """Force Protected on entities inside never-clean OS subtrees.
 
@@ -4282,6 +4295,9 @@ def _enforce_system_protection(entities: list, log_fn=None) -> int:
     """
     changed = 0
     for e in entities:
+        if _protect_if_windows_managed(e):
+            changed += 1
+            continue
         parts = e.path.replace("\\", "/").lower().rstrip("/").split("/")
         # parts[0]=drive, parts[1]=windows, parts[2]=subtree
         if len(parts) >= 3 and parts[1] == "windows" \
@@ -4351,7 +4367,7 @@ def _enforce_install_location_risk(entities: list, log_fn=None) -> int:
 # and the verdict it was saved with. Version 2 and older differ by rules that
 # read folder contents (version 3's .ssh and .gradle evidence), which a saved
 # session does not hold, so those still need a scan.
-MIGRATABLE_CLASSIFIER_VERSIONS = frozenset({3})
+MIGRATABLE_CLASSIFIER_VERSIONS = frozenset({3, 4})
 
 
 def _saved_cloud_review(e) -> bool:
@@ -4375,6 +4391,18 @@ def migrate_saved_verdicts(version: int, entities: list, findings: list) -> int 
     for e in entities:
         if e.entity_type == "duplicate_group":
             continue
+        # Version 5.
+        if _protect_if_windows_managed(e):
+            changed += 1
+            continue
+        if e.entity_type == "venv" and e.risk == "Safe":
+            e.entity_type = "unknown_folder"
+            e.risk = "Review"
+            e.risk_reason = Reason(_VENV_NOT_REBUILDABLE)
+            e.summary = (f"{ENTITY_TYPES.get('unknown_folder', 'Folder')} · "
+                         f"{e.file_count:,} files · {e.size}")
+            changed += 1
+            continue
         # The rule ran before the cloud pass, so a row that pass moved from
         # Safe to Review was still Safe when the rule saw it.
         if e.risk not in ("Safe", "Optional") and not _saved_cloud_review(e):
@@ -4388,11 +4416,27 @@ def migrate_saved_verdicts(version: int, entities: list, findings: list) -> int 
         if e.age_boost and e.risk_reason and "old" not in e.risk_reason:
             e.risk_reason += f" · {e.age} old"
         changed += 1
+    from app.models.finding import assign_risk, categorize
     for f in findings:
         # Finding.assign_risk: a protected path stays Protected; otherwise
         # the location decides before the category does.
         if f.risk == "Protected":
             continue
+        # Version 5: classify the saved row again from its path and name, and
+        # keep the answer only when it is the more careful one. (A Docker
+        # project's files are no longer Dev Artifacts at all, so the saved
+        # category cannot be trusted to carry the new rule.)
+        if (f.risk == "Safe" and f.category == "Dev Artifacts") or (
+                f.path.lower().endswith(".sys")):
+            ext = "" if f.is_dir else os.path.splitext(f.name)[1]
+            found = categorize(f.path, f.name, ext, f.is_dir, f.size_bytes)
+            risk, reason = assign_risk(found[0], f.path, f.size_bytes)
+            if risk != f.risk and risk in ("Review", "Protected"):
+                (f.category, f.source_rule, f.semantic_label,
+                 f.owner_confidence) = found
+                f.risk, f.risk_reason = risk, reason
+                changed += 1
+                continue
         verdict = install_location_risk(f.path.replace("\\", "/").lower())
         if verdict is None:
             continue
@@ -4519,19 +4563,25 @@ def _enforce_disjoint_sizes(ctx: "_DetectionContext", entities: list, log_fn) ->
     nested below it, and each child is charged to exactly one ancestor. For
     A ⊃ B ⊃ C this yields A−B, B−C, C — which sums back to A.
 
-    Only subtree-backed entities take part. Loose-file buckets, installer and
-    archive groups stand for a filtered set of files rather than a folder, so
-    subtracting a nested folder from them would be meaningless.
+    Only subtree-backed entities can own, but a row that stands for files is
+    charged too: those files come off the nearest folder around them. A folder
+    named "downloads" deep inside another is opened up before the outer one is
+    claimed, so its loose files get rows of their own while the outer folder
+    still measures them. Ticking both counted them twice, and ticking only the
+    folder took files listed, and rated, separately.
     """
     def _norm(p: str) -> str:
         return p.replace("\\", "/").lower()
 
     backed = [(e, _norm(e.path)) for e in entities
               if _norm(e.path) in ctx.subtree_entity_paths]
-    if len(backed) < 2:
+    if not backed:
         return 0
 
-    adjusted = 0
+    adjusted = _charge_files_to_their_own_row(
+        entities, {norm: e for e, norm in backed},
+        lambda wanted: {norm: f.size_bytes for f in ctx.findings if not f.is_dir
+                        and (norm := _norm(f.path)) in wanted})
     for child, c_norm in backed:
         owner, owner_depth = None, -1
         for parent, p_norm in backed:
@@ -4562,6 +4612,80 @@ def _enforce_disjoint_sizes(ctx: "_DetectionContext", entities: list, log_fn) ->
         log_fn(f"[smart] disjoint sizes: {adjusted} nested entit"
                f"{'y' if adjusted == 1 else 'ies'} charged to one owner")
     return adjusted
+
+
+def separate_saved_rows(entities: list) -> int:
+    """_charge_files_to_their_own_row for a scan saved before it existed.
+
+    Without it, a reopened scan would still let a folder take files that are
+    listed, and rated, in a row of their own. A row already told apart is left
+    as it is. The files' own sizes may not have been saved; those of one row
+    lie in one folder, so the row's size is what comes off.
+    """
+    from app.models.deletion_scope import is_folder_backed
+
+    sizes = {}
+    for row in entities:
+        for index, path in enumerate(row.removable_file_paths):
+            sizes[path.replace("\\", "/").lower()] = 0 if index else row.size_bytes
+    if not sizes:
+        return 0
+    return _charge_files_to_their_own_row(
+        entities, {e.path.replace("\\", "/").lower(): e for e in entities
+                   if is_folder_backed(e.to_dict())}, lambda _: sizes)
+
+
+def _charge_files_to_their_own_row(entities: list, folders: dict, sizes_of) -> int:
+    """Take the files other rows stand for out of the folder around them.
+
+    *folders* maps a normalized path to its subtree-backed entity, and
+    *sizes_of* the normalized files to their sizes. Returns how many rows had
+    files inside one of them.
+    """
+    def _norm(p: str) -> str:
+        return p.replace("\\", "/").lower()
+
+    owners: dict = {}                   # file -> the folder entity around it
+    listed: dict = {}                   # folder -> what it already leaves alone
+    charged = 0
+    for row in entities:
+        if not row.removable_file_paths or _norm(row.path) in folders:
+            continue
+        found = False
+        for path in row.removable_file_paths:
+            above = _norm(path).rpartition("/")[0]
+            while above and above not in folders:
+                above = above.rpartition("/")[0]
+            if not above:
+                continue
+            if above not in listed:
+                listed[above] = {_norm(p) for p in folders[above].contained_paths}
+            spot = _norm(path)
+            while len(spot) > len(above) and spot not in listed[above]:
+                spot = spot.rpartition("/")[0]
+            if len(spot) <= len(above):
+                owners[_norm(path)] = (folders[above], path)
+                found = True
+        charged += found
+    if not owners:
+        return 0
+
+    sizes = sizes_of(owners)
+    for norm, (owner, path) in owners.items():
+        size = sizes.get(norm, 0)
+        owner.size_bytes = max(0, owner.size_bytes - size)
+        owner.file_count = max(0, owner.file_count - 1)
+        owner.contained_bytes += size
+        owner.contained_files += 1
+        owner.contained_paths.append(path)
+        owner.refresh_metrics()
+    for owner in {id(o): o for o, _ in owners.values() if o.removable_file_paths}.values():
+        # This one removes a list of files, not its folder, so the list is what
+        # has to let go of them. Never down to nothing: without a list it would
+        # stand for the whole folder.
+        rest = [p for p in owner.removable_file_paths if _norm(p) not in owners]
+        owner.removable_file_paths = rest or owner.removable_file_paths
+    return charged
 
 
 # A folder of projects is not a project. Measured on a real E:/ scan:
@@ -4657,7 +4781,14 @@ def _retype_workspaces(ctx: "_DetectionContext", entities: list, log_fn):
 #   4  nothing under Windows, ProgramData, an install root or the global npm
 #      package folder is Safe or Optional (_enforce_install_location_risk).
 #      Version 3 results are migrated on restore (migrate_saved_verdicts).
-CLASSIFIER_VERSION = 4
+#   5  the paging, swap and hibernation files Windows is using are Protected;
+#      site-packages, installed Java and Docker Desktop data are never Safe
+#      file by file; a Python environment is Safe only beside a list of its
+#      packages and outside application data. Versions 3 and 4 are migrated:
+#      all of it is decided by a row's path and saved rule, except the
+#      environment's neighbours, which a saved session does not hold - a
+#      saved Safe environment is therefore held back to Review.
+CLASSIFIER_VERSION = 5
 
 
 # ── Safe needs evidence ───────────────────────────────────────────
@@ -4750,6 +4881,39 @@ def _parent_is_project(ctx: "_DetectionContext", norm_path: str) -> bool:
     return False
 
 
+# What a project keeps to say which Python packages it needs.
+_PYTHON_REQUIREMENT_FILES = frozenset({
+    "requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "pipfile",
+    "pipfile.lock", "poetry.lock", "pdm.lock", "uv.lock", "environment.yml",
+    "environment.yaml",
+})
+
+
+def _has_pyvenv_cfg(ctx: "_DetectionContext", norm: str) -> bool:
+    return any(c.name.lower() == "pyvenv.cfg" for c in ctx.gather_direct(norm))
+
+
+def _parent_lists_requirements(ctx: "_DetectionContext", norm_path: str) -> bool:
+    """True when the folder beside *norm_path* says what Python packages it needs."""
+    parent = norm_path.rsplit("/", 1)[0] if "/" in norm_path else ""
+    if not parent:
+        return False
+    for child in ctx.gather_direct(parent):
+        if child.is_dir:
+            continue
+        name = child.name.lower()
+        if name in _PYTHON_REQUIREMENT_FILES or (
+                name.startswith("requirements") and name.endswith(".txt")):
+            return True
+    return False
+
+
+_VENV_NOT_REBUILDABLE = (
+    "Podbye cannot show this Python environment can be rebuilt — no list of "
+    "its packages beside it, or it belongs to an app — so review it before "
+    "removing it")
+
+
 def _safe_evidence(ctx: "_DetectionContext", e: SmartEntity) -> str:
     """What, beyond its name, shows *e* is disposable - or "" for nothing."""
     norm = e.path.replace("\\", "/").lower().rstrip("/")
@@ -4776,8 +4940,12 @@ def _safe_evidence(ctx: "_DetectionContext", e: SmartEntity) -> str:
     if e.entity_type == "node_modules" or leaf in _SELF_DESCRIBING_DIRS:
         return "self-describing"
     if e.entity_type == "venv":
-        direct = {c.name.lower() for c in ctx.gather_direct(norm)}
-        return "pyvenv.cfg" if "pyvenv.cfg" in direct else ""
+        # pyvenv.cfg shows the folder is an environment, not that anyone can
+        # rebuild it: that takes the list of what was installed, beside it in
+        # the project. One inside application data belongs to an application.
+        if not _has_pyvenv_cfg(ctx, norm) or ancestors & _APP_DATA_SEGMENTS:
+            return ""
+        return "pyvenv.cfg" if _parent_lists_requirements(ctx, norm) else ""
     if e.entity_type in ("build_folder", "dev_artifacts"):
         return "project build" if _parent_is_project(ctx, norm) else ""
     # Caches, temp, logs, shader/game/AI caches.
@@ -4817,7 +4985,9 @@ def _enforce_safe_evidence(ctx: "_DetectionContext", entities: list,
             continue
         norm = e.path.replace("\\", "/").lower().rstrip("/")
         evidence = _safe_evidence(ctx, e)
-        if not evidence:
+        if not evidence and e.entity_type == "venv" and _has_pyvenv_cfg(ctx, norm):
+            reason = Reason(_VENV_NOT_REBUILDABLE)
+        elif not evidence:
             reason = Reason("A name alone does not make this safe to remove "
                             "— review what is inside before removing it")
         elif (evidence not in _STRUCTURAL_EVIDENCE
@@ -4921,6 +5091,10 @@ def _postprocess(ctx: "_DetectionContext", t0: float) -> list:
             if entity_type in ("node_modules", "venv", "dev_artifacts",
                                "shader_cache"):
                 return False  # retain cleanup-value sub-entities
+            # A game in the Steam folder's library is its own decision, with
+            # its own uninstaller, not a part of the Steam client.
+            if entity_type == "game" and owner_type != "game":
+                return False
             return True
         if owner_type == "unknown_folder":
             return entity_type in _CONTENT_TYPES
@@ -5181,10 +5355,15 @@ def detect_entities(
     _pass_electron_code_cache(ctx)
     _pass_browser_caches(ctx)
     _pass1_known_dirs(ctx)
+    # Games before installed apps and app markers. Both of those claim a whole
+    # tree: Windows registers Steam games by folder, so pass 2 took them as
+    # plain applications, and steam.exe made pass 2b take the rest of the
+    # Steam folder — the games pass found every library game already claimed,
+    # and the Games category stayed empty on real scans.
+    _pass3b_games(ctx)
     _pass2_installed_apps(ctx)
     _pass2b_app_markers(ctx)
     _pass3_browser_profiles(ctx)
-    _pass3b_games(ctx)
     _pass4_cache_folders(ctx)
     _pass5_protected(ctx)
     _pass6_content_folders(ctx)
@@ -5211,6 +5390,7 @@ def _build_entity(
     app_publisher: str = "",
     install_date: str = "",
     uninstall_string: str = "",
+    uninstall_scope: str = "",
 ) -> SmartEntity:
     """Create a SmartEntity from a path and its children."""
     corrected_type, corrected_reason = _safety_correct_entity_type(path, entity_type)
@@ -5291,6 +5471,7 @@ def _build_entity(
         app_publisher=app_publisher,
         install_date=install_date,
         uninstall_string=uninstall_string,
+        uninstall_scope=uninstall_scope,
         removable_file_paths=removable,
     )
 
@@ -5364,7 +5545,8 @@ def _classify_by_content(children: list[Finding]):
         matched = sum(ext_sizes.get(e, 0) for e in ext_set)
         return matched / total_sz
 
-    # Dominant content type detection (>50% by count OR >70% by size)
+    # Virtual machine storage, creative projects and model stores keep their
+    # priority: each is named by a few specific files, whatever else is there.
 
     # Virtual machine storage — disk/config files are large and high-risk.
     if _ratio(_VM_DISK_EXTS) > 0.2 or _size_ratio(_VM_DISK_EXTS) > 0.4:
@@ -5380,52 +5562,71 @@ def _classify_by_content(children: list[Finding]):
     # high-priority absorber that swallowed the cache entity inside it.
     if model_count / total > 0.2 or model_size / total_sz > 0.4:
         return "ai_models"
-    
-    # Images
-    if _ratio(_IMAGE_EXTS) > 0.5 or _size_ratio(_IMAGE_EXTS) > 0.7:
-        # Check for photogrammetry datasets (mix of images + point clouds)
-        if _ratio(_PHOTOGRAMMETRY_EXTS) > 0.1:
-            return "dataset"
-        return "photo_collection"
-    
-    # Videos
-    if _ratio(_VIDEO_EXTS) > 0.5 or _size_ratio(_VIDEO_EXTS) > 0.7:
-        return "video_collection"
-    
-    # Audio
-    if _ratio(_AUDIO_EXTS) > 0.5 or _size_ratio(_AUDIO_EXTS) > 0.7:
-        return "audio_collection"
-    
-    # Mixed Media (if has both images and videos)
-    if (_ratio(_IMAGE_EXTS) > 0.2 and _ratio(_VIDEO_EXTS) > 0.2) or \
-       (_size_ratio(_IMAGE_EXTS) > 0.3 and _size_ratio(_VIDEO_EXTS) > 0.3):
-        return "media_collection"
-    
-    # Documents
-    if _ratio(_DOC_EXTS) > 0.5 or _size_ratio(_DOC_EXTS) > 0.7:
-        return "document_folder"
-    
-    # Archives
-    if _ratio(_ARCHIVE_EXTS) > 0.5:
-        return "archive_group"
-    
+
+    # Every other kind first has to clear its own bar, by count or by bytes;
+    # of those that do, the one holding the most bytes names the folder. The
+    # order of the questions used to decide it instead: a 4 GB .zip beside a
+    # few small files got no type (archives were never weighed), and nine
+    # 100 MB PDFs beside ten small photos were a photo collection because
+    # images were asked about first.
+    #
+    # Bytes alone do not speak for a source tree: one big archive among a
+    # repository's files once made a folder of repositories an "archive
+    # collection" (see _plurality_content_type). There a kind needs its count.
+    bytes_speak = not _looks_like_source_tree(files)
+
+    def _clears(ext_set: set, count_bar: float, size_bar: float | None) -> bool:
+        if _ratio(ext_set) > count_bar:
+            return True
+        return (size_bar is not None and bytes_speak
+                and _size_ratio(ext_set) > size_bar)
+
     # Installers — counted per file, not per extension: an .exe only counts
     # when its name shows installer intent (_looks_like_installer_file), so a
     # folder of program executables is not read as a pile of installers.
-    installer_like = sum(1 for f in files
-                         if _looks_like_installer_file(f.name, f.extension))
-    if installer_like / total > 0.4:
-        return "installer_group"
-    
-    # Databases
-    if _ratio(_DATABASE_EXTS) > 0.3 or _size_ratio(_DATABASE_EXTS) > 0.5:
-        return "database"
-    
-    # Backups
-    if _ratio(_BACKUP_EXTS) > 0.3:
-        return "backup_group"
-    
-    # Logs
+    installers = [f for f in files
+                  if _looks_like_installer_file(f.name, f.extension)]
+
+    # (type, bytes it holds), in the old order, which still breaks ties.
+    candidates: list[tuple[str, int]] = []
+    photos = _clears(_IMAGE_EXTS, 0.5, 0.7)
+    videos = _clears(_VIDEO_EXTS, 0.5, 0.7)
+    if photos:
+        # Photogrammetry datasets mix images with point clouds.
+        candidates.append(("dataset" if _ratio(_PHOTOGRAMMETRY_EXTS) > 0.1
+                           else "photo_collection",
+                           _size_ratio(_IMAGE_EXTS)))
+    if videos:
+        candidates.append(("video_collection", _size_ratio(_VIDEO_EXTS)))
+    if _clears(_AUDIO_EXTS, 0.5, 0.7):
+        candidates.append(("audio_collection", _size_ratio(_AUDIO_EXTS)))
+    # Mixed media: images and videos together, when neither is enough alone.
+    if not photos and not videos and (
+            (_ratio(_IMAGE_EXTS) > 0.2 and _ratio(_VIDEO_EXTS) > 0.2)
+            or (bytes_speak and _size_ratio(_IMAGE_EXTS) > 0.3
+                and _size_ratio(_VIDEO_EXTS) > 0.3)):
+        candidates.append(("media_collection",
+                           _size_ratio(_IMAGE_EXTS | _VIDEO_EXTS)))
+    if _clears(_DOC_EXTS, 0.5, 0.7):
+        candidates.append(("document_folder", _size_ratio(_DOC_EXTS)))
+    if _clears(_ARCHIVE_EXTS, 0.5, 0.7):
+        candidates.append(("archive_group", _size_ratio(_ARCHIVE_EXTS)))
+    if len(installers) / total > 0.4:
+        candidates.append(("installer_group",
+                           sum(f.size_bytes for f in installers) / total_sz))
+    if _clears(_DATABASE_EXTS, 0.3, 0.5):
+        candidates.append(("database", _size_ratio(_DATABASE_EXTS)))
+    if _clears(_BACKUP_EXTS, 0.3, None):
+        candidates.append(("backup_group", _size_ratio(_BACKUP_EXTS)))
+    if candidates:
+        best_type, best_share = candidates[0]
+        for etype, share in candidates[1:]:
+            if share > best_share:
+                best_type, best_share = etype, share
+        return best_type
+
+    # Logs stay a last resort, as they always were: log_folder can be Safe,
+    # so bytes must never let it win over a kind that cleared its own bar.
     if _ratio(_LOG_EXTS) > 0.5:
         return "log_folder"
     

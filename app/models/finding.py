@@ -5,6 +5,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import datetime
 
 
@@ -125,6 +126,30 @@ _VIDEO_EXTS = frozenset({
 _AUDIO_EXTS = frozenset({
     ".mp3", ".wav", ".flac", ".aac", ".ogg", ".wma", ".m4a", ".opus", ".aiff",
 })
+
+# ".ts" is both an MPEG transport-stream video and a TypeScript (or Qt
+# Linguist) source file. Filed as video by extension alone, 16,745 .ts rows
+# on a four-drive scan were "Videos" and 7 of them were. The evidence used,
+# in order, is what each format is made of rather than a size from one disk:
+#   * a ".d.ts" name, or a package tree, is TypeScript's own;
+#   * a transport stream is a run of 188-byte packets, so a recording's size
+#     is a whole number of them (a source file's is, by chance, 1 in 188);
+#   * a recording cut off mid-packet still sits where videos are kept.
+# An unknown size (0: a cloud placeholder) says nothing, so the extension's
+# reading stands.
+_TS_PACKAGE_DIRS = frozenset({"node_modules", "bower_components", "typings"})
+_TS_PACKET_BYTES = 188
+_VIDEO_FOLDER_NAMES = frozenset({
+    "video", "videos", "movies", "recordings", "captures",
+})
+
+
+def _ts_is_video(lower_name: str, folders: frozenset, size_bytes: int) -> bool:
+    if lower_name.endswith(".d.ts") or folders & _TS_PACKAGE_DIRS:
+        return False
+    if size_bytes <= 0 or size_bytes % _TS_PACKET_BYTES == 0:
+        return True
+    return bool(folders & _VIDEO_FOLDER_NAMES)
 _MEDIA_EXTS = _IMAGE_EXTS | _VIDEO_EXTS | _AUDIO_EXTS
 
 _LOG_EXTS = frozenset({".log", ".logs"})
@@ -171,10 +196,21 @@ _AMBIGUOUS_DEV_NAMES = frozenset({
 })
 
 
-def _tokens(segment: str) -> list:
-    return [t for t in re.split(r"[^a-z0-9]+", segment) if t]
+_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 
 
+# Both are pure functions of one folder name, and a scan asks them about the
+# same few names for every file below them: 3.1 million splits for a
+# 100,000-file tree, about a quarter of the scan's CPU. The names repeat
+# locally (a folder's files arrive together), so a small cache gets 93-99.8%
+# of the hits on Program Files, WinSxS and a deep synthetic tree. A large one
+# only held more of WinSxS's ~95,000 unique long names: +66 MiB at 65,536.
+@lru_cache(maxsize=4096)
+def _tokens(segment: str) -> tuple:
+    return tuple(t for t in _TOKEN_SPLIT_RE.split(segment) if t)
+
+
+@lru_cache(maxsize=4096)
 def _is_specific_cache_segment(seg: str) -> bool:
     """A folder name that is a cache by itself: GPUCache, Code Cache, cache2,
     Cache_Data, __pycache__, INetCache. Not a bare "cache"."""
@@ -248,6 +284,21 @@ _SYSTEM_EXTS = frozenset({
     ".inf", ".cat",
     ".ttf", ".otf", ".woff", ".woff2", ".fon", ".fnt",
 })
+
+# A .dll is an operating-system file in the Windows tree (and a previous
+# installation's copy of it). Anywhere else it came with an app, a game, a
+# runtime or a build: 59,210 such rows (78.6 GiB) on a four-drive scan were
+# all called "system file". Category and risk stay as they were; only what the
+# row says it is changes.
+_OS_TREE_ROOTS = frozenset({"windows", "windows.old"})
+
+
+def _is_program_library(lower_path: str) -> bool:
+    if not lower_path.endswith(".dll"):
+        return False
+    segs = lower_path.split("/", 2)
+    return not (len(segs) >= 2 and segs[1] in _OS_TREE_ROOTS)
+
 
 _SOURCE_EXTS = frozenset({
     ".py", ".pyw",
@@ -330,7 +381,27 @@ _JAVA_SEGS = frozenset({
 
 _CHOCO_SEGS = frozenset({"chocolatey", "choco"})
 
-_DOCKER_SEGS = frozenset({"docker", "docker desktop", "wsl-data", "docker-desktop-data"})
+# Docker Desktop keeps its data in its own folder under AppData or
+# ProgramData (settings, build cache, logs, and the disk holding every image,
+# container and volume), plus its WSL data distribution. A folder called
+# "docker" anywhere else is a project's Dockerfiles and scripts: 318 such
+# rows on a four-drive scan - CI images, samples, vendored repositories,
+# type stubs - were all filed here and called Safe.
+_DOCKER_APP_DIRS = frozenset({"docker", "docker desktop"})
+_DOCKER_DATA_DIRS = frozenset({"wsl-data", "docker-desktop-data"})
+_APP_DATA_CONTAINERS = frozenset({"local", "roaming", "programdata"})
+_DOCKER_NAMES = _DOCKER_APP_DIRS | _DOCKER_DATA_DIRS
+
+
+def _docker_data_dir(folder_segs: list) -> str:
+    """The Docker Desktop data folder *folder_segs* runs through, or ""."""
+    for i, seg in enumerate(folder_segs):
+        if seg in _DOCKER_DATA_DIRS:
+            return seg
+        if (seg in _DOCKER_APP_DIRS and i > 0
+                and folder_segs[i - 1] in _APP_DATA_CONTAINERS):
+            return seg
+    return ""
 
 # (manager_seg, context_seg, category, reason, semantic_label, confidence)
 _PKG_CACHE_PAIRS = [
@@ -407,12 +478,19 @@ def _pf_app_name(orig_path: str, lower_path: str) -> str:
     return ""
 
 
-def _detect_path_ownership(parts: frozenset, lower_path: str) -> tuple:
+def _detect_path_ownership(parts: frozenset, lower_path: str,
+                           folder_segs: list | None = None) -> tuple:
     """Detect semantic category from path structure.
 
     Returns (category, reason, semantic_label, owner_confidence)
     or (None, None, None, None) if no ownership detected.
+
+    *folder_segs* are the folders the path runs through - the path itself
+    for a folder, its parent's for a file - for the rules a file's own name
+    must not satisfy: the time-zone file Etc/Zulu is not a Zulu JDK.
     """
+    if folder_segs is None:
+        folder_segs = lower_path.rstrip("/").split("/")
 
     # ── GPU shader / driver caches ─────────────────────────────────────
     hit = parts & _GPU_CACHE_SEGS
@@ -452,7 +530,8 @@ def _detect_path_ownership(parts: frozenset, lower_path: str) -> tuple:
         return "System", ".NET runtime", "Runtime Framework", "exact"
 
     # ── Java SDK / JRE ────────────────────────────────────────────────
-    if parts & _JAVA_SEGS:
+    # parts holds every folder name too: the cheap test first.
+    if parts & _JAVA_SEGS and _JAVA_SEGS.intersection(folder_segs):
         return "Dev Artifacts", "Java runtime/SDK", "Development SDK", "exact"
 
     # ── Rust/Cargo environment ────────────────────────────────────────
@@ -468,9 +547,9 @@ def _detect_path_ownership(parts: frozenset, lower_path: str) -> tuple:
         return "Dev Artifacts", "Flutter/Dart environment", "Development SDK", "probable"
 
     # ── Docker ───────────────────────────────────────────────────────
-    hit = parts & _DOCKER_SEGS
+    hit = _docker_data_dir(folder_segs) if parts & _DOCKER_NAMES else ""
     if hit:
-        return "Dev Artifacts", f"Docker container data: {next(iter(hit))}", "Container Data", "probable"
+        return "Dev Artifacts", f"Docker container data: {hit}", "Container Data", "probable"
 
     # ── Chocolatey managed packages ───────────────────────────────────
     if parts & _CHOCO_SEGS:
@@ -516,6 +595,11 @@ _PROTECTED_APPDATA_DIRS = frozenset({
 })
 
 
+# Folders an installer fills with other people's code, as entity_detector's
+# copy of this rule explains.
+_PACKAGE_TREE_DIRS = frozenset({"site-packages", "dist-packages", "node_modules"})
+
+
 def _is_protected_path(lower_path: str) -> bool:
     parts = lower_path.rstrip("/").split("/")
     if ".ssh" in parts:
@@ -525,6 +609,8 @@ def _is_protected_path(lower_path: str) -> bool:
         return True
     if "appdata" in parts:
         for part in parts:
+            if part in _PACKAGE_TREE_DIRS:
+                break   # below here a name is a module's (see entity_detector)
             if part in _PROTECTED_APPDATA_DIRS:
                 return True
     return False
@@ -609,7 +695,8 @@ def categorize(path: str, name: str, ext: str, is_dir: bool, size_bytes: int = 0
 
     # ── 4. Path ownership detection (specific patterns) ─────────────
     #  Runs before extension checks: owned runtimes override generic types.
-    cat, reason, s_label, s_conf = _detect_path_ownership(parts, lower_path)
+    cat, reason, s_label, s_conf = _detect_path_ownership(
+        parts, lower_path, segs if is_dir else segs[:-1])
     if cat:
         return cat, reason, s_label, s_conf
 
@@ -641,7 +728,9 @@ def categorize(path: str, name: str, ext: str, is_dir: bool, size_bytes: int = 0
     # ── 5c. Media — split into Images / Videos / Audio (mode parity) ──
     if lower_ext in _IMAGE_EXTS:
         return "Images", f"image file: {lower_ext}", "Image", "heuristic"
-    if lower_ext in _VIDEO_EXTS:
+    if lower_ext in _VIDEO_EXTS and not (
+            lower_ext == ".ts"
+            and not _ts_is_video(lower_name, frozenset(segs[:-1]), size_bytes)):
         return "Videos", f"video file: {lower_ext}", "Video", "heuristic"
     if lower_ext in _AUDIO_EXTS:
         return "Audio", f"audio file: {lower_ext}", "Audio", "heuristic"
@@ -664,7 +753,12 @@ def categorize(path: str, name: str, ext: str, is_dir: bool, size_bytes: int = 0
         return "AI / ML", "AI/ML model blob (large, in a model store)", "AI Model", "heuristic"
 
     # ── 5g. System files ─────────────────────────────────────────────
+    managed = _managed_by_windows(lower_path) if lower_ext == ".sys" else ""
+    if managed:
+        return "System", f"managed by Windows: {lower_name}", managed, "exact"
     if lower_ext in _SYSTEM_EXTS:
+        if _is_program_library(lower_path):
+            return "System", f"program library: {lower_ext}", "Program Library", "heuristic"
         return "System", f"system file: {lower_ext}", "System File", "heuristic"
 
     # ── 5h. Source code ──────────────────────────────────────────────
@@ -678,16 +772,81 @@ def categorize(path: str, name: str, ext: str, is_dir: bool, size_bytes: int = 0
 #  RISK ASSIGNMENT
 # ═══════════════════════════════════════════════════════════════════
 
+# Installed components a Dev Artifacts rule recognises, which no build tool
+# regenerates. A Python package inside an application, a global or per-user
+# Python, or an environment nobody kept a requirements list for cannot be put
+# back by running a build; a single path cannot show which of those a
+# site-packages folder is, so none is Safe here. The grouped classifier, which
+# sees the folder around it, can still show a project's environment is.
+_SITE_PACKAGES_REASON = ("installed Python package — an app or project may "
+                         "need it, and pip can put it back only from a list "
+                         "of what was installed; review before removing")
+_JAVA_REASON = ("installed Java runtime or SDK — programs may need it; "
+                "uninstall it rather than deleting its files")
+_DOCKER_REASON = ("Docker Desktop data — settings, build cache, and the disk "
+                  "holding images, containers and volumes; clean it up from "
+                  "Docker")
+_MANAGED_REASON = ("managed by Windows — its paging, swap or hibernation file; "
+                   "change it in Windows settings")
+
+
+def _managed_by_windows(lower_path: str) -> str:
+    """The label of a paging/swap/hibernation file Windows is using, or "".
+
+    Imported late (app.services imports this module), and only for a .sys
+    file at a volume's root, so no other path pays for the import.
+    """
+    if not lower_path.endswith(".sys") or lower_path.rstrip("/").count("/") != 1:
+        return ""
+    from app.services.windows_managed_files import LABELS, is_windows_managed_file
+    if not is_windows_managed_file(lower_path):
+        return ""
+    return LABELS[lower_path.rsplit("/", 1)[-1]]
+
+
+def _installed_component_reason(lower_path: str) -> str:
+    """Why a Dev Artifacts row is an installed component, not output, or ""."""
+    segs = lower_path.rstrip("/").split("/")
+    if segs[-1] == "__pycache__":
+        return ""   # Python rewrites it on the next import, wherever it is
+    if "site-packages" in segs:
+        return _SITE_PACKAGES_REASON
+    if _JAVA_SEGS.intersection(segs):
+        return _JAVA_REASON
+    if _docker_data_dir(segs):
+        return _DOCKER_REASON
+    return ""
+
+
+_LOCATION_RULE = None
+
+
+def _install_location_risk(lower_path: str):
+    """entity_detector.install_location_risk, imported once.
+
+    Imported late because app.services imports this module. Importing it
+    inside assign_risk ran an import statement per row - through PySide6's
+    import hook once Qt is loaded - about a tenth of classification time.
+    """
+    global _LOCATION_RULE
+    if _LOCATION_RULE is None:
+        from app.services.entity_detector import install_location_risk
+        _LOCATION_RULE = install_location_risk
+    return _LOCATION_RULE(lower_path)
+
+
 def assign_risk(category: str, path: str, size_bytes: int) -> tuple:
     lower = path.lower().replace("\\", "/")
 
     if _is_protected_path(lower):
         return "Protected", "system-critical or protected path"
 
+    if _managed_by_windows(lower):
+        return "Protected", _MANAGED_REASON
+
     # Same location rule as the grouped classifier: never Safe in Windows,
     # ProgramData, an install root or the global npm package folder.
-    from app.services.entity_detector import install_location_risk
-    located = install_location_risk(lower)
+    located = _install_location_risk(lower)
     if located is not None:
         return located[0], str(located[1])
 
@@ -702,6 +861,9 @@ def assign_risk(category: str, path: str, size_bytes: int) -> tuple:
             return "Review", ("named like build output, but a single path "
                               "cannot show it belongs to a project — review "
                               "before removing")
+        installed = _installed_component_reason(lower)
+        if installed:
+            return "Review", installed
         return "Safe", "dev artifact — regenerated by build tools"
 
     if category == "Applications":
@@ -719,6 +881,9 @@ def assign_risk(category: str, path: str, size_bytes: int) -> tuple:
         return "Review", "AI model or environment — safe to remove if not needed"
 
     if category == "System":
+        if _is_program_library(lower):
+            return "Review", ("program library — used by an app, game, runtime "
+                              "or build; verify before removing")
         return "Review", "system file — verify before removing"
 
     if category == "Unknown" and size_bytes >= 100 * 1024 * 1024:
@@ -779,6 +944,7 @@ class Finding:
     # offline/dehydrated). Its bytes are NOT stored on this disk, so
     # size_bytes is 0 and the on-disk total stays honest.
     cloud_only: bool = False
+    scan_stamp: bytes = b""
 
     ai_status: str = "none"
     ai_explanation: str = ""
@@ -833,6 +999,7 @@ class Finding:
             "size":            self.size,
             "size_bytes":      self.size_bytes,
             "cloud_only":      self.cloud_only,
+            "scan_stamp":      self.scan_stamp.hex(),
             "reclaimable_bytes": reclaimable,
             "age":             self.age,
             # Raw mtime, not just the formatted `age`/`first_seen` strings.

@@ -11,8 +11,9 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from app.models import duplicate_copies
 from app.models.finding import _format_size, _format_age
-from app.models.reasons import reason_args_of, reason_key_of
+from app.models.reasons import Reason, reason_args_of, reason_key_of
 
 
 # ── Entity types ──────────────────────────────────────────────────
@@ -344,10 +345,6 @@ class SmartEntity:
     confidence: str = "heuristic"       # heuristic | ai
     confidence_score: float = 0.0       # 0.0-1.0 — detection signal strength
 
-    # How this classification was reached. "" means unrecorded, which is what
-    # every entity in a session saved before this field existed will read as —
-    # absent, never assumed. See app/services/component_roles.py.
-    evidence: str = ""                  # "" | structure | registry | content | name | path
     # The component_roles rule that produced this entity, when one did. Carried
     # so a finding can explain itself and so post-processing can tell an
     # extracted component apart from an ordinary sub-folder.
@@ -360,6 +357,10 @@ class SmartEntity:
     ai_model: str = ""
     ai_language: str = ""               # language used for AI explanation
     ai_updated_at: float = 0.0
+    ai_advice: str = ""                 # one word of ai_answer.ADVICE, or ""
+    # The detailed answer, kept apart so neither replaces the other. {} for
+    # nearly every item; see app/models/ai_answers.py.
+    ai_detailed: dict = field(default_factory=dict)
 
     # Metadata
     modified: float = 0.0              # most recent mtime in the entity
@@ -377,6 +378,10 @@ class SmartEntity:
     app_publisher: str = ""             # Publisher/Developer
     install_date: str = ""              # Installation date if available
     uninstall_string: str = ""          # Registry uninstaller command (Deep Uninstall)
+    # Where Windows registered it: "user" (HKCU, this account only — runs
+    # without administrator rights), "machine" (HKLM), or "" when unknown,
+    # which is every scan saved before beta.9; unknown runs elevated as before.
+    uninstall_scope: str = ""
     
     # Cloud sync
     cloud_sync_provider: str = ""        # "OneDrive" | "Dropbox" | "Google Drive" | "" (none)
@@ -388,6 +393,9 @@ class SmartEntity:
     dup_reclaimable: int = 0             # bytes reclaimable from duplicate_group (all-but-one copy)
     duplicate_locations: list = field(default_factory=list)  # full duplicate location metadata
     removable_duplicate_paths: list = field(default_factory=list)  # duplicate files approved for cleanup
+    spans_volumes: bool = False          # copies on several drives: shown, never offered
+    copies_incomplete: bool = False      # not all copies are accounted for: likewise
+    in_programs: bool = False            # a copy belongs to a program or a build: likewise
 
     # Loose / grouped buckets: the actual files this entity stands for, so
     # cleanup targets those files instead of the entity's (folder/root) path.
@@ -430,6 +438,8 @@ class SmartEntity:
         if self.cloud_sync_provider and self.risk == "Safe":
             self.risk = "Review"
             self.risk_reason = f"cloud-synced ({self.cloud_sync_provider})"
+        if self.entity_type == "duplicate_group":
+            self._hold_back_copies()
         if not self.size:
             self.size = _format_size(self.size_bytes)
         if not self.age and self.modified:
@@ -438,11 +448,46 @@ class SmartEntity:
             type_label = ENTITY_TYPES.get(self.entity_type, self.entity_type)
             self.summary = f"{type_label} · {self.file_count:,} files · {self.size}"
 
+    def _hold_back_copies(self):
+        """Propose nothing for copies on several drives, not all accounted for,
+        or inside programs. Here, so that a group restored from a saved scan is treated like
+        one just found."""
+        self.copies_incomplete = (self.copies_incomplete or not
+                                  duplicate_copies.all_readable(self.duplicate_locations))
+        self.duplicate_locations = duplicate_copies.with_volumes(
+            duplicate_copies.with_named_copies(self))
+        self.spans_volumes = duplicate_copies.spans_volumes(self)
+        self.copies_incomplete = duplicate_copies.incomplete(self)
+        self.in_programs = duplicate_copies.in_programs(self)
+        if not duplicate_copies.inspection_only(self):
+            return
+        self.duplicate_locations = duplicate_copies.with_roles(self.duplicate_locations)
+        self.removable_duplicate_paths = []
+        self.dup_reclaimable = 0
+        if self.risk != "Protected":
+            self.risk, self.risk_reason = "Review", Reason(
+                duplicate_copies.PROGRAMS_REASON if self.in_programs
+                else duplicate_copies.REASON if self.spans_volumes
+                else duplicate_copies.INCOMPLETE_REASON)
+        self.summary = self._copies_summary()
+
+    def _copies_summary(self) -> str:
+        if self.in_programs:
+            return f"{self.file_count} copies inside apps and builds"
+        if self.spans_volumes:
+            return f"{self.file_count} copies on different drives"
+        if self.copies_incomplete:
+            return "Identical files · some copies are not listed"
+        return f"{self.file_count} copies · {_format_size(self.dup_reclaimable)} reclaimable"
+
     @property
     def cache_key(self) -> str:
         """Stable cache key for AI explanations."""
         norm = self.path.replace("\\", "/").lower()
-        return f"entity|{norm}|{self.size_bytes}|{int(self.modified)}"
+        key = f"entity|{norm}|{self.size_bytes}|{int(self.modified)}"
+        # The files of one folder can be listed as several items, by kind. The
+        # type tells their answers apart; a folder has its path to itself.
+        return f"{key}|{self.entity_type}" if self.removable_file_paths else key
 
     def refresh_metrics(self):
         """Refresh text derived from metrics after a partial cleanup."""
@@ -450,7 +495,7 @@ class SmartEntity:
         type_label = ENTITY_TYPES.get(self.entity_type, self.entity_type)
         self.summary = f"{type_label} · {self.file_count:,} files · {self.size}"
         if self.entity_type == "duplicate_group":
-            self.summary = f"{self.file_count} copies · {_format_size(self.dup_reclaimable)} reclaimable"
+            self.summary = self._copies_summary()
 
     @property
     def category(self) -> str:
@@ -473,6 +518,9 @@ class SmartEntity:
     @property
     def actionability(self) -> str:
         """recycle | uninstall | review_only | protected — see actionability_for_type."""
+        if ((self.spans_volumes or self.copies_incomplete or self.in_programs)
+                and self.risk != "Protected"):
+            return "review_only"
         return actionability_for_type(self.entity_type, self.risk)
 
     @property
@@ -531,6 +579,8 @@ class SmartEntity:
             "ai_error": self.ai_error,
             "ai_model": self.ai_model,
             "ai_language": self.ai_language,
+            "ai_advice": self.ai_advice,
+            "ai_detailed": dict(self.ai_detailed),
             # Entity-specific extras
             "is_entity": True,
             "entity_type": self.entity_type,
@@ -542,7 +592,6 @@ class SmartEntity:
             "confidence": self.confidence,
             "confidence_score": self.confidence_score,
             "confidence_label": self.confidence_label,
-            "evidence": self.evidence,
             "component_rule_id": self.component_rule_id,
             "cloud_sync_provider": self.cloud_sync_provider,
             "last_access": self._safe_date(self.accessed),
@@ -551,6 +600,7 @@ class SmartEntity:
             "app_version": self.app_version,
             "app_publisher": self.app_publisher,
             "uninstall_string": self.uninstall_string,
+            "uninstall_scope": self.uninstall_scope,
             # Age / duplicate fields
             "modified": self.modified,
             "accessed": self.accessed,
@@ -558,6 +608,9 @@ class SmartEntity:
             "dup_reclaimable": self.dup_reclaimable,
             "children_sample": list(self.children_sample),
             "duplicate_locations": list(self.duplicate_locations),
+            "spans_volumes": self.spans_volumes,
+            "copies_incomplete": self.copies_incomplete,
+            "in_programs": self.in_programs,
             "removable_duplicate_paths": list(self.removable_duplicate_paths),
             "removable_file_paths": list(self.removable_file_paths),
             "contained_bytes": self.contained_bytes,
@@ -596,6 +649,12 @@ class SmartEntity:
     def _removal_impact_text(self) -> str:
         if self.risk == "Protected" or self.entity_type == "protected_system":
             return "Windows or an installed app may stop working correctly"
+        if self.in_programs:
+            return "a program that needs its own copy may stop starting"
+        if self.spans_volumes:
+            return "one of the copies may be a backup, so compare them before removing any"
+        if self.copies_incomplete:
+            return "some copies are not listed, so none is proposed for removal"
         if self.entity_type == "duplicate_group":
             return "extra copies can free space while one copy is kept, but remove only copies you recognize"
         if self.entity_type in _AUTO_REGEN_TYPES:

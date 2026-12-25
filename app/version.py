@@ -6,8 +6,12 @@ for a new release.
 """
 from __future__ import annotations
 
-__version__ = "1.0.0-beta.7"
+__version__ = "1.0.0-beta.9"
 BUILD = "2026.12"
+
+# LICENSE is the unchanged GPL text, so the project's own notice lives here. The
+# exe's version resource and About read it; a test holds the installer to it.
+COPYRIGHT = "Copyright (c) 2026 Nazar Hetman"
 
 # Where the source and the releases live. Held here beside the version because
 # the two are read together: About shows what you are running and where a newer

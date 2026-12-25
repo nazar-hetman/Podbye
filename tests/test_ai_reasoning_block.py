@@ -165,8 +165,9 @@ def test_only_one_reasoning_widget_shows_for_an_ai_answer(qapp):
 
 
 def test_only_one_reasoning_widget_shows_for_a_default_explanation(qapp):
+    """With a folder to sample, it says what each analysis would read."""
     panel = _panel(qapp, ask_ai=lambda e, regenerate=False: "")
-    panel.populate(NO_PROSE)
+    panel.populate(dict(NO_PROSE, file_count=9))
     panel.show()
 
     assert _visible_reasoning_widgets(panel) == ["label"]
@@ -179,7 +180,7 @@ def test_asking_ai_after_viewing_an_answered_item_shows_one_widget(qapp):
 
     panel.populate(WITH_PROSE)          # leaves _ai_has_long_reasoning True
     panel.populate(NO_PROSE)            # default explanation, Ask AI offered
-    panel._on_ask_ai_clicked()
+    panel._ai_ask_btn.click()
 
     assert _visible_reasoning_widgets(panel) == ["label"], (
         "the previous item's answer is stacked under the analyzing note — "
@@ -191,7 +192,7 @@ def test_the_stale_answer_is_not_left_on_screen(qapp):
     panel.show()
     panel.populate(WITH_PROSE)
     panel.populate(NO_PROSE)
-    panel._on_ask_ai_clicked()
+    panel._ai_ask_btn.click()
 
     assert not panel._ai_text.isVisible()
     assert "analysis finishes" in panel._ai_content_lbl.text()

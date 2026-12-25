@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle
 
+from app.models.item_key import item_key
 from app.models.risk import normalize_risk, risk_sort_index, risk_colors as _risk_colors
 from app.themes.theme_manager import get_palette
 from app.i18n import tr, get_language
@@ -82,6 +83,14 @@ _SAFE_CLEANUP_ORDER = {"Safe": 0, "Optional": 1, "Review": 2, "Protected": 3}
 
 # ── Source model ───────────────────────────────────────────────────
 
+# What the user has decided about a set of rows. No tick can mean three things,
+# and only the first of them lets a button fall back to a suggestion.
+NEVER_CHOSEN = ""        # nobody has touched these
+CHOSEN = "chosen"        # at least one is ticked
+CLEARED = "cleared"      # the user took the last tick away
+RESET = "reset"          # Podbye did, because the item changed
+
+
 class FindingsTableModel(QAbstractTableModel):
     """Flat entity list model with source-level checkbox tracking.
 
@@ -93,7 +102,11 @@ class FindingsTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._entities: list = []
         self._checked: set = set()
-        self._file_selections: dict[int, list[str]] = {}
+        # A bucket carries its own list. For folders retain the verified
+        # sizes alongside the exact subset, separate from the finding.
+        self._file_selections: dict[int, list[str] | dict[str, int]] = {}
+        # Rows that lost their tick: CLEARED by the user or RESET by Podbye.
+        self._unticked: dict[int, str] = {}
         self._row_by_path: dict[str, list[int]] = {}
 
     # ── Data management ───────────────────────────────────────────
@@ -112,14 +125,30 @@ class FindingsTableModel(QAbstractTableModel):
         for row, e in enumerate(self._entities):
             path = e.get("path", "")
             if path:
-                index.setdefault(path.replace("\\", "/").lower(), []).append(row)
+                index.setdefault(path.replace("\\", "/").rstrip("/").lower(), []).append(row)
         self._row_by_path = index
 
     def set_entities(self, entities: list):
+        self._replace_rows(list(entities))
+
+    def _replace_rows(self, entities: list):
+        """Show *entities* instead, with every tick gone.
+
+        Row numbers mean something else from here on, so nothing may stay
+        ticked. What was ticked is remembered as reset, and what the user had
+        cleared stays cleared: a refresh is not a fresh start.
+        """
+        before = {item_key(self._entities[row]): state
+                  for row, state in self._unticked.items()
+                  if row < len(self._entities)}
+        before.update({item_key(self._entities[row]): RESET
+                       for row in self._checked if row < len(self._entities)})
         self.beginResetModel()
-        self._entities = list(entities)
+        self._entities = entities
         self._checked.clear()
         self._file_selections.clear()
+        self._unticked = {row: before[key] for row, e in enumerate(entities)
+                          if (key := item_key(e)) in before} if before else {}
         self._reindex()
         self.endResetModel()
 
@@ -144,7 +173,8 @@ class FindingsTableModel(QAbstractTableModel):
         """Drop or shrink rows whose files were just recycled.
 
         An entity is removed when its own path was cleaned, or when every file
-        it represented (``removable_file_paths``) is gone. A bucket that was
+        it represented (``removable_file_paths``, or the extra copies of a
+        duplicate, whose own path is the copy that stays) is gone. A bucket that was
         only *partially* cleaned keeps its survivors but drops the recycled
         files (and updates ``file_count``) so the already-deleted files don't
         reappear when it is reopened. Returns the count of fully-removed rows.
@@ -159,7 +189,10 @@ class FindingsTableModel(QAbstractTableModel):
         changed = False
         for e in self._entities:
             ep = (e.get("path", "") or "").replace("\\", "/").lower().rstrip("/")
-            if ep in norm:
+            copies = ([p for p in e.get("removable_duplicate_paths") or [] if p]
+                      if e.get("entity_type") == "duplicate_group" else [])
+            if ep in norm or (copies and all(
+                    p.replace("\\", "/").lower() in full for p in copies)):
                 changed = True
                 continue
             rfp = [p for p in (e.get("removable_file_paths") or []) if p]
@@ -192,12 +225,7 @@ class FindingsTableModel(QAbstractTableModel):
         if not changed:
             return 0
         removed = len(self._entities) - len(survivors)
-        self.beginResetModel()
-        self._entities = survivors
-        self._checked.clear()
-        self._file_selections.clear()
-        self._reindex()
-        self.endResetModel()
+        self._replace_rows(survivors)
         return removed
 
     def update_entity_by_path(self, entity: dict) -> int:
@@ -208,20 +236,20 @@ class FindingsTableModel(QAbstractTableModel):
         entity, so a linear search here made refreshing a full result set
         quadratic in the number of entities.
 
-        Where one path has several rows (see _reindex), only the row of the
-        same entity_type is replaced — the content-split siblings describe
-        different things and must not inherit each other's explanation.
+        Where one path has several rows (see _reindex), only the row with the
+        same key is replaced: the content-split siblings describe different
+        things and must not inherit each other's explanation.
         """
         path = entity.get("path", "")
         if not path:
             return -1
         rows = self.rows_for_path(path)
-        etype = entity.get("entity_type")
+        if len(rows) > 1:
+            row = self.row_for_key(item_key(entity))
+            rows = [row] if row >= 0 else []
         first = -1
         for row in rows:
             if row >= len(self._entities):
-                continue
-            if len(rows) > 1 and self._entities[row].get("entity_type") != etype:
                 continue
             self._entities[row] = entity
             self.dataChanged.emit(self.index(row, 0),
@@ -230,8 +258,27 @@ class FindingsTableModel(QAbstractTableModel):
                 first = row
         return first
 
+    def replace_entities(self, changed: dict) -> list[int]:
+        """Swap in ``{item key: entity}`` and return the rows touched."""
+        rows = []
+        for key, entity in changed.items():
+            row = self.row_for_key(key)
+            if row >= 0:
+                self._entities[row] = entity
+                rows.append(row)
+        if rows:
+            self.dataChanged.emit(self.index(min(rows), 0),
+                                  self.index(max(rows), self.columnCount() - 1), [])
+        return rows
+
+    def row_for_key(self, key: str) -> int:
+        """The one row with this item key, or -1 for none and for several."""
+        rows = [row for row in self.rows_for_path(key.rpartition("|")[0])
+                if item_key(self._entities[row]) == key]
+        return rows[0] if len(rows) == 1 else -1
+
     def rows_for_path(self, path: str) -> list[int]:
-        return self._row_by_path.get(path.replace("\\", "/").lower(), [])
+        return self._row_by_path.get(path.replace("\\", "/").rstrip("/").lower(), [])
 
     # ── QAbstractTableModel overrides ──────────────────────────────
 
@@ -310,14 +357,59 @@ class FindingsTableModel(QAbstractTableModel):
             row = index.row()
             self._file_selections.pop(row, None)  # explicit whole-entity action
             if value == Qt.Checked:
-                self._checked.add(row)
+                self._tick(row)
             else:
-                self._checked.discard(row)
+                self._untick(row)
             self.dataChanged.emit(index, index, [Qt.CheckStateRole])
             return True
         return False
 
     # ── Selection helpers ─────────────────────────────────────────
+
+    def _tick(self, row: int):
+        self._checked.add(row)
+        self._unticked.pop(row, None)
+
+    def _untick(self, row: int, why: str = CLEARED):
+        if row in self._checked:
+            self._checked.discard(row)
+            self._unticked[row] = why
+
+    def reset_rows(self, rows):
+        """Take ticks away for a reason of Podbye's own, and remember that."""
+        for row in rows:
+            if row in self._checked:
+                self._file_selections.pop(row, None)
+                self._untick(row, RESET)
+                index = self.index(row, COL_CHECK)
+                self.dataChanged.emit(index, index, [Qt.CheckStateRole])
+
+    def forget_recycled(self, row: int, gone: set):
+        """Take the files in *gone* out of what is ticked on *row*.
+
+        *gone* holds lower-case paths with forward slashes. A tick with no file
+        left behind it goes as well.
+        """
+        chosen = self._file_selections.get(row)
+        if chosen is None:
+            if not self._entities[row].get("file_count"):
+                self.reset_rows([row])
+            return
+        left = [p for p in chosen if p.replace("\\", "/").lower() not in gone]
+        if not left:
+            self.reset_rows([row])
+        elif len(left) != len(chosen):
+            self._file_selections[row] = (
+                {p: chosen[p] for p in left} if isinstance(chosen, dict) else left)
+            index = self.index(row, COL_CHECK)
+            self.dataChanged.emit(index, index, [Qt.CheckStateRole])
+
+    def choice_state(self, rows) -> str:
+        """NEVER_CHOSEN, CHOSEN, CLEARED or RESET for a set of rows."""
+        if any(row in self._checked for row in rows):
+            return CHOSEN
+        states = {self._unticked.get(row, NEVER_CHOSEN) for row in rows}
+        return next((s for s in (RESET, CLEARED) if s in states), NEVER_CHOSEN)
 
     def is_checked(self, row: int) -> bool:
         return row in self._checked
@@ -336,10 +428,10 @@ class FindingsTableModel(QAbstractTableModel):
                 self._file_selections.pop(row)
                 changed = True
             if checked and row not in self._checked:
-                self._checked.add(row)
+                self._tick(row)
                 changed = True
             elif not checked and row in self._checked:
-                self._checked.discard(row)
+                self._untick(row)
                 changed = True
         if changed and self._entities:
             top = self.index(0, COL_CHECK)
@@ -356,24 +448,31 @@ class FindingsTableModel(QAbstractTableModel):
     def cleanup_entity(self, row: int) -> dict:
         entity = self._entities[row]
         if row in self._file_selections:
-            return {**entity, "cleanup_selected_paths": list(self._file_selections[row])}
+            chosen = self._file_selections[row]
+            if isinstance(chosen, dict):
+                entity = {**entity, "_folder_members": chosen}
+            return {**entity, "cleanup_selected_paths": list(chosen)}
         return entity
 
     def file_selection(self, row: int):
         paths = self._file_selections.get(row)
         return None if paths is None else list(paths)
 
-    def set_file_selection(self, row: int, paths: list[str]):
+    def set_file_selection(self, row: int, paths: list[str], *, folder_sizes=None):
         entity = self.get_entity(row)
         if not entity:
             return
         from app.models.deletion_scope import file_paths_of
-        selection = file_paths_of({**entity, "cleanup_selected_paths": paths})
-        self._file_selections[row] = selection
+        scope = {**entity, "cleanup_selected_paths": paths}
+        if folder_sizes is not None:
+            scope["_folder_members"] = folder_sizes
+        selection = file_paths_of(scope)
+        self._file_selections[row] = (selection if folder_sizes is None else
+                                      {p: folder_sizes[p] for p in selection})
         if selection:
-            self._checked.add(row)
+            self._tick(row)
         else:
-            self._checked.discard(row)
+            self._untick(row)
         index = self.index(row, COL_CHECK)
         self.dataChanged.emit(index, index, [Qt.CheckStateRole])
 
@@ -393,10 +492,16 @@ class FindingsTableModel(QAbstractTableModel):
             if i < len(self._entities)
         )
 
+    def forget_choices(self):
+        """Leaving the category: the next visit starts from nothing."""
+        self.clear_checked()
+        self._unticked.clear()
+
     def clear_checked(self):
         if not self._checked and not self._file_selections:
             return
-        self._checked.clear()
+        for row in list(self._checked):
+            self._untick(row)
         self._file_selections.clear()
         if self._entities:
             top = self.index(0, COL_CHECK)
@@ -469,7 +574,7 @@ class FindingsFilterProxy(QSortFilterProxyModel):
         query = self._search_text
         found_in_name = False
         for row in range(model.rowCount()):
-            entity = model.data(model.index(row, COL_NAME), Qt.UserRole)
+            entity = model.get_entity(row)
             if not entity:
                 continue
             name = entity.get("name", "").lower()
@@ -495,8 +600,7 @@ class FindingsFilterProxy(QSortFilterProxyModel):
     # ── QSortFilterProxyModel overrides ───────────────────────────
 
     def filterAcceptsRow(self, source_row: int, source_parent) -> bool:
-        model = self.sourceModel()
-        entity = model.data(model.index(source_row, COL_NAME), Qt.UserRole)
+        entity = self.sourceModel().get_entity(source_row)
         if entity is None:
             return True
 
@@ -548,8 +652,9 @@ class FindingsFilterProxy(QSortFilterProxyModel):
         return query in "\n".join(p.lower() for p in parts if p)
 
     def lessThan(self, left, right) -> bool:
-        le = self.sourceModel().data(left, Qt.UserRole)
-        re = self.sourceModel().data(right, Qt.UserRole)
+        # The rows themselves, not data(): a sort of 7,000 asks 100,000 times.
+        row = self.sourceModel().get_entity
+        le, re = row(left.row()), row(right.row())
         if le is None or re is None:
             return False
 

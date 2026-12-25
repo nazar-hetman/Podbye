@@ -144,7 +144,7 @@ def test_a_refusal_is_not_counted_as_removed(victim, monkeypatch):
 def test_an_item_that_fits_is_recycled_normally(victim, monkeypatch):
     """The guard must not stop ordinary cleanup."""
     _policy(monkeypatch, nuke_on_delete=False, max_bytes=100 * GB)
-    monkeypatch.setattr(cleanup_engine, "_recycle_one", lambda path: None)
+    monkeypatch.setattr(cleanup_engine, "_recycle_one", lambda path, verify, expected=None: None)
 
     result = cleanup_engine.move_to_recycle_bin([victim])
 

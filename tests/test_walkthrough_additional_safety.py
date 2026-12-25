@@ -37,14 +37,14 @@ def test_whole_folder_cannot_bypass_nested_ssh_protection(tmp_path):
 @pytest.mark.parametrize("risk,system", [("Safe", False), ("Optional", False), ("Review", True)])
 def test_disabled_startup_recommendation_describes_current_state(risk, system):
     from app.models.startup_entry import StartupEntry
-    from app.screens.startups import _startup_recommendation
+    from app.screens.startups import _bottom_line
     entry = StartupEntry(name="fixture", command="fixture.exe", path="T:/fixture.exe",
         publisher="Fixture", source="run_hkcu", source_label="Registry (User)",
         enabled=False, risk=risk, risk_reason="fixture", impact="High", system_managed=system)
-    status, advice, _, _ = _startup_recommendation(entry)
-    assert status == "Disabled"
-    assert "already disabled" in advice.lower()
-    assert "consider disabling" not in advice.lower()
+    entry.path = ""        # no launch target to look for in this fixture
+    said = _bottom_line(entry)
+    assert "is off" in said or "already off" in said
+    assert "turn this off" not in said and "leave this on" not in said.lower()
 
 
 @pytest.mark.parametrize("length", ["compact", "standard", "detailed"])

@@ -61,8 +61,11 @@ class RowHighlightDelegate(QStyledItemDelegate):
 _HEADER_PADDING = 22
 
 
-def fit_header_widths(table: QTableWidget) -> None:
+def fit_header_widths(table: QTableWidget, cells: bool = False) -> None:
     """Grow any non-stretch column too narrow for its own heading.
+
+    With *cells*, for what stands in it as well. For a table with few rows and
+    one long column that can give up the room.
 
     Every column width in this app was chosen against the English heading, and
     a translated one is routinely wider — "ITEMS" becomes "ЕЛЕМЕНТИ" or
@@ -81,9 +84,12 @@ def fit_header_widths(table: QTableWidget) -> None:
         if hdr.sectionResizeMode(col) == QHeaderView.Stretch:
             continue
         text = _header_text(table, col)
-        if not text.strip():
-            continue
-        need = fm.horizontalAdvance(text) + _HEADER_PADDING
+        need = fm.horizontalAdvance(text) + _HEADER_PADDING if text.strip() else 0
+        if cells:
+            need = max([need] + [
+                table.fontMetrics().horizontalAdvance(table.item(row, col).text())
+                + _HEADER_PADDING
+                for row in range(table.rowCount()) if table.item(row, col) is not None])
         if need > table.columnWidth(col):
             table.setColumnWidth(col, need)
 
@@ -100,9 +106,10 @@ def _header_text(table, col: int) -> str:
 class _HeaderFitFilter(QObject):
     """Re-run fit_header_widths whenever the table is shown or restyled."""
 
-    def __init__(self, table: QTableWidget):
+    def __init__(self, table: QTableWidget, cells: bool = False):
         super().__init__(table)
         self._table = table
+        self._cells = cells
         table.installEventFilter(self)
 
     def eventFilter(self, obj, event):
@@ -125,14 +132,14 @@ class _HeaderFitFilter(QObject):
         if table is None:
             return
         try:
-            fit_header_widths(table)
+            fit_header_widths(table, self._cells)
         except RuntimeError:
             pass        # the C++ table went away on a screen rebuild
 
 
-def install_header_fit(table: QTableWidget) -> None:
+def install_header_fit(table: QTableWidget, cells: bool = False) -> None:
     """Keep every heading in *table* readable, in any language."""
-    table._header_fit_filter = _HeaderFitFilter(table)
+    table._header_fit_filter = _HeaderFitFilter(table, cells)
 
 
 def create_table(columns: list[tuple[str, int]], row_count: int = 0,

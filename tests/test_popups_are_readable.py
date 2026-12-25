@@ -43,13 +43,13 @@ def _contrast(a: QColor, b: QColor) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def _dialogs(qapp):
+def _dialogs(qapp, cleanup_path=r"C:\Users\n\AppData\Local\Temp\thing"):
     """One of each popup the app can show, built the way the app builds them."""
     from app.screens.cleanup_dialog import CleanupConfirmDialog
     from app.widgets.close_dialog import CloseRunningDialog
     from app.widgets.progress import BusyDialog
 
-    item = {"path": r"C:\Users\n\AppData\Local\Temp\thing", "name": "thing",
+    item = {"path": cleanup_path, "name": "thing",
             "size": "12 MB", "size_bytes": 12 * 1024 ** 2, "risk": "Safe",
             "entity_type": "cache_folder", "category": "Cache & Temp",
             "file_count": 3, "ai_status": "none", "is_dir": True}
@@ -152,9 +152,14 @@ def test_the_confirm_button_can_be_read(themed, theme_key):
 
 # ── the buttons are not touching ──────────────────────────────────
 
-def test_the_cleanup_buttons_are_not_merged(qapp, themed):
+def test_the_cleanup_buttons_are_not_merged(qapp, themed, tmp_path):
     themed("forest")
-    dialog = _dialogs(qapp)[0][1]
+    # Something to move: with nothing eligible the dialog hides its delete
+    # button, and there is no pair of buttons to measure.
+    folder = tmp_path / "thing"
+    folder.mkdir()
+    (folder / "file.tmp").write_bytes(b"fixture")
+    dialog = _dialogs(qapp, str(folder))[0][1]
     dialog.resize(620, 420)
     dialog.show()
     qapp.processEvents()

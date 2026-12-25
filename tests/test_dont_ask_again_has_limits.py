@@ -20,18 +20,36 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
-SAFE = {"path": "C:/Dev/app/node_modules", "name": "node_modules",
-        "risk": "Safe", "entity_type": "node_modules", "actionability": "recycle",
-        "size_bytes": 2_000_000, "is_dir": True}
-OPTIONAL = {"path": "C:/Data/old.zip", "name": "old.zip", "risk": "Optional",
-            "entity_type": "archive_group", "actionability": "recycle",
-            "size_bytes": 1_000, "is_dir": False}
-REVIEW = {"path": "D:/Work/ClientX", "name": "ClientX", "risk": "Review",
-          "entity_type": "unknown_folder", "actionability": "review_only",
-          "size_bytes": 5_000_000, "is_dir": True}
-CLOUD = {"path": "C:/Users/ann/OneDrive/Cache", "name": "Cache", "risk": "Optional",
-         "entity_type": "cache_folder", "actionability": "recycle",
-         "cloud_sync_provider": "OneDrive", "size_bytes": 1_000, "is_dir": True}
+@pytest.fixture
+def fx(tmp_path):
+    """The four kinds of selection, each backed by a real file.
+
+    Beta.8 presents a plan, a confirm button and a worker only when its scope
+    check finds a file it may move; a path that does not exist now gets
+    "Nothing to move". These rules are about real selections, so the paths
+    exist. The cloud item is marked by its provider field, as a scan marks it.
+    """
+    def made(relative, **fields):
+        path = tmp_path / relative
+        if fields["is_dir"]:
+            path.mkdir(parents=True)
+            (path / "member.bin").write_bytes(b"fixture")
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+        return dict(fields, path=str(path), name=path.name)
+
+    return {
+        "SAFE": made("Dev/app/node_modules", risk="Safe", entity_type="node_modules",
+                     actionability="recycle", size_bytes=2_000_000, is_dir=True),
+        "OPTIONAL": made("Data/old.zip", risk="Optional", entity_type="archive_group",
+                         actionability="recycle", size_bytes=1_000, is_dir=False),
+        "REVIEW": made("Work/ClientX", risk="Review", entity_type="unknown_folder",
+                       actionability="review_only", size_bytes=5_000_000, is_dir=True),
+        "CLOUD": made("OneDrive/Cache", risk="Optional", entity_type="cache_folder",
+                      actionability="recycle", cloud_sync_provider="OneDrive",
+                      size_bytes=1_000, is_dir=True),
+    }
 
 
 @pytest.fixture
@@ -68,21 +86,21 @@ def _dialog(items, auto):
 
 # ── when confirmation is off ──────────────────────────────────────
 
-def test_safe_and_optional_items_still_start_on_their_own(qapp, started):
-    _dialog([SAFE, OPTIONAL], auto=True)
+def test_safe_and_optional_items_still_start_on_their_own(qapp, started, fx):
+    _dialog([fx["SAFE"], fx["OPTIONAL"]], auto=True)
     assert len(started) == 1
 
 
-@pytest.mark.parametrize("items", [[REVIEW], [SAFE, REVIEW]], ids=["review", "mixed"])
-def test_a_review_item_is_always_asked_about(qapp, started, items):
-    dlg = _dialog(items, auto=True)
+@pytest.mark.parametrize("names", [["REVIEW"], ["SAFE", "REVIEW"]], ids=["review", "mixed"])
+def test_a_review_item_is_always_asked_about(qapp, started, fx, names):
+    dlg = _dialog([fx[n] for n in names], auto=True)
     assert started == [], "a Review item was removed without a question"
     assert not dlg._btn_confirm.isHidden(), "there is nothing left to answer with"
 
 
-@pytest.mark.parametrize("items", [[CLOUD], [SAFE, CLOUD]], ids=["cloud", "mixed"])
-def test_a_cloud_item_is_always_asked_about(qapp, started, items):
-    _dialog(items, auto=True)
+@pytest.mark.parametrize("names", [["CLOUD"], ["SAFE", "CLOUD"]], ids=["cloud", "mixed"])
+def test_a_cloud_item_is_always_asked_about(qapp, started, fx, names):
+    _dialog([fx[n] for n in names], auto=True)
     assert started == [], "a cloud-synced item was removed without a question"
 
 
@@ -113,14 +131,14 @@ def worker_kwargs(monkeypatch):
     return seen
 
 
-def test_confirming_without_the_cloud_box_grants_no_cloud_permission(qapp, worker_kwargs):
-    dlg = _dialog([CLOUD], auto=False)
+def test_confirming_without_the_cloud_box_grants_no_cloud_permission(qapp, worker_kwargs, fx):
+    dlg = _dialog([fx["CLOUD"]], auto=False)
     dlg._on_confirm()          # the route that does not go through the button
     assert worker_kwargs.get("allow_cloud") is False
 
 
-def test_ticking_the_cloud_box_is_what_grants_it(qapp, worker_kwargs):
-    dlg = _dialog([CLOUD], auto=False)
+def test_ticking_the_cloud_box_is_what_grants_it(qapp, worker_kwargs, fx):
+    dlg = _dialog([fx["CLOUD"]], auto=False)
     dlg._cloud_cb.setChecked(True)
     dlg._on_confirm()
     assert worker_kwargs.get("allow_cloud") is True
@@ -128,14 +146,14 @@ def test_ticking_the_cloud_box_is_what_grants_it(qapp, worker_kwargs):
 
 # ── what the tick box offers ──────────────────────────────────────
 
-def test_the_tick_box_is_offered_where_it_applies(qapp, started):
-    dlg = _dialog([SAFE, OPTIONAL], auto=False)
+def test_the_tick_box_is_offered_where_it_applies(qapp, started, fx):
+    dlg = _dialog([fx["SAFE"], fx["OPTIONAL"]], auto=False)
     assert dlg._dont_ask_cb is not None
     assert "Safe" in dlg._dont_ask_cb.text()
     assert "review" not in dlg._dont_ask_cb.text().lower()
 
 
-@pytest.mark.parametrize("items", [[REVIEW], [CLOUD]], ids=["review", "cloud"])
-def test_the_tick_box_is_not_offered_where_it_would_not_apply(qapp, started, items):
-    dlg = _dialog(items, auto=False)
+@pytest.mark.parametrize("names", [["REVIEW"], ["CLOUD"]], ids=["review", "cloud"])
+def test_the_tick_box_is_not_offered_where_it_would_not_apply(qapp, started, fx, names):
+    dlg = _dialog([fx[n] for n in names], auto=False)
     assert dlg._dont_ask_cb is None

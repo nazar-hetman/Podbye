@@ -24,8 +24,11 @@ _AI_GLOBAL_LOCK = threading.Lock()
 
 from PySide6.QtCore import QObject, Signal, Qt
 
+from app.models.item_key import item_key
+from app.models.ai_answers import is_stand_in, land, stand_in
 from app.models.finding import Finding, _format_size
 from app.models.smart_entity import SmartEntity
+from app.services.ai_answer import WRONG_ALPHABET, checked, split_advice
 from app.services.ollama_client import AI_ERROR_OFFLINE, abort_requests, ai_error_kind, generate
 from app.services.prompt_builder import build_prompt, build_entity_prompt
 
@@ -97,6 +100,25 @@ def clear_cache() -> int:
     return removed
 
 
+def _depth(context: dict, length: str) -> tuple[str, str]:
+    """``(prompt length, cache length)`` for a quick or a detailed request.
+
+    A detailed answer has its own cache slot, so asking for one never
+    overwrites the quick answer and a later quick pass never returns it.
+    """
+    if context.get("detailed"):
+        return length, f"{length}+contents-3"
+    return length, length
+
+
+def _contents_sample(context: dict, path: str, request) -> str:
+    """What a detailed request adds to the prompt. Reads the disk."""
+    if not context.get("detailed"):
+        return ""
+    from app.services.folder_sample import sample_folder
+    return sample_folder(path, should_stop=request.run.cancel.is_set)
+
+
 def _cache_key_hash(finding: Finding, model: str, tone: str, length: str, language: str = "English") -> str:
     raw = f"{finding.cache_key}|{model}|{tone}|{length}|{language}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
@@ -137,7 +159,8 @@ def _save_cached(finding: Finding, model: str, tone: str, length: str, language:
 
 # ── AI Explainer (QObject with signals) ────────────────────────
 
-def _request_timeout(settings: dict, in_flight: int = 1) -> int:
+def _request_timeout(settings: dict, in_flight: int = 1,
+                     detailed: bool = False) -> int:
     """Seconds one request may wait for its answer.
 
     ai_timeout bounds one answer. A server that answers one request at a time
@@ -146,10 +169,13 @@ def _request_timeout(settings: dict, in_flight: int = 1) -> int:
     covers them. It is the count when the request is sent, not the concurrency
     limit: budgeting every request for a full queue gave a lone Ask AI
     request nine minutes (180 s x 3) before it could report a dead server.
+
+    A detailed answer gets twice the time: on a local model it took several
+    times as long as a quick one, and one ran past a single limit.
     """
     limit = max(1, int(settings.get("ai_max_concurrent", 1) or 1))
     ahead = min(limit, max(1, int(in_flight or 1)))
-    return int(settings.get("ai_timeout", 180) or 180) * ahead
+    return int(settings.get("ai_timeout", 180) or 180) * ahead * (2 if detailed else 1)
 
 
 def explain_ai_error(error: str) -> str:
@@ -157,6 +183,9 @@ def explain_ai_error(error: str) -> str:
     from app.i18n import tr
     from app.services import ollama_client as oc
 
+    if error == WRONG_ALPHABET:
+        return tr("The model answered twice in a mix of languages, so Podbye "
+                  "did not keep the answer. A larger model does this less often.")
     kind = oc.ai_error_kind(error)
     sentence = {
         oc.AI_ERROR_OFFLINE: tr("The AI server is not answering. Start it, or check the "
@@ -239,13 +268,17 @@ class AIExplainer(QObject):
         # of them — a field there costs ~29 MB to serve one click at a time.
         self._request_context: dict = {}
         self._versions: dict = {}
+        # Answers an "Ask again" set out to replace, until the new one is in.
+        self._replaced: dict = {}
+        # Context keys whose cached answer is about files that changed since.
+        self.outdated: set = set()
         self._run = None
         self._restart = None
         self._dispatcher_thread = None
         self._updated_internal.connect(self._deliver_update, Qt.QueuedConnection)
         self._finished_internal.connect(self._deliver_finished, Qt.QueuedConnection)
         self._progress_internal.connect(self._deliver_progress, Qt.QueuedConnection)
-        self._stopped_internal.connect(self.finding_updated, Qt.QueuedConnection)
+        self._stopped_internal.connect(self._announce, Qt.QueuedConnection)
 
     # ── Public API ──────────────────────────────────────────
 
@@ -378,10 +411,11 @@ class AIExplainer(QObject):
                     # The HTTP request cannot be withdrawn from the server.
                     # It stays "stopping" until it returns; see _process_one.
                     item.ai_status = "stopping"
-                    self.finding_updated.emit(item)
+                    self._announce(item)
                 elif item.ai_status == "pending":
                     item.ai_status = "cancelled"
-                    self.finding_updated.emit(item)
+                    self._keep_saved_answer(item)
+                    self._announce(item)
             self._work_changed.notify_all()
             cancel = self._cancel
         # Close the connections of requests already sent, so they end now
@@ -425,7 +459,31 @@ class AIExplainer(QObject):
 
     @staticmethod
     def _context_key(item) -> str:
-        return (getattr(item, "path", "") or "").replace("\\", "/").lower()
+        # Not the path alone: two items listed for one folder are two
+        # questions, and the later one must not cancel or answer the first.
+        key = item_key(item)
+        # A detailed request is a question of its own: it must not supersede,
+        # or be superseded by, the quick one about the same path.
+        return key + "|detailed" if is_stand_in(item) else key
+
+    def _announce(self, item):
+        """Tell the UI about *item*, after a stand-in has reported back."""
+        self.finding_updated.emit(land(item))
+
+    def _keep_saved_answer(self, item):
+        """Undo a replacement that did not happen. Lock held.
+
+        "Ask again" may overwrite the saved answer; a server that is offline
+        or a click on Stop may not. The error stays, so the panel can say why
+        the text did not change.
+        """
+        saved = self._replaced.pop(self._context_key(item), None)
+        if saved and item.ai_status in ("failed", "cancelled"):
+            if item.ai_status == "cancelled":
+                item.ai_error = "cancelled"
+            item.ai_status = "ready"
+            for name, value in saved.items():
+                setattr(item, name, value)
 
     def _take_request_context(self, item) -> dict:
         """Read and clear what the caller sent with this one request.
@@ -451,6 +509,10 @@ class AIExplainer(QObject):
         explicitly asked about this specific item. The on-disk cache is reused
         (run_mode="restore") so a previously-seen item answers instantly.
 
+        ``facts["detailed"]`` asks for the detailed answer: the folder is
+        sampled on the worker thread, and the answer is kept and cached apart
+        from the quick one.
+
         Returns "" when the request was queued, or a short reason code the
         caller can surface to the user:
             "no-model"  — no AI model configured in Settings
@@ -463,8 +525,18 @@ class AIExplainer(QObject):
         # Read by the worker and cleared there, so a forced re-ask does not
         # make every later pass over the same item bypass the cache too.
         context = dict(facts or {})
-        context["force_refresh"] = bool(force_refresh)
+        if context.get("detailed") and hasattr(item, "ai_detailed"):
+            item = stand_in(item)
         with self._lock:
+            key = self._context_key(item)
+            # The cache knows the item as the scan recorded it, so it would
+            # give back the very answer that was dropped as out of date.
+            context["force_refresh"] = bool(force_refresh or key in self.outdated)
+            if item.ai_explanation and item.ai_status in ("ready", "done"):
+                self._replaced[key] = {
+                    name: getattr(item, name) for name in
+                    ("ai_explanation", "ai_model", "ai_language", "ai_advice")
+                    if hasattr(item, name)}
             item.ai_status = "pending"
             item.ai_explanation = ""
             item.ai_error = ""
@@ -485,6 +557,7 @@ class AIExplainer(QObject):
             self._queue.insert(0, item)  # front of queue — the user is waiting
             self._total_queued += 1
             self._work_changed.notify_all()
+        land(item)
         name = getattr(item, "name", "item")
         self.log_line.emit(f"[ai] ask · {name}")
         if not self._running or self._cancel.is_set():
@@ -517,8 +590,14 @@ class AIExplainer(QObject):
             if not self._current_request(request):
                 return
             for name in ("ai_status", "ai_explanation", "ai_error", "ai_model",
-                         "ai_language", "ai_updated_at"):
-                setattr(request.item, name, getattr(result, name))
+                         "ai_language", "ai_updated_at", "ai_advice"):
+                if hasattr(result, name):     # a Finding has no ai_advice
+                    setattr(request.item, name, getattr(result, name))
+            if result.ai_status in ("ready", "failed", "cancelled"):
+                if result.ai_status == "ready":
+                    self._replaced.pop(self._context_key(request.item), None)
+                    self.outdated.discard(self._context_key(request.item))
+                self._keep_saved_answer(request.item)
             if not request.counted and result.ai_status in ("ready", "failed"):
                 request.counted = True
                 if result.ai_status == "ready":
@@ -537,7 +616,7 @@ class AIExplainer(QObject):
     def _deliver_update(self, request):
         with self._lock:
             if self._current_request(request):
-                self.finding_updated.emit(request.item)
+                self._announce(request.item)
 
     def _deliver_finished(self, run):
         self.run_finished.emit(run)
@@ -641,6 +720,7 @@ class AIExplainer(QObject):
                            and self._versions.get(self._context_key(request.item)) is None)
                 if stopped:
                     request.item.ai_status = "cancelled"
+                    self._keep_saved_answer(request.item)
                 self._work_changed.notify_all()
             if stopped:
                 self._stopped_internal.emit(request.item)
@@ -684,6 +764,7 @@ class AIExplainer(QObject):
                 self._versions.pop(self._context_key(item), None)
                 item.ai_status = "failed"
                 item.ai_error = error
+                self._keep_saved_answer(item)
             self._total_failed += len(skipped)
             run.failed += len(skipped)
             self._work_changed.notify_all()
@@ -703,7 +784,8 @@ class AIExplainer(QObject):
         tone = request.run.settings.get("ai_tone", "neutral")
         length = request.run.settings.get("ai_length", "standard")
         language = request.run.settings.get("ai_explanation_language", "English")
-        timeout = _request_timeout(request.run.settings, request.in_flight)
+        timeout = _request_timeout(request.run.settings, request.in_flight,
+                                   detailed=bool(request.context.get("detailed")))
         use_cache = True
 
         if not model:
@@ -720,12 +802,13 @@ class AIExplainer(QObject):
         # below still happens, so the regenerated text replaces the entry
         # rather than leaving the old one behind it.
         context = request.context
+        length, cache_length = _depth(context, length)
         force_refresh = bool(context.get("force_refresh")
                              or getattr(finding, "ai_force_refresh", False))
         if force_refresh and hasattr(finding, "ai_force_refresh"):
             finding.ai_force_refresh = False
         if use_cache and not force_refresh and request.run.mode != "new":
-            cached = _load_cached(finding, model, tone, length, language)
+            cached = _load_cached(finding, model, tone, cache_length, language)
             if cached:
                 finding.ai_status = "ready"
                 finding.ai_explanation = cached
@@ -764,6 +847,7 @@ class AIExplainer(QObject):
             tone=tone,
             length=length,
             language=language,
+            contents_sample=_contents_sample(context, finding.path, request),
         )
 
         finding.ai_status = "analyzing"
@@ -773,14 +857,14 @@ class AIExplainer(QObject):
         self.log_line.emit(f"[ai] analyzing {finding.name}")
 
         t0 = time.time()
-        ok, result = generate(
+        ok, result = checked(lambda text: generate(
             endpoint=endpoint,
             model=model,
-            prompt=prompt,
+            prompt=text,
             timeout=timeout,
             cancel_flag=request.run.cancel,
             options=_gen_options(length),
-        )
+        ), prompt, language)
         duration = time.time() - t0
 
         if not self._current_request(request):
@@ -798,7 +882,7 @@ class AIExplainer(QObject):
             )
 
             if use_cache:
-                self._write_cache(request, _save_cached, finding, model, tone, length, language, result)
+                self._write_cache(request, _save_cached, finding, model, tone, cache_length, language, result)
         else:
             finding.ai_status = "failed"
             finding.ai_error = result
@@ -827,7 +911,8 @@ class AIExplainer(QObject):
         tone = request.run.settings.get("ai_tone", "neutral")
         length = request.run.settings.get("ai_length", "standard")
         language = request.run.settings.get("ai_explanation_language", "English")
-        timeout = _request_timeout(request.run.settings, request.in_flight)
+        timeout = _request_timeout(request.run.settings, request.in_flight,
+                                   detailed=bool(request.context.get("detailed")))
         use_cache = True
 
         if not model:
@@ -844,15 +929,16 @@ class AIExplainer(QObject):
         # below still happens, so the regenerated text replaces the entry
         # rather than leaving the old one behind it.
         context = request.context
+        length, cache_length = _depth(context, length)
         force_refresh = bool(context.get("force_refresh")
                              or getattr(entity, "ai_force_refresh", False))
         if force_refresh and hasattr(entity, "ai_force_refresh"):
             entity.ai_force_refresh = False
         if use_cache and not force_refresh and request.run.mode != "new":
-            cached = _load_entity_cached(entity, model, tone, length, language)
+            cached = _load_entity_cached(entity, model, tone, cache_length, language)
             if cached:
                 entity.ai_status = "ready"
-                entity.ai_explanation = cached
+                entity.ai_explanation, entity.ai_advice = split_advice(cached)
                 entity.ai_model = model
                 entity.ai_language = language
                 entity.ai_updated_at = time.time()
@@ -880,6 +966,7 @@ class AIExplainer(QObject):
             tone=tone,
             length=length,
             language=language,
+            contents_sample=_contents_sample(context, entity.path, request),
         )
 
         entity.ai_status = "analyzing"
@@ -889,14 +976,14 @@ class AIExplainer(QObject):
         self.log_line.emit(f"[ai] analyzing {entity.name}")
 
         t0 = time.time()
-        ok, result = generate(
+        ok, result = checked(lambda text: generate(
             endpoint=endpoint,
             model=model,
-            prompt=prompt,
+            prompt=text,
             timeout=timeout,
             cancel_flag=request.run.cancel,
             options=_gen_options(length),
-        )
+        ), prompt, language)
         duration = time.time() - t0
 
         if not self._current_request(request):
@@ -906,14 +993,14 @@ class AIExplainer(QObject):
 
         if ok:
             entity.ai_status = "ready"
-            entity.ai_explanation = result
+            entity.ai_explanation, entity.ai_advice = split_advice(result)
             entity.ai_language = language
             entity.ai_updated_at = time.time()
             self.log_line.emit(
                 f"[ai] completed {entity.name} in {duration:.1f}s"
             )
             if use_cache:
-                self._write_cache(request, _save_entity_cached, entity, model, tone, length, language, result)
+                self._write_cache(request, _save_entity_cached, entity, model, tone, cache_length, language, result)
         else:
             entity.ai_status = "failed"
             entity.ai_error = result

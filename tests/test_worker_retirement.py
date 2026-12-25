@@ -125,3 +125,39 @@ def test_the_scan_screen_retires_before_it_replaces_or_deletes():
     for name in ("_start_scan", "_on_scan_finished", "_on_dup_finished"):
         src = inspect.getsource(getattr(AnalyzeScreen, name))
         assert "retire_worker" in src, f"{name} drops a worker without joining it"
+
+
+class _Exiting:
+    """A thread that has returned from run() but not exited: isRunning() is
+    already False, and only wait() tells whether it is really gone."""
+
+    def __init__(self, done=True):
+        self.done = done
+        self.waits = []
+
+    def isRunning(self):
+        return False
+
+    def wait(self, timeout_ms=None):
+        self.waits.append(timeout_ms)
+        return self.done
+
+    def requestInterruption(self):
+        pass
+
+
+def test_stop_worker_joins_a_thread_that_is_no_longer_running():
+    """Callers delete the owning widget right after stop_worker() returns."""
+    from app.services.workers import stop_worker
+    worker = _Exiting()
+    assert stop_worker(worker, timeout_ms=1234)
+    assert worker.waits == [1234]
+
+
+def test_an_orphan_in_its_exit_path_is_kept_until_it_has_exited():
+    from app.services import workers
+    worker = _Exiting(done=False)
+    workers._ORPHANED.append(worker)
+    assert orphaned_workers() == 1, "dropping it now would destroy a live thread"
+    worker.done = True
+    assert orphaned_workers() == 0

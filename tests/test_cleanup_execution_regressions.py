@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from PySide6.QtWidgets import QMessageBox
 from app.screens.cleanup_dialog import CleanupConfirmDialog
 from app.screens.quick_cleanup import QuickCleanupScreen
 from app.services import cleanup_engine as cleanup
@@ -11,9 +12,9 @@ from app.state import session_store
 
 
 @pytest.fixture
-def recycler(monkeypatch):
+def recycler(monkeypatch, recording_batch):
     calls = []
-    monkeypatch.setattr(cleanup, "_recycle_one", calls.append)
+    monkeypatch.setattr(cleanup, "_recycle_one", lambda path, *_: calls.append(path))
     monkeypatch.setattr(cleanup, "_refuses_to_recycle", lambda *_: "")
     monkeypatch.setattr(cleanup, "_cloud_roots", lambda: {})
     return calls
@@ -105,6 +106,8 @@ def test_backdated_addition_after_temp_detection_is_left_in_place(qapp, tmp_path
     monkeypatch.setenv("TMP", str(temp))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     old = time.time() - 8 * 86400
+    (target / "leftover").write_bytes(b"old")
+    os.utime(target / "leftover", (old, old))
     os.utime(target, (old, old))
     category = _scan_user_temp()
     assert category.paths == [str(target)]
@@ -114,11 +117,20 @@ def test_backdated_addition_after_temp_detection_is_left_in_place(qapp, tmp_path
     os.utime(target, (old, old))
     screen = QuickCleanupScreen()
     screen.set_settings_store({"confirm_risky_cleanup": False})
+    asked = []
+
+    def move(box):
+        asked.append(box.informativeText())
+        next(b for b in box.buttons() if b.text() == "Move to Recycle Bin").click()
+    monkeypatch.setattr(QMessageBox, "exec", move)
     screen._on_category_found(category)
     screen._on_scan_done()
     screen._on_clean_clicked()
-    wait_for_ui(qapp, screen._worker, lambda: bool(session_store.load_cleanup_records()))
-    assert recycler == []
+    wait_for_ui(qapp, screen._scope_worker, lambda: screen._worker is not None)
+    wait_for_ui(qapp, screen._worker, session_store.load_cleanup_records)
+    assert "could not be verified" in asked[0], "asked although confirmations are off"
+    assert recycler == [], "the folder changed since the scan, so nothing in it goes"
+    assert (target / "leftover").read_bytes() == b"old"
     assert added.read_bytes() == b"new"
 
 
@@ -146,7 +158,7 @@ def test_successful_recycling_warns_if_history_write_fails(
     target = tmp_path / "fixture"
     target.write_bytes(b"old")
 
-    def deny_write(*_):
+    def deny_write(*_args, **_kwargs):
         raise PermissionError("fixture storage is unavailable")
     monkeypatch.setattr(session_store, "_write_json_atomic", deny_write)
     if screen_type == "findings":

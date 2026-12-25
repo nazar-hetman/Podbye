@@ -39,6 +39,19 @@ def _dialog(app, items):
     return dlg
 
 
+def _existing(tmp_path, name):
+    """A folder that exists, with one file in it.
+
+    The dialog only lists, and lays out, a plan when something in the
+    selection can be moved: for a path that does not exist it says "Nothing
+    to move" and hides the list. Tests about the list's layout need a real one.
+    """
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "file.bin").write_bytes(b"fixture")
+    return str(folder)
+
+
 def _close(dlg, app):
     dlg.close()
     dlg.deleteLater()
@@ -76,9 +89,9 @@ def test_the_risk_word_is_translated_like_the_rest_of_the_dialog(app):
     _close(dlg, app)
 
 
-def test_one_item_does_not_reserve_a_scrolling_box(app):
+def test_one_item_does_not_reserve_a_scrolling_box(app, tmp_path):
     """A single 13px row was given a 79px box, leaving a hole mid-dialog."""
-    dlg = _dialog(app, [_item()])
+    dlg = _dialog(app, [_item(path=_existing(tmp_path, "Adobe Photoshop 2024"))])
     areas = [s for s in dlg.findChildren(QScrollArea) if s.isVisible()]
     assert areas
     for area in areas:
@@ -88,8 +101,8 @@ def test_one_item_does_not_reserve_a_scrolling_box(app):
     _close(dlg, app)
 
 
-def test_a_long_list_is_still_capped_so_the_buttons_stay_reachable(app):
-    items = [_item(path=rf"C:\stuff\item_{i}", size=1024 ** 2) for i in range(60)]
+def test_a_long_list_is_still_capped_so_the_buttons_stay_reachable(app, tmp_path):
+    items = [_item(path=_existing(tmp_path, f"item_{i}"), size=1024 ** 2) for i in range(60)]
     dlg = _dialog(app, items)
     areas = [s for s in dlg.findChildren(QScrollArea) if s.isVisible()]
     assert areas

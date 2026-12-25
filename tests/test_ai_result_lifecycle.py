@@ -50,12 +50,20 @@ def _show(panel, qapp, **extra):
 
 # -- the section is Podbye's, not the model's ---------------------
 
-def test_the_assessment_is_attributed_to_podbye(panel):
-    """The category, the risk tier, the confidence and the removal advice under
-    this heading come from Podbye's rules and stand whether or not a model ever
-    runs. Only the prose inside is the model's."""
-    assert panel._ai_title.text() == "PODBYE ASSESSMENT"
-    assert "AI ASSESSMENT" not in panel._ai_title.text()
+def test_the_why_block_says_who_wrote_it(panel, qapp):
+    """One block. The first line is Podbye's own reason whether or not a model
+    ran; the label beside the heading names the author of the longer text."""
+    _show(panel, qapp, ai_status="none")
+    assert panel._ai_title.text() == "WHY"
+    assert panel._why_author.full_text() == "Podbye's own rules, no AI"
+    reason = panel._rec_text_lbl.text()
+    assert reason
+    assert panel._ai_text.isHidden(), "an empty assessment box is back"
+
+    _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.",
+          ai_language="English")
+    assert panel._ai_state_badge.text().startswith("AI answer")
+    assert panel._rec_text_lbl.text() == reason
 
 
 # -- ask, then ask again ------------------------------------------
@@ -70,17 +78,24 @@ def test_the_button_stays_and_offers_a_new_one(panel, qapp):
     """It used to vanish once an answer existed."""
     _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.")
     assert panel._ai_ask_btn.isVisible(), "no way to regenerate an answer"
+    # A folder can be looked at more closely; one file has nothing to sample.
+    assert panel._ai_ask_btn.text() == "Ask again"
+    _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.",
+          path="C:/one.bin", is_dir=False)
     assert panel._ai_ask_btn.text() == "Ask again"
 
 
 def test_the_button_says_what_ask_again_costs(panel, qapp):
-    _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.")
+    _show(panel, qapp, ai_status="ready", ai_explanation="A browser cache.",
+          is_dir=False)
     assert "replace" in panel._ai_ask_btn.toolTip().lower()
 
 
 def test_nothing_is_offered_while_a_request_is_in_flight(panel, qapp):
+    """The button stays where the click was and says what it is doing."""
     _show(panel, qapp, ai_status="analyzing")
-    assert not panel._ai_ask_btn.isVisible()
+    assert not panel._ai_ask_btn.isEnabled()
+    assert panel._ai_ask_btn.text() == "Asking AI…"
 
 
 def test_a_failed_answer_can_be_retried_as_a_first_ask(panel, qapp):
@@ -107,9 +122,9 @@ def test_the_click_says_which_of_the_two_it_is(qapp, state, expected):
     p.show()
     try:
         p._current_signature = None
-        p.populate(dict(_ENTITY, **state))
+        p.populate(dict(_ENTITY, is_dir=False, **state))
         qapp.processEvents()
-        p._on_ask_ai_clicked()
+        p._ai_ask_btn.click()
         assert seen.get("regenerate") is expected
     finally:
         p.deleteLater()

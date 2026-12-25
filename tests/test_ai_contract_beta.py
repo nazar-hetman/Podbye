@@ -227,6 +227,7 @@ def test_timeout_budget_counts_requests_in_flight_not_the_limit():
     # A lone request (Ask AI, or the last of a batch) waits for one answer.
     assert ax._request_timeout(settings) == 180
     assert ax._request_timeout(settings, 1) == 180
+    assert ax._request_timeout(settings, 1, detailed=True) == 360
     assert ax._request_timeout(settings, 2) == 360
     assert ax._request_timeout(settings, 3) == 540
     # Never more than the limit allows to be queued ahead of it.

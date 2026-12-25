@@ -47,8 +47,8 @@ def test_quick_cleanup_attributes_expanded_child_results_to_category():
                            bytes_by_path={"T:/Temp/folder/a": 64}, total_bytes_freed=64)
     [(_, moved, assessment)] = qc.category_outcomes([cat], result)
     assert moved == 64 and assessment.succeeded_count == 1
-    assert {i["path"]: i["size"] for i in qc.history_items([cat], result)} == {
-        "T:/Temp/folder/a": 64, "T:/Temp/folder/b": 0}
+    assert qc._history_category_totals([cat], result) == [
+        {"category": "Temp Files", "count": 1, "size": 64}]
 
 
 def test_empty_search_updates_select_all_without_clearing_hidden_selection(qapp):
@@ -143,7 +143,7 @@ def test_grouped_inspector_receives_terminal_ai_status_with_windows_paths(qapp, 
         path = panel._current_path
         original = next(e for e in rows if e["path"].replace("\\", "/").lower() == path.replace("\\", "/").lower())
         panel._ask_ai_cb = lambda *_: None
-        panel._on_ask_ai_clicked()
+        panel._ai_ask_btn.click()
         view.update_entity({**original, "ai_status": status, "ai_error": "fixture offline",
                             "ai_explanation": "fixture answer" if status == "ready" else ""})
         assert panel._ai_state_badge.text() != "Analyzing"

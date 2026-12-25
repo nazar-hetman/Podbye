@@ -32,6 +32,8 @@ import os
 import time
 from dataclasses import dataclass, field
 
+from app.models.item_key import item_key
+
 # ── modes ─────────────────────────────────────────────────────────
 
 MODE_NONE = "none"          # nothing worth saying
@@ -57,6 +59,10 @@ class ContentRow:
     # a detail, this one is the accounting. Flagged rather than matched by
     # label so the panel does not have to recognise a translated string.
     residual: bool = False
+    # A short fact shown after the name, already translated.
+    note: str = ""
+    # Which finding this row is, where it is one; see app/models/item_key.py.
+    key: str = ""
 
     @property
     def is_other(self) -> bool:
@@ -82,6 +88,11 @@ class Contents:
     cancelled: bool = False
     # True while only the free, no-I/O summary is available.
     provisional: bool = False
+    # Findings counted in the total that sit too deep to have a row.
+    deeper: int = 0
+    # Where the rows are, relative to the entity, when one folder in it holds
+    # (nearly) everything: "1.0/msvc_x86_64" for gstreamer.
+    inside: str = ""
 
     def __bool__(self) -> bool:
         return self.mode != MODE_NONE and bool(self.rows)
@@ -139,8 +150,10 @@ def _norm(path: str) -> str:
 MAX_ITEM_DEPTH = 3
 
 
-def child_entities(entity: dict, everything: list) -> list:
-    """The entities that live directly inside *entity*.
+def child_entities(entity: dict, everything: list,
+                   max_depth: int | None = MAX_ITEM_DEPTH) -> list:
+    """The entities that live directly inside *entity*, *max_depth* folders
+    down at most (None: however deep).
 
     "Directly" in entity terms, not path terms: a child whose nearest
     entity-ancestor is something else belongs to that one instead, so a
@@ -158,32 +171,43 @@ def child_entities(entity: dict, everything: list) -> list:
     inside = []
     for other in everything:
         path = _norm(other.get("path", ""))
-        if not path or path == root or not path.startswith(root + "/"):
-            continue
-        # A bucket's path is the folder its files sit in, not a subtree it
-        # owns; two buckets in one folder are not each other's children.
-        if other.get("removable_file_paths"):
+        if path.startswith(root + "/"):
             inside.append((path, other))
-            continue
-        inside.append((path, other))
 
+    # A bucket's path is the folder its files sit in, not a subtree it owns, so
+    # nothing is a child of one. Looked up folder by folder: a workspace held
+    # 2,717 findings, and comparing each with every other is 7 million tests.
+    owners = {path for path, other in inside if not other.get("removable_file_paths")}
     kept = []
     for path, other in inside:
-        nearer = any(
-            p != path and path.startswith(p + "/") and not o.get("removable_file_paths")
-            for p, o in inside
-        )
-        if nearer:
+        steps = path[len(root) + 1:].split("/")
+        if any(f"{root}/{'/'.join(steps[:n])}" in owners for n in range(1, len(steps))):
             continue
-        if path[len(root) + 1:].count("/") + 1 > MAX_ITEM_DEPTH:
+        if max_depth is not None and len(steps) > max_depth:
             continue
         kept.append(other)
     kept.sort(key=lambda e: -int(e.get("size_bytes", 0) or 0))
     return kept
 
 
+def _survives(row: dict, keep: set) -> bool:
+    """True when *row* is, or stands for files that are all, in *keep*."""
+    files = file_paths_of(row)
+    return (_norm(row.get("path", "")) in keep
+            or bool(files) and all(_norm(p) in keep for p in files))
+
+
+def findings_kept(paths, everything: list) -> int:
+    """How many findings *paths* belong to: a bucket is one, however many
+    files it names."""
+    keep = {_norm(p) for p in paths if p}
+    return len(keep) - sum(len(files) - 1 for row in everything
+                           if len(files := file_paths_of(row)) > 1 and _survives(row, keep))
+
+
 def items_summary(entity: dict, everything: list, exclude=None,
-                  restrict_to=None, total_bytes=None) -> Contents:
+                  restrict_to=None, total_bytes=None,
+                  max_depth: int | None = MAX_ITEM_DEPTH) -> Contents:
     """The ITEMS section: what lives inside, each its own decision.
 
     Its own total, deliberately. A parent's size has its children subtracted
@@ -197,7 +221,8 @@ def items_summary(entity: dict, everything: list, exclude=None,
     listing the same rows — same names, same sizes, one above the other. What
     is left is what the parts list does not already say.
     """
-    children = child_entities(entity, everything)
+    from app.i18n import tr_count
+    children = child_entities(entity, everything, max_depth)
     if restrict_to is not None:
         # Exactly the findings that survive removing this one. Without it the
         # section counted every nested finding within MAX_ITEM_DEPTH while the
@@ -205,12 +230,10 @@ def items_summary(entity: dict, everything: list, exclude=None,
         # depth — "6 items · 8.7 GB" above "13 finding(s) … will be kept
         # (12.5 GB)", two numbers for one idea, fifteen pixels apart.
         #
-        # It also stops the section promising to keep something it will not:
-        # a nested *bucket* stands for files inside this folder and goes with
-        # it, so it is not one of the survivors and does not belong in a list
-        # of them.
+        # A nested *bucket* survives by its files: its path is only the folder
+        # they sit in.
         keep = {_norm(p) for p in restrict_to if p}
-        children = [c for c in children if _norm(c.get("path", "")) in keep]
+        children = [c for c in children if _survives(c, keep)]
     if exclude:
         skip = {_norm(p) for p in exclude if p}
         children = [c for c in children if _norm(c.get("path", "")) not in skip]
@@ -218,7 +241,7 @@ def items_summary(entity: dict, everything: list, exclude=None,
         return Contents()
     rows = [ContentRow(label=child.get("name", ""),
                        size_bytes=int(child.get("size_bytes", 0) or 0),
-                       path=child.get("path", ""), named=True,
+                       path=child.get("path", ""), named=True, key=item_key(child),
                        file_count=int(child.get("file_count", 0) or 0))
             for child in children]
     # The caller may know the real total. Summing the rows understates it for
@@ -226,7 +249,16 @@ def items_summary(entity: dict, everything: list, exclude=None,
     # B's own children subtracted out — but those go on surviving too, because
     # they are findings of their own. What A gives up is B's whole subtree.
     summed = sum(r.size_bytes for r in rows)
-    return Contents(mode=MODE_ITEMS, rows=rows,
+    # The rows stop at MAX_ITEM_DEPTH and the total does not, so a project with
+    # 132 findings read "1 items · 202 MB" above one row of 94 KB.
+    deeper = (findings_kept(restrict_to, everything) - len(children)
+              if restrict_to is not None and not exclude else 0)
+    if deeper > 0 and total_bytes is not None and total_bytes > summed:
+        rows.append(ContentRow(
+            label=tr_count("{n} more, deeper inside", deeper,
+                           singular="1 more, deeper inside", n=deeper),
+            size_bytes=total_bytes - summed, named=True, residual=True))
+    return Contents(mode=MODE_ITEMS, rows=rows, deeper=max(0, deeper),
                     total_bytes=total_bytes if total_bytes is not None else summed,
                     total_files=sum(r.file_count for r in rows))
 
@@ -430,10 +462,52 @@ _BUDGET_CHECK_EVERY = 256
 _MIN_ROW_SHARE = 0.01
 _MAX_ROWS = 6
 
+# A folder that holds this much of the whole is opened instead of listed. The
+# share is always of the whole, not of the level above, so however deep this
+# goes at most a tenth of the size ends up in the one line for what lies beside
+# it. At 0.8 MEmu's 41 GB came out as two disk image files, with 4.7 GB of its
+# parts in that line.
+DOMINATES = 0.9
+
+
+def _dominant_folders(start: str, own: dict, total: int) -> list:
+    """[(folder, its subfolders' sizes)] below *start*, each inside the last,
+    that hold DOMINATES of the whole.
+
+    *own* maps each folder to [bytes, files] lying directly in it, named parts
+    left out.
+    """
+    from app.services.folder_sample import MAX_DESCENT
+    depth = start.count("/") + 1 if start else 0
+    inner: dict[str, dict[str, list]] = {}
+    for relative, (size, files) in own.items():
+        parts = relative.split("/") if relative else []
+        for level in range(depth, min(len(parts), depth + MAX_DESCENT + 1)):
+            row = inner.setdefault("/".join(parts[:level]), {}).setdefault(
+                parts[level], [0, 0])
+            row[0] += size
+            row[1] += files
+    found, here = [], start
+    for _ in range(MAX_DESCENT):
+        below = inner.get(here)
+        if not below:
+            break
+        name = max(below, key=lambda one: below[one][0])
+        if below[name][0] < DOMINATES * total:
+            break
+        here = f"{here}/{name}".strip("/")
+        found.append((here, inner.get(here, {})))
+    return found
+
 
 def walk_contents(root: str, budget_ms: int = DEFAULT_BUDGET_MS,
                   rules=None, should_stop=None, exclude=None) -> Contents:
     """Measure what is inside *root*, one level down, rules applied.
+
+    A folder that holds only one other folder is passed through first: "1.0,
+    4.5 GB" under a heading of 4.5 GB says nothing about what is inside. The
+    same goes for one that holds nearly everything (DOMINATES); what lies
+    beside it becomes the last row, so the rows still add up.
 
     Buckets by the deepest matching rule, falling back to the top-level child
     the bytes belong to. One pass, so a rule two levels down ("steamapps/
@@ -448,6 +522,7 @@ def walk_contents(root: str, budget_ms: int = DEFAULT_BUDGET_MS,
         rules = _rules()
     started = time.perf_counter()
     buckets: dict[str, list] = {}      # key -> [bytes, files, label, named]
+    own: dict[str, list] = {}          # folder -> [bytes, files] directly in it
     total_bytes = total_files = 0
     truncated = cancelled = False
 
@@ -481,8 +556,14 @@ def walk_contents(root: str, budget_ms: int = DEFAULT_BUDGET_MS,
     # disagreed with every other number for the same finding.
     skip = {p.replace("\\", "/").rstrip("/").lower() for p in (exclude or []) if p}
 
+    from app.services.folder_sample import descend
+    start = descend(root, skip)
+    inside = ("" if start == root else
+              os.path.relpath(start, root).replace("\\", "/"))
+    prefix = f"{inside}/" if inside else ""
+
     # (absolute path, path relative to root, the top-level child it is under)
-    stack = [(root, "", "")]
+    stack = [(start, inside, "")]
     while stack:
         if asked_to_stop():
             cancelled = truncated = True
@@ -495,6 +576,7 @@ def walk_contents(root: str, budget_ms: int = DEFAULT_BUDGET_MS,
             entries = list(os.scandir(current))
         except OSError:
             continue
+        direct = own.setdefault(relative, [0, 0])
         for entry in entries:
             child_rel = f"{relative}/{entry.name}".strip("/")
             child_top = top or entry.name
@@ -531,24 +613,72 @@ def walk_contents(root: str, budget_ms: int = DEFAULT_BUDGET_MS,
             rule_path, rule_name = rule_for(child_rel, rules)
             if rule_name:
                 add("rule:" + rule_path, rule_name, True, size, rule_path)
-            elif child_top:
+                continue
+            direct[0] += size
+            direct[1] += 1
+            if child_top:
                 # child_top keeps its real case; the key is lowercased only to
                 # group case-variant siblings together.
-                add("child:" + child_top.lower(), child_top, False, size, child_top)
+                add("child:" + child_top.lower(), child_top, False, size, prefix + child_top)
             else:
                 add("loose", "", False, size)
         # Leaving the file loop early has to leave the directory loop too.
         if truncated:
             break
 
-    rows = [ContentRow(label=label, size_bytes=size, file_count=files,
-                       named=named,
+    def listed() -> list:
+        return _condense([
+            ContentRow(label=label, size_bytes=size, file_count=files, named=named,
                        path=(f"{root_norm}/{relative}" if relative else ""))
-            for (size, files, label, named, relative) in buckets.values()]
-    rows = _condense(rows, total_bytes)
+            for (size, files, label, named, relative) in buckets.values()], total_bytes)
+
+    rows = listed()
+    # Only with everything measured: a walk that was cut short has seen some
+    # folders and not others, and the biggest so far may be nothing special.
+    deeper = [] if truncated or not total_bytes else _dominant_folders(
+        inside, own, total_bytes)
+    parts = {key: row for key, row in buckets.items() if row[3]}
+    for here, below in reversed(deeper):
+        buckets = dict(parts)
+        for name, (size, files) in below.items():
+            buckets["child:" + name.lower()] = [size, files, name, False, f"{here}/{name}"]
+        for name, size in _files_in(os.path.join(root, here), skip):
+            if not rule_for(f"{here}/{name}", rules)[1]:
+                add("child:" + name.lower(), name, False, size, f"{here}/{name}")
+        opened = listed()
+        # A folder of thousands of photos opens into "Other, 15.5 GB". Its own
+        # name says more, so the level above is the one to show.
+        if sum(r.size_bytes for r in opened if r.is_other) > total_bytes / 2:
+            continue
+        rows, inside = opened, here
+        beside = total_bytes - sum(row.size_bytes for row in rows)
+        if beside > 0:
+            from app.i18n import tr
+            rows.append(ContentRow(
+                label=tr("Outside {folder}", folder=os.path.basename(here)),
+                size_bytes=beside, named=True, residual=True,
+                file_count=max(0, total_files - sum(r.file_count for r in rows))))
+        break
     return Contents(mode=MODE_CONTENTS, rows=rows, total_bytes=total_bytes,
                     total_files=total_files, truncated=truncated,
-                    cancelled=cancelled)
+                    cancelled=cancelled, inside=inside)
+
+
+def _files_in(folder: str, skip) -> list:
+    """(name, size) of the files lying directly in *folder*."""
+    found = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if (not entry.is_dir(follow_symlinks=False)
+                            and entry.path.replace("\\", "/").lower() not in skip):
+                        found.append((entry.name, entry.stat(follow_symlinks=False).st_size))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return found
 
 
 def _condense(rows: list, total: int) -> list:

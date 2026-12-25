@@ -28,7 +28,7 @@ from PySide6.QtCore import QThread, Signal
 
 from app.models.finding import _format_size
 from app.services.path_safety import is_link_or_junction, has_link_ancestor
-from app.services.cleanup_engine import cleanup_scope_token
+from app.services.cleanup_engine import observe_cleanup_files
 
 
 # ── Data model ────────────────────────────────────────────────────
@@ -43,6 +43,7 @@ class QuickCleanupCategory:
     file_count: int
     risk: str = "Safe"
     scan_scope: dict = field(default_factory=dict)
+    scan_files: tuple | None = None
 
     @property
     def size_display(self) -> str:
@@ -143,6 +144,32 @@ def _newest_mtime(path: str) -> float:
     return newest
 
 
+def _changed_since(path: str, cutoff: float) -> bool:
+    """Whether *path*, or anything inside it, changed after *cutoff*.
+
+    Most of Temp is in use, and one recent file settles it. So this first looks
+    at the dates Windows returns with each folder listing and stops at the
+    first recent one, or at a link. A listing can lag behind the file, so an
+    item that looks old is still checked in full before it counts as old.
+    """
+    try:
+        if os.stat(path, follow_symlinks=False).st_mtime > cutoff:
+            return True
+        folders = [path] if os.path.isdir(path) and not is_link_or_junction(path) else []
+        while folders:
+            _stop_if_cancelled()
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    if (entry.stat(follow_symlinks=False).st_mtime > cutoff
+                            or is_link_or_junction(entry.path, entry)):
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.path)
+    except OSError:
+        return True
+    return _newest_mtime(path) > cutoff
+
+
 def _canonical_dir(path: str) -> str:
     """One spelling per folder: long name, resolved links, case-folded.
 
@@ -195,21 +222,25 @@ def _scan_user_temp() -> Optional[QuickCleanupCategory]:
     cutoff = time.time() - TEMP_MIN_AGE_SECONDS
     paths: list = []
     scope = {}
+    observed = []
     total, count = 0, 0
     for d in dirs.values():
         for entry in _enum_top_level(d):
-            if _newest_mtime(entry) > cutoff:
+            if _changed_since(entry, cutoff):
                 continue
-            token = cleanup_scope_token(entry)
+            token, files = observe_cleanup_files(entry, _stop_if_cancelled)
             if token is None:
                 continue
-            sz, fc = _measure_path(entry)
+            observed.extend(files)
+            sz, fc = sum(f.size for f in files), len(files)
             paths.append(entry)
             scope[entry] = token
             total += sz
             count += fc
 
-    if not paths:
+    # Empty folders and empty files alone free nothing, and a cleanup leaves
+    # folders in place anyway: the row read "0 items, 0 B" and stayed for good.
+    if not total:
         return None
 
     subtitle = "; ".join(sorted(dirs.values())[:2])
@@ -221,6 +252,7 @@ def _scan_user_temp() -> Optional[QuickCleanupCategory]:
         size_bytes=total,
         file_count=count,
         scan_scope=scope,
+        scan_files=tuple(observed),
     )
 
 
@@ -281,14 +313,17 @@ def _scan_browser_cache() -> Optional[QuickCleanupCategory]:
 
     paths: list = []
     total, count = 0, 0
+    observed = []
     for d in cache_dirs:
-        sz, fc = _measure_dir(d)
+        _, files = observe_cleanup_files(d, _stop_if_cancelled)
+        sz, fc = sum(f.size for f in files), len(files)
         if sz > 0 or fc > 0:
+            observed.extend(files)
             paths.append(d)
             total += sz
             count += fc
 
-    if not paths:
+    if not total:
         return None
 
     subtitle = " · ".join(sorted(browsers)) if browsers else "Browsers"
@@ -299,6 +334,7 @@ def _scan_browser_cache() -> Optional[QuickCleanupCategory]:
         paths=paths,
         size_bytes=total,
         file_count=count,
+        scan_files=tuple(observed),
     )
 
 
