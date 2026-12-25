@@ -16,6 +16,7 @@ import threading
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from itertools import accumulate
 from typing import Optional
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -1063,8 +1064,14 @@ class CleanupWorker(QThread):
                  approved_scope: dict | None = None,
                  temp_paths=(), temp_scan_scope: dict | None = None,
                  permanent_plan: dict[str, PermanentCandidate] | None = None,
-                 plan_only: bool = False):
+                 plan_only: bool = False, afterwards=None):
         super().__init__(parent)
+        # Called on this thread with the paths that went, before finished is
+        # emitted. What it returns is kept in follow_up: work the UI thread
+        # would stand still for on a large scan.
+        self._afterwards = afterwards
+        self.follow_up = None
+        self._files_before = self._files_total = 0      # for progress, in files
         # Make every check and report what only permanent deletion could
         # remove. Nothing is handed to Windows.
         self._plan_only = plan_only
@@ -1105,13 +1112,14 @@ class CleanupWorker(QThread):
                 self._duplicate_keepers[path] = target.keeper
 
     @classmethod
-    def for_permanent_retry(cls, candidates, *, session_is_current=None, parent=None):
+    def for_permanent_retry(cls, candidates, *, session_is_current=None, parent=None,
+                            afterwards=None):
         plan = dict(candidates)
         return cls(
             list(plan), mode=cls.MODE_PERMANENT, permanent_plan=plan,
             approved_scope={_scope_key(path): target.scope for path, target in plan.items()},
             temp_paths={path for path, target in plan.items() if target.is_temp},
-            session_is_current=session_is_current, parent=parent,
+            session_is_current=session_is_current, parent=parent, afterwards=afterwards,
         )
 
     def _selection_allows(self, path: str) -> bool:
@@ -1289,7 +1297,8 @@ class CleanupWorker(QThread):
                     issues[path] = problem
                 return not problem
 
-            self.progress.emit(index, len(members), chunk[0].path)
+            self.progress.emit(self._files_before + index,
+                               self._files_total or len(members), chunk[0].path)
             expected = {f.path: expected_identity(f.path, f.volume, f.file_id, f.size)
                         for f in chunk}
             receipt = recycle_batch(tuple(by_path), verify, expected)
@@ -1369,6 +1378,12 @@ class CleanupWorker(QThread):
         total = len(self._paths)
         mode_label = "Recycle Bin" if self._mode == self.MODE_RECYCLE else "permanent delete"
         self.log_line.emit(f"[cleanup] moving {total} item(s) → {mode_label}...")
+        # A folder with nested findings is several parts. Count the files of all
+        # of them, or the count starts again with every part.
+        files = getattr(self._approved_scope, "files", {})
+        counts = [len(files.get(_scope_key(path), ())) for path in self._paths]
+        before = [0, *accumulate(counts)]
+        self._files_total = before[-1]
 
         for i, path in enumerate(self._paths):
             if self._cancel:
@@ -1377,7 +1392,11 @@ class CleanupWorker(QThread):
             if not self._check_session(result):
                 break
 
-            self.progress.emit(i, total, path)
+            if self._files_total:
+                self._files_before = before[i]
+                self.progress.emit(self._files_before, self._files_total, path)
+            else:
+                self.progress.emit(i, total, path)
             moved[drive] = moved.get(drive, 0) + result.total_bytes_freed - counted
             counted, drive = result.total_bytes_freed, os.path.splitdrive(path)[0].lower()
 
@@ -1626,7 +1645,8 @@ class CleanupWorker(QThread):
             result.cancelled = self._cancel and bool(result.unattempted)
             result.permanent_candidates.clear()
         if not result.cancelled and not result.session_changed and not result.unverified:
-            self.progress.emit(total, total, "")
+            done = self._files_total or total
+            self.progress.emit(done, done, "")
 
         parts = [f"{len(result.succeeded)} succeeded"]
         if result.in_use:
@@ -1642,6 +1662,11 @@ class CleanupWorker(QThread):
         self.log_line.emit(f"[cleanup] done: {', '.join(parts)}")
 
         self._conclude(result)
+        if self._afterwards is not None and result.succeeded:
+            try:
+                self.follow_up = self._afterwards(result.succeeded)
+            except Exception:
+                self.follow_up = None       # the receiver works it out itself
         self.finished.emit(result)
 
     def _conclude(self, result):

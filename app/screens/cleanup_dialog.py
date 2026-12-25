@@ -1254,10 +1254,14 @@ class CleanupConfirmDialog(QDialog):
         if self._cloud_cb:
             self._cloud_cb.setEnabled(False)
 
+        # The title says what is going on until the outcome is known.
+        self.setWindowTitle(tr("Moving to Recycle Bin"))
+        self._header_lbl.setText(tr("Moving to Recycle Bin"))
+
         # Show progress area. A single item gets an indeterminate bar: there is
         # no meaningful fraction to show, and one big folder is precisely the
         # case where a static "1 / 1" looked frozen.
-        total = len(self._armed)
+        total = self._approved_scope.file_count       # the worker counts files too
         self._progress_frame.setVisible(True)
         self._progress_bar.setRange(0, 0 if total <= 1 else total)
         self._progress_bar.setValue(0)
@@ -1284,6 +1288,7 @@ class CleanupConfirmDialog(QDialog):
             session_is_current=(lambda: state.session_context == context and
                                 not getattr(state, "is_running", False)) if state is not None else None,
             parent=self,
+            afterwards=getattr(state, "prepare_removal", None),
         )
         self._worker.progress.connect(self._on_progress)
         self._worker.log_line.connect(self._log_fn)
@@ -1306,15 +1311,11 @@ class CleanupConfirmDialog(QDialog):
             self._progress_path_lbl.setText(
                 _elide_middle(os.path.basename(path) or path, 52))
         else:
-            if total > 1:
-                self._progress_bar.setRange(0, total)
-                self._progress_bar.setValue(total)
-            else:
-                self._progress_bar.setRange(0, 1)
-                self._progress_bar.setValue(1)
+            # Everything was handled. What is left is to take it off the scan.
+            self._progress_bar.setRange(0, max(total, 1))
+            self._progress_bar.setValue(max(total, 1))
             self._progress_path_lbl.setText("")
-            self._progress_lbl.setText(
-                tr("Done — {total} item(s) processed", total=total))
+            self._progress_lbl.setText(tr("Updating the scan results…"))
 
     def _on_finished(self, result):
         self._result = result
@@ -1322,8 +1323,6 @@ class CleanupConfirmDialog(QDialog):
             self.reject()
             return
         self._permanent_followup = None
-        self._show_outcome()
-
         armed = getattr(self, "_armed", self._armed_targets())
 
         # Post-cleanup: remove entities from scan state
@@ -1332,7 +1331,8 @@ class CleanupConfirmDialog(QDialog):
                 # A duplicate group's source is the keeper, not a removed
                 # path. ScanState retires the group from its remaining copies.
                 self._scan_state.remove_entities_by_path(
-                    set(result.succeeded), bytes_by_path=getattr(result, "bytes_by_path", {}))
+                    set(result.succeeded), bytes_by_path=getattr(result, "bytes_by_path", {}),
+                    prepared=getattr(self._worker, "follow_up", None))
             except Exception:
                 pass
 
@@ -1359,6 +1359,8 @@ class CleanupConfirmDialog(QDialog):
             )
         except Exception:
             history_saved = False
+        # Last: the title is drawn at once, the rest only when this returns.
+        self._show_outcome()
         if not history_saved:
             self._record_id = ""
             self._result_notes.extend(("", tr("Could not save all cleanup information to History.")))
@@ -1522,11 +1524,11 @@ class CleanupConfirmDialog(QDialog):
             self._result.permanent_candidates, session_id=self._session_id,
             session_is_current=self._is_session_current, parent=self,
             follow_up_of=getattr(self, "_record_id", ""), items=self._items,
-            found=self._result,
+            found=self._result, afterwards=getattr(self._scan_state, "prepare_removal", None),
         )
         dialog.exec()
         retry = dialog.result
-        history_saved = dialog.history_saved
+        history_saved, prepared = dialog.history_saved, dialog.follow_up
         dialog.deleteLater()
         if retry is None:
             return
@@ -1537,7 +1539,8 @@ class CleanupConfirmDialog(QDialog):
         if self._scan_state and retry.succeeded and self._is_session_current():
             try:
                 self._scan_state.remove_entities_by_path(
-                    set(retry.succeeded), bytes_by_path=retry.bytes_by_path)
+                    set(retry.succeeded), bytes_by_path=retry.bytes_by_path,
+                    prepared=prepared)
             except Exception:
                 pass
         self._show_outcome()

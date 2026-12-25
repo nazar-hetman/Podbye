@@ -338,7 +338,6 @@
   "Documents": "Documents",
   "Documents Folder": "Тека документів",
   "Don't ask again — remember my choice": "Більше не запитувати — запамʼятати мій вибір",
-  "Done — {total} item(s) processed": "Готово — оброблено {total} елем.",
   "Downloaded Item": "Завантажений елемент",
   "Downloaded item — kept whole": "Завантажений елемент — зберігається цілком",
   "Downloads": "Downloads",
@@ -2052,5 +2051,6 @@
   "Programs and builds keep their own copies of files like this, so Podbye proposes nothing here": "Програми та збірки мають власні копії таких файлів, тож Podbye тут нічого не пропонує",
   "Keep every copy. Programs and builds keep their own copies of files like this, and removing one can stop a program from starting.": "Залиште всі копії. Програми та збірки мають власні копії таких файлів, і якщо вилучити одну, програма може не запуститися.",
   "Each program expects its copy where it is. To free space, uninstall a program you no longer use, or clear the build folder of a project.": "Кожна програма шукає свою копію там, де вона є. Щоб звільнити місце, видаліть програму, якою не користуєтеся, або очистьте теку збірки проєкту.",
-  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Рекомендація: збережіть усі копії. Програмам і збіркам потрібні власні. Щоб звільнити місце, видаліть непотрібну програму, а не цей файл."
+  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Рекомендація: збережіть усі копії. Програмам і збіркам потрібні власні. Щоб звільнити місце, видаліть непотрібну програму, а не цей файл.",
+  "Updating the scan results…": "Оновлення результатів сканування…"
 }

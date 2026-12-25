@@ -123,11 +123,14 @@ class LookWorker(QThread):
 
 class PermanentCleanupDialog(QDialog):
     def __init__(self, candidates, *, session_id, session_is_current=None, parent=None,
-                 follow_up_of: str = "", plan: PlanWorker | None = None, items=(), found=None):
+                 follow_up_of: str = "", plan: PlanWorker | None = None, items=(), found=None,
+                 afterwards=None):
         """*items* are what the candidates came from, *found* the result of the
         cleanup that left them. Every screen gives both, or a *plan* that has
-        them: permanent_policy needs them for what to show and the tick."""
+        them: permanent_policy needs them for what to show and the tick.
+        *afterwards* is CleanupWorker's; follow_up is what it returned."""
         super().__init__(parent)
+        self._afterwards, self.follow_up = afterwards, None
         self._items = list(items)
         self._sides = permanent_policy.Sides()
         self._understood = None
@@ -207,11 +210,11 @@ class PermanentCleanupDialog(QDialog):
     @classmethod
     def for_findings(cls, items: list, *, session_id, observations=None,
                      session_is_current=None, parent=None,
-                     temp_paths=(), temp_scan_scope=None):
+                     temp_paths=(), temp_scan_scope=None, afterwards=None):
         """*temp_paths* and *temp_scan_scope* are Quick Cleanup's Temp items, which
         must still be a week old and as they were found."""
         return cls({}, session_id=session_id, session_is_current=session_is_current,
-                   parent=parent, items=items, plan=PlanWorker(
+                   parent=parent, items=items, afterwards=afterwards, plan=PlanWorker(
                        items, observations=observations,
                        session_is_current=session_is_current,
                        temp_paths=temp_paths, temp_scan_scope=temp_scan_scope))
@@ -355,6 +358,7 @@ class PermanentCleanupDialog(QDialog):
                                    "Anything already deleted cannot be restored."))
         self._worker = CleanupWorker.for_permanent_retry(
             self._targets, session_is_current=self._session_is_current, parent=self,
+            afterwards=self._afterwards,
         )
         self._worker.finished.connect(self._finished)
         self.elapsed = -time.monotonic()
@@ -378,6 +382,7 @@ class PermanentCleanupDialog(QDialog):
 
     def _finished(self, result):
         self._worker.wait()
+        self.follow_up = getattr(self._worker, "follow_up", None)
         self.elapsed += time.monotonic()
         self.result = result
         from app.state.session_store import save_cleanup_record

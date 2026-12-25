@@ -288,7 +288,6 @@
   "  ·  includes {n} review/uncertain item(s)": "  · incluye {n} elementos para revisar o inciertos",
   "Moving 0 / {total}…": "Moviendo 0 de {total}…",
   "Moving {done} / {total}…": "Moviendo {done} de {total}…",
-  "Done — {total} item(s) processed": "Listo: se procesaron {total} elementos",
   "✓  {count} item(s) removed · {freed} freed": "✓ {count} elementos eliminados · {freed} liberados",
   "!  {n} item(s) were too large for the Recycle Bin and were removed permanently — these cannot be restored": "! {n} elementos eran demasiado grandes para la Papelera de reciclaje y se eliminaron de forma permanente; no se pueden restaurar",
   "{name} · {count} copies": "{name} · {count} copias",
@@ -1795,5 +1794,6 @@
   "Programs and builds keep their own copies of files like this, so Podbye proposes nothing here": "Los programas y las compilaciones tienen sus propias copias de archivos como este, así que Podbye no propone nada aquí",
   "Keep every copy. Programs and builds keep their own copies of files like this, and removing one can stop a program from starting.": "Conserva todas las copias. Los programas y las compilaciones tienen sus propias copias de archivos como este, y quitar una puede impedir que un programa se inicie.",
   "Each program expects its copy where it is. To free space, uninstall a program you no longer use, or clear the build folder of a project.": "Cada programa espera su copia donde está. Para liberar espacio, desinstala un programa que ya no uses o vacía la carpeta de compilación de un proyecto.",
-  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Recomendación: conserva todas las copias. Los programas y las compilaciones necesitan las suyas. Para liberar espacio, desinstala un programa que ya no uses en lugar de eliminar este archivo."
+  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Recomendación: conserva todas las copias. Los programas y las compilaciones necesitan las suyas. Para liberar espacio, desinstala un programa que ya no uses en lugar de eliminar este archivo.",
+  "Updating the scan results…": "Actualizando los resultados del análisis…"
 }

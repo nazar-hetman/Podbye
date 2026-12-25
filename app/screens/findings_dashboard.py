@@ -6346,13 +6346,13 @@ class CategoryDetailView(QFrame):
             items, session_id=context[0], observations=getattr(state, "findings", None),
             session_is_current=lambda: (state.session_context == context
                                         and not getattr(state, "is_running", False)),
-            parent=self)
+            parent=self, afterwards=getattr(state, "prepare_removal", None))
         dlg.exec()
-        result = dlg.result
+        result, prepared = dlg.result, dlg.follow_up
         dlg.deleteLater()
         if result and result.succeeded and state.session_context == context:
             state.remove_entities_by_path(
-                set(result.succeeded), bytes_by_path=result.bytes_by_path)
+                set(result.succeeded), bytes_by_path=result.bytes_by_path, prepared=prepared)
         return self._show_cleaned(result, context)
 
     def _show_cleaned(self, result, context) -> bool:

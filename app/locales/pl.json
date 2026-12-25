@@ -719,7 +719,6 @@
   "Ask the local AI what {name} is": "Zapytaj lokalną AI, czym jest {name}",
   "Asking AI…": "Pytanie AI…",
   "COVERAGE": "ZAKRES",
-  "Done — {total} item(s) processed": "Gotowe — przetworzono elementy: {total}",
   "Generate a new explanation and replace the saved one": "Wygeneruj nowe wyjaśnienie i zastąp nim zapisane",
   "Grouping into semantic categories…": "Grupowanie w kategorie semantyczne…",
   "Item": "Element",
@@ -1804,5 +1803,6 @@
   "Programs and builds keep their own copies of files like this, so Podbye proposes nothing here": "Programy i kompilacje mają własne kopie takich plików, więc Podbye niczego tu nie proponuje",
   "Keep every copy. Programs and builds keep their own copies of files like this, and removing one can stop a program from starting.": "Zachowaj wszystkie kopie. Programy i kompilacje mają własne kopie takich plików, a usunięcie jednej może sprawić, że program się nie uruchomi.",
   "Each program expects its copy where it is. To free space, uninstall a program you no longer use, or clear the build folder of a project.": "Każdy program oczekuje swojej kopii tam, gdzie ona jest. Aby zwolnić miejsce, odinstaluj nieużywany program lub wyczyść folder kompilacji projektu.",
-  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Zalecenie: zachowaj wszystkie kopie. Programy i kompilacje potrzebują własnych. Aby zwolnić miejsce, odinstaluj nieużywany program zamiast usuwać ten plik."
+  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Zalecenie: zachowaj wszystkie kopie. Programy i kompilacje potrzebują własnych. Aby zwolnić miejsce, odinstaluj nieużywany program zamiast usuwać ten plik.",
+  "Updating the scan results…": "Aktualizowanie wyników skanowania…"
 }

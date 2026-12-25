@@ -13,6 +13,7 @@ import os
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 
@@ -225,6 +226,39 @@ def _on_disk_bytes(finding) -> int:
     recycling the folder takes them; a total that left them out came to less
     than the rows it summarised."""
     return finding.size_bytes + (getattr(finding, "undescended_bytes", 0) or 0)
+
+
+def _norm_key(path: str) -> str:
+    return path.replace("\\", "/").lower().rstrip("/")
+
+
+class _Cleaned:
+    """Which paths a cleanup took: the ones named, and all below them."""
+
+    def __init__(self, paths):
+        self.names = {_norm_key(p) for p in paths}
+        self.names.discard("")
+
+    def __contains__(self, path: str) -> bool:
+        # Walk the ancestors instead of comparing with every receipt.
+        path = _norm_key(path)
+        while path:
+            if path in self.names:
+                return True
+            path = path.rpartition("/")[0]
+        return False
+
+
+@dataclass
+class Removal:
+    """What a cleanup takes out of the raw findings. See prepare_removal()."""
+
+    source: list                 # the findings it was worked out from
+    length: int
+    cleaned: _Cleaned
+    removed: list                # findings that are gone
+    left: list                   # those that stay
+    by_path: dict                # the ones a partly cleaned bucket still holds
 
 
 class ScanState(QObject):
@@ -544,7 +578,49 @@ class ScanState(QObject):
         self.ui_refresh.emit()
         return len(added)
 
-    def remove_entities_by_path(self, paths: set, bytes_by_path: dict | None = None) -> int:
+    def prepare_removal(self, paths) -> Removal:
+        """Find what cleaning *paths* takes out of the raw findings.
+
+        A scan of whole drives holds millions of them, so a cleanup calls this
+        on its worker thread and hands the answer to remove_entities_by_path().
+        It only reads.
+        """
+        cleaned = _Cleaned(paths)
+        needed = set()
+        for e in list(self._entities):
+            members = e.removable_file_paths
+            if members:
+                left = [p for p in members if p not in cleaned]
+                if len(left) != len(members):
+                    needed.update(map(_norm_key, left))
+        source = self._findings
+        length = len(source)
+        # Nearly every finding lies somewhere else. The start that the paths on
+        # a drive have in common tells, without taking the finding's path apart.
+        starts: dict[str, str] = {}
+        for path in cleaned.names | needed:
+            known = starts.get(path[:2])
+            starts[path[:2]] = path if known is None else os.path.commonprefix((known, path))
+        wanted = [(start, len(start)) for start in starts.values()]
+        removed, left, by_path, kept_from = [], [], {}, 0
+        for i in range(length if wanted else 0):
+            path = source[i].path
+            for start, n in wanted:
+                if path[:n].replace("\\", "/").lower() == start:
+                    break
+            else:
+                continue
+            if path in cleaned:
+                removed.append(source[i])
+                left.extend(source[kept_from:i])
+                kept_from = i + 1
+            elif needed and (key := _norm_key(path)) in needed:
+                by_path[key] = source[i]
+        left = left + source[kept_from:length] if removed else source
+        return Removal(source, length, cleaned, removed, left, by_path)
+
+    def remove_entities_by_path(self, paths: set, bytes_by_path: dict | None = None, *,
+                                prepared: Removal | None = None) -> int:
         """Remove (or shrink) entities whose files were cleaned.
 
         Called after a successful Recycle Bin operation. An entity is dropped
@@ -552,31 +628,32 @@ class ScanState(QObject):
         (``removable_file_paths`` — loose buckets, installer folders) is gone.
         A partially-cleaned bucket keeps the survivors so it doesn't vanish
         while files remain. Emits ui_refresh so connected screens update.
+
+        *prepared* is prepare_removal() of the same paths. One made before the
+        findings changed is not used.
         """
-        norm = {p.replace("\\", "/").lower().rstrip("/") for p in paths}
+        normalized = _norm_key
+        if (prepared is None or prepared.source is not self._findings
+                or prepared.length != len(self._findings)
+                or prepared.cleaned.names != _Cleaned(paths).names):
+            prepared = self.prepare_removal(paths)
+        norm = prepared.cleaned.names
         if not norm:
             return 0
-        # A permanent receipt can still cover a whole folder. Walk ancestors
-        # instead of comparing every finding with every file receipt.
-        def normalized(path):
-            return path.replace("\\", "/").lower().rstrip("/")
 
         def cleaned(path):
-            path = normalized(path)
-            while path:
-                if path in norm:
-                    return True
-                path = path.rpartition("/")[0]
-            return False
+            return path in prepared.cleaned
 
         moved_bytes = {normalized(p): size for p, size in (bytes_by_path or {}).items()}
         had_findings = bool(self._findings)
-        removed_findings = [f for f in self._findings if cleaned(f.path)]
-        needed = {normalized(p) for e in self._entities
-                  if any(cleaned(p) for p in e.removable_file_paths)
-                  for p in e.removable_file_paths if not cleaned(p)}
-        findings_by_path = ({normalized(f.path): f for f in self._findings
-                             if normalized(f.path) in needed} if needed else {})
+        removed_findings, findings_by_path = prepared.removed, prepared.by_path
+        # Each folder above a removed finding -> what was removed below it.
+        below: dict[str, list] = {}
+        for f in removed_findings:
+            path = normalized(f.path)
+            above = path
+            while above := above.rpartition("/")[0]:
+                below.setdefault(above, []).append((path, f))
         before = len(self._entities)
         kept: list = []
         for e in self._entities:
@@ -643,20 +720,18 @@ class ScanState(QObject):
             else:
                 # Folder-backed entities own their raw files except subtrees
                 # already charged to separate nested entities.
-                contained = tuple(normalized(p) + "/" for p in e.contained_paths)
-                own_removed = [f for f in removed_findings
-                               if normalized(f.path).startswith(ep + "/")
-                               and not any(normalized(f.path) == p[:-1]
-                                           or normalized(f.path).startswith(p)
-                                           for p in contained)]
+                contained = {normalized(p) for p in e.contained_paths}
+                own_removed, nested_removed = [], []
+                for path, f in below.get(ep, ()):
+                    above = path
+                    while above not in contained and above != ep:
+                        above = above.rpartition("/")[0]
+                    (nested_removed if above in contained else own_removed).append(f)
                 if own_removed:
                     e.size_bytes = max(0, e.size_bytes - sum(_on_disk_bytes(f) for f in own_removed))
                     e.file_count = max(0, e.file_count - sum(not f.is_dir for f in own_removed))
                     e.folder_count = max(0, e.folder_count - sum(f.is_dir for f in own_removed))
                     changed = True
-                nested_removed = [f for f in removed_findings
-                                  if any(normalized(f.path) == p[:-1]
-                                         or normalized(f.path).startswith(p) for p in contained)]
                 if nested_removed:
                     e.contained_bytes = max(0, e.contained_bytes - sum(_on_disk_bytes(f) for f in nested_removed))
                     e.contained_files = max(0, e.contained_files - sum(not f.is_dir for f in nested_removed))
@@ -668,10 +743,7 @@ class ScanState(QObject):
         self._entities = kept
         removed = before - len(self._entities)
         # Always purge matching raw findings so counts/caches stay consistent.
-        self._findings = [
-            f for f in self._findings
-            if not cleaned(f.path)
-        ]
+        self._findings = prepared.left
         for f in removed_findings:
             self._known_paths.discard(f.path.replace("\\", "/").lower())
             self._total_size = max(0, self._total_size - _on_disk_bytes(f))
@@ -1031,13 +1103,13 @@ class ScanState(QObject):
         """Return the live SmartEntity or Finding for *path*, or None.
 
         Used by on-demand "Ask AI" so the explainer mutates the same object the
-        UI reads from. Backed by a lazily-built index — a linear scan over a
-        million findings on every click would stall the UI. The index is only
-        built when something actually asks, and dropped whenever the underlying
-        collections change.
+        UI reads from. Entities take precedence over the raw finding at the
+        same path, and are looked in first: they are thousands, the findings
+        millions, and indexing those holds the window up for seconds.
         """
         if not path:
             return None
+        path = path.replace("\\", "/").lower()
         if self._path_index is None:
             idx: dict = {}
             for f in self._findings:

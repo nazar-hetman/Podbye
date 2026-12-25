@@ -423,7 +423,6 @@
   "Documents": "Documents",
   "Documents Folder": "Dossier de documents",
   "Don't ask again — remember my choice": "Ne plus demander — mémoriser mon choix",
-  "Done — {total} item(s) processed": "Terminé — {total} élément(s) traité(s)",
   "Downloaded Item": "Élément téléchargé",
   "Downloaded item — kept whole": "Élément téléchargé — conservé entier",
   "Downloads": "Downloads",
@@ -2055,5 +2054,6 @@
   "Programs and builds keep their own copies of files like this, so Podbye proposes nothing here": "Les programmes et les builds ont leurs propres copies de fichiers comme celui-ci, donc Podbye ne propose rien ici",
   "Keep every copy. Programs and builds keep their own copies of files like this, and removing one can stop a program from starting.": "Gardez toutes les copies. Les programmes et les builds ont leurs propres copies de fichiers comme celui-ci, et en supprimer une peut empêcher un programme de démarrer.",
   "Each program expects its copy where it is. To free space, uninstall a program you no longer use, or clear the build folder of a project.": "Chaque programme attend sa copie là où elle est. Pour libérer de l’espace, désinstallez un programme que vous n’utilisez plus ou videz le dossier de build d’un projet.",
-  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Recommandation : gardez toutes les copies. Les programmes et les builds ont besoin des leurs. Pour libérer de l’espace, désinstallez un programme que vous n’utilisez plus au lieu de supprimer ce fichier."
+  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Recommandation : gardez toutes les copies. Les programmes et les builds ont besoin des leurs. Pour libérer de l’espace, désinstallez un programme que vous n’utilisez plus au lieu de supprimer ce fichier.",
+  "Updating the scan results…": "Mise à jour des résultats de l’analyse…"
 }

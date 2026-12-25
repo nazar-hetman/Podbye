@@ -771,7 +771,6 @@
   "Analysis was stopped. Showing {count:,} items found so far — some files were never scanned and are missing here.": "Die Analyse wurde gestoppt. Bisher gefundene Elemente: {count:,} – einige Dateien wurden nie analysiert und fehlen hier.",
   "Application metadata or installer/package signals were detected.": "Metadaten einer Anwendung oder Hinweise auf Installationsprogramme bzw. Pakete wurden erkannt.",
   "Cleanup finished with issues": "Bereinigung mit Problemen abgeschlossen",
-  "Done — {total} item(s) processed": "Fertig – {total} Elemente verarbeitet",
   "Duplicate activity unknown": "Aktivität der Duplikate unbekannt",
   "High — duplicate touches protected system locations": "Hoch – Duplikat betrifft geschützte Systembereiche",
   "High — may contain personal or app data": "Hoch – kann persönliche Daten oder App-Daten enthalten",
@@ -1780,5 +1779,6 @@
   "Programs and builds keep their own copies of files like this, so Podbye proposes nothing here": "Programme und Builds haben eigene Kopien solcher Dateien, daher schlägt Podbye hier nichts vor",
   "Keep every copy. Programs and builds keep their own copies of files like this, and removing one can stop a program from starting.": "Behalten Sie alle Kopien. Programme und Builds haben eigene Kopien solcher Dateien. Wird eine entfernt, startet ein Programm eventuell nicht mehr.",
   "Each program expects its copy where it is. To free space, uninstall a program you no longer use, or clear the build folder of a project.": "Jedes Programm erwartet seine Kopie dort, wo sie liegt. Um Platz zu schaffen, deinstallieren Sie ein nicht mehr genutztes Programm oder leeren Sie den Build-Ordner eines Projekts.",
-  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Empfehlung: Behalten Sie alle Kopien. Programme und Builds brauchen ihre eigenen. Um Platz zu schaffen, deinstallieren Sie ein nicht mehr genutztes Programm, statt diese Datei zu löschen."
+  "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Empfehlung: Behalten Sie alle Kopien. Programme und Builds brauchen ihre eigenen. Um Platz zu schaffen, deinstallieren Sie ein nicht mehr genutztes Programm, statt diese Datei zu löschen.",
+  "Updating the scan results…": "Scan-Ergebnisse werden aktualisiert…"
 }
