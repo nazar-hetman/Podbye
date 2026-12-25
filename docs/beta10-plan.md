@@ -18,31 +18,34 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
    their ratings are brought up to date. The app never replaces that rule and
    can't show the difference.
    Test: `tests/test_saved_scan_migration.py`.
-3. **Memory on all-drives scans. First step done.** Texts that many files share
-   are held once, and the second list of all paths is dropped when the walk ends.
-   Measured with 1.3 million made-up files: 1,126 bytes a file before and 810 now,
-   and 1,473 before and 1,035 now at the peak, while the files are grouped. For
-   5.4 million files that means a peak of about 5.2 GB instead of 7.4 GB (worked
-   out, not measured). The results are identical.
+3. **Memory on all-drives scans. First step done, needs real-world check.**
+   Texts that many files share are held once, and the second list of all paths
+   is dropped when the walk ends. Measured with 1.3 million made-up files: 1,126
+   bytes a file before and 810 now, and 1,473 before and 1,035 now at the peak,
+   while the files are grouped. For 5.4 million files that means a peak of about
+   5.2 GB instead of 7.4 GB (worked out, not measured). The results are
+   identical.
+   Still to do: measure it in the built app on a real all-drives scan.
    Test: `tests/test_memory_of_a_large_scan.py`.
    A second step would have to change how a file is stored: its name is held next
    to the path that ends in it, and six AI fields are kept for every file although
    few are ever filled in.
-4. **First opening of a large category. Done, with a rest.** Beta.9 took 3.0 s for
-   7,425 items. The rows a screen can show are now built at once and the others in
-   steps, and an empty Keep list is answered without asking the disk. Measured from
-   source with 7,333 made-up items: 2.2 s before; now 0.9 s with an empty Keep list
-   and 1.7 s with something in it. Not timed in the built app yet.
+4. **First opening of a large category. Done, needs real-world check.** Beta.9
+   took 3.0 s for 7,425 items. The rows a screen can show are now built at once
+   and the others in steps, and an empty Keep list is answered without asking
+   the disk. Measured from source with 7,333 made-up items: 2.2 s before; now
+   0.9 s with an empty Keep list and 1.7 s with something in it.
+   Still to do: time it in the built app after a real all-drives scan.
    Tests: `tests/test_a_long_list_is_built_in_steps.py` and
    `tests/test_large_scans_stay_quick.py`.
    The rest: with something in the Keep list, every path is still resolved on disk
    (about 0.7 s), because a link can lead into a kept folder. Sorting and counting
    the list takes about 0.5 s.
-5. **GPL and Microsoft's runtime files.** `MSVCP140*.dll`, `VCRUNTIME140*.dll`
-   and `mfc140u.dll` are not under a GPL-compatible license. Write a short
-   additional permission (GPLv3, section 7) that allows shipping them with
-   Podbye, and mention it in `README.md` and `THIRD-PARTY-NOTICES.md`. The
-   wording is for the copyright holder to approve.
+5. **GPL and Microsoft's runtime files. Done.** An additional permission (GPLv3,
+   section 7) allows sharing Podbye together with `MSVCP140*.dll`,
+   `VCRUNTIME140*.dll` and `mfc140u.dll`. The copyright holder approved the wording.
+   It is in `THIRD-PARTY-NOTICES.md`, linked from `README.md`; `LICENSE` is
+   unchanged.
 6. **README pictures.** They are still from beta.7. New pictures with made-up
    data exist for Findings and Startups. Home, Analyze, History and Quick Cleanup
    still need new ones, and so do the Ukrainian versions.
