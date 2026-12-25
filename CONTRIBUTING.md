@@ -38,6 +38,7 @@ window width.
 
 ## License
 
-By contributing, you agree that your contribution may be distributed under the
-repository's [PolyForm Noncommercial license](LICENSE). Ensure that any new dependency or asset
-has licensing compatible with that distribution.
+Podbye is licensed under the [GNU General Public License, version 3](LICENSE) or
+any later version (`GPL-3.0-or-later`). By contributing, you agree that your
+contribution is distributed under the same terms. Ensure that any new dependency
+or asset has a GPLv3-compatible license.

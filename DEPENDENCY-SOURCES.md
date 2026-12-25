@@ -17,9 +17,9 @@ scripts; PySide6's build instructions are in its README and setup.py. Use a
 64-bit shared MSVC build compatible with Python 3.12. Quit Podbye, back up the
 bundle, and replace the matching DLLs/extensions in `_internal/PySide6` and
 `_internal/shiboken6`. Keep their ABI and version compatible. Podbye does not
-check library signatures or prevent replacements. Its own license permits
-reverse engineering necessary to debug modifications to LGPL libraries;
-the restrictions on Podbye's own code do not restrict the libraries' licenses.
+check library signatures or prevent replacements. Podbye's own code is under the
+GNU GPL, version 3 or later; its source for each release is the tagged commit at
+https://github.com/nazar-hetman/Podbye.
 
 Python is distributed under the PSF license (including its historical terms),
 OpenSSL under Apache 2.0, ICU under the Unicode license, and libffi under MIT.

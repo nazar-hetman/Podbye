@@ -1999,7 +1999,7 @@ class SettingsScreen(QWidget):
         b_lay.addLayout(_panel_title(tr("Build"), tr("product")) )
         self._register_styled_panel(build_panel)
 
-        from app.version import __version__, BUILD, REPO_URL, RELEASES_URL
+        from app.version import __version__, BUILD, COPYRIGHT, REPO_URL, RELEASES_URL
         for k, v in [
             (tr("Version"), __version__),
             (tr("Build"), BUILD),
@@ -2130,6 +2130,14 @@ class SettingsScreen(QWidget):
         # cannot lose its last pixels in the compact About panel.
         disc.setMinimumHeight(disc.heightForWidth(_HELPER_MAX_WIDTH))
         dg_lay.addWidget(disc)
+
+        licence = QLabel(COPYRIGHT + "\n" + tr(
+            "Podbye is free software: you may share and change it under the "
+            "GNU GPL, version 3 or later. It comes with no warranty."))
+        licence.setObjectName("Dim")
+        licence.setStyleSheet(self._helper_style())
+        licence.setWordWrap(True)
+        dg_lay.addWidget(licence)
 
         credit = QLabel(tr("Built with Qt for Python (PySide6), used under the LGPL v3."))
         credit.setObjectName("Dim")

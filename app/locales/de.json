@@ -573,6 +573,7 @@
   "reset & product info": "Zurücksetzen und Produktinfos",
   "Reset all settings": "Alle Einstellungen zurücksetzen",
   "Local-first storage analysis and cleanup assistant.\nNo cloud processing. No background telemetry. Decisions stay on your machine.": "Lokaler Assistent für Speicheranalyse und Bereinigung.\nKeine Cloud-Verarbeitung. Keine Telemetrie im Hintergrund. Entscheidungen bleiben auf Ihrem Computer.",
+  "Podbye is free software: you may share and change it under the GNU GPL, version 3 or later. It comes with no warranty.": "Podbye ist freie Software: Sie dürfen es unter der GNU GPL, Version 3 oder neuer, weitergeben und verändern. Es besteht keinerlei Gewährleistung.",
   "Built with Qt for Python (PySide6), used under the LGPL v3.": "Erstellt mit Qt for Python (PySide6), verwendet unter LGPL v3.",
   "unavailable": "nicht verfügbar",
   "measuring…": "wird gemessen…",

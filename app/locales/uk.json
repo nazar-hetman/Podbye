@@ -235,6 +235,7 @@
   "Build Artifacts / Dependencies": "Артефакти збірки / залежності",
   "Build Output": "Результат збірки",
   "Build artifact folder name": "Назва теки з артефактами збірки",
+  "Podbye is free software: you may share and change it under the GNU GPL, version 3 or later. It comes with no warranty.": "Podbye — вільне програмне забезпечення: ви можете поширювати й змінювати його за ліцензією GNU GPL версії 3 або новішої. Жодних гарантій не надається.",
   "Built with Qt for Python (PySide6), used under the LGPL v3.": "Створено за допомогою Qt for Python (PySide6), використовується за ліцензією LGPL v3.",
   "CATEGORIES": "КАТЕГОРІЇ",
   "CATEGORY": "КАТЕГОРІЯ",

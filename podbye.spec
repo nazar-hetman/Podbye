@@ -58,7 +58,7 @@ def _version_resource():
 
     Every value comes from a file that already holds it - the version from
     app/version.py (through tools/release_version.py, as the installer gets
-    it), the copyright from LICENSE - so the resource adds no copy to bump.
+    it), the copyright from there too - so the resource adds no copy to bump.
     """
     import importlib.util
     import re
@@ -74,9 +74,8 @@ def _version_resource():
     # The fixed part holds four numbers only; the pre-release label is in the
     # string fields, which are what Windows displays.
     numbers = tuple(int(n) for n in version.split("-", 1)[0].split(".")) + (0,)
-    with open("LICENSE", encoding="utf-8") as fh:
-        copyright_ = next(line.strip() for line in fh
-                          if re.match(r"Copyright \(c\) ", line))
+    with open(os.path.join("app", "version.py"), encoding="utf-8") as fh:
+        copyright_ = re.search(r'^COPYRIGHT = "([^"]+)"', fh.read(), re.M).group(1)
     strings = [
         StringStruct("CompanyName", "Nazar Hetman"),
         StringStruct("FileDescription", "Podbye"),

@@ -847,6 +847,7 @@
   "// {size} across {n:,} items": "// {size} · elementy: {n:,}",
   "// {size} total": "// łącznie: {size}",
   "A running program is holding this file open": "Uruchomiony program używa tego pliku",
+  "Podbye is free software: you may share and change it under the GNU GPL, version 3 or later. It comes with no warranty.": "Podbye to wolne oprogramowanie: możesz je udostępniać i zmieniać na licencji GNU GPL w wersji 3 lub nowszej. Nie jest objęte żadną gwarancją.",
   "Built with Qt for Python (PySide6), used under the LGPL v3.": "Zbudowano z użyciem Qt for Python (PySide6), na licencji LGPL v3.",
   "Local-first storage analysis and cleanup assistant.\nNo cloud processing. No background telemetry. Decisions stay on your machine.": "Lokalny asystent analizy miejsca i czyszczenia.\nBez przetwarzania w chmurze i telemetrii w tle. Decyzje pozostają na Twoim komputerze.",
   "Only part of this folder was measured, so the breakdown covers what was reached.": "Zmierzono tylko część tego folderu, więc podział obejmuje wyłącznie dostępne elementy.",

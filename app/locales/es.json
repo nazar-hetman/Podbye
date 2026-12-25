@@ -412,6 +412,7 @@
   "Settings": "Configuración",
   "Scan sessions": "Sesiones de análisis",
   "reset & product info": "restablecimiento e información del producto",
+  "Podbye is free software: you may share and change it under the GNU GPL, version 3 or later. It comes with no warranty.": "Podbye es software libre: puedes compartirlo y modificarlo bajo la GNU GPL, versión 3 o posterior. Se ofrece sin ninguna garantía.",
   "Built with Qt for Python (PySide6), used under the LGPL v3.": "Creado con Qt for Python (PySide6), usado bajo la LGPL v3.",
   "unavailable": "no disponible",
   "measuring…": "midiendo…",

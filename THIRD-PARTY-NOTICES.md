@@ -1,8 +1,8 @@
 # Third-party notices
 
 Podbye bundles the components below. Each is used under its own license, which
-applies to that component regardless of the license covering Podbye's own code
-(see `LICENSE`). Full license texts are in `licenses/`.
+applies to that component. Podbye's own code is under the GNU GPL, version 3 or
+later (see `LICENSE`). Full license texts are in `licenses/`.
 
 ---
 
@@ -37,9 +37,8 @@ than buying a commercial Qt license) means:
    third-party notices are in `licenses/qtbase-third-party.txt` and
    `licenses/qtsvg-third-party.txt`. PySide6 includes the LGPL Shiboken runtime.
 
-> Podbye's own noncommercial terms do **not** apply to Qt. Anyone who receives a
-> Podbye build receives the LGPL rights to the Qt parts, and nothing in Podbye's
-> license restricts them.
+> Anyone who receives a Podbye build receives the LGPL rights to the Qt parts, and
+> nothing in Podbye's own license (GPL-3.0-or-later) restricts them.
 
 ---
 

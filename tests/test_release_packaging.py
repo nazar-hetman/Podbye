@@ -60,11 +60,23 @@ def test_every_required_licence_text_is_present(name):
 
 
 def test_the_project_licence_is_present_and_names_its_terms():
-    licence = _read("LICENSE")
-    assert "PolyForm Noncommercial License 1.0.0" in licence
-    assert "Required Notice:" in licence, "the notice PolyForm asks you to carry"
-    assert "reverse engineer it for debugging modifications" in licence
-    assert "regardless of commercial purpose" in licence
+    """The unchanged GPL text, and "or later" wherever Podbye states its terms:
+    the text itself cannot say which versions apply."""
+    assert _read("LICENSE") == _read("licenses/GPL-3.0.txt")
+    assert "GPL-3.0-or-later" in _read("README.md")
+    for name in ("README.md", "installer/Readme-before-install.txt",
+                 "CONTRIBUTING.md", "THIRD-PARTY-NOTICES.md",
+                 "DEPENDENCY-SOURCES.md", "app/screens/settings.py"):
+        said = " ".join(_read(name).replace('"', " ").split())
+        assert re.search(r"version 3(\]\(LICENSE\))? or (\(at your option\) )?"
+                         r"(any )?later", said), name
+
+
+def test_nothing_shipped_still_names_the_old_terms():
+    for name in ("installer/Readme-before-install.txt", "CONTRIBUTING.md",
+                 "THIRD-PARTY-NOTICES.md", "DEPENDENCY-SOURCES.md", "LICENSE"):
+        assert not re.search(r"polyform|non-?commercial (use|purpose|terms)",
+                             _read(name), re.I), name
 
 
 # ── version drift ─────────────────────────────────────────────────
@@ -188,13 +200,15 @@ def test_setup_tells_the_shell_to_drop_cached_icons():
 
 def test_the_version_resources_carry_the_project_copyright():
     """Podbye.exe and the setup program both carry a version resource; the
-    exe's copyright is read from LICENSE, the installer's is a copy that must
-    stay equal to it."""
+    exe's copyright is read from app/version.py, the installer's is a copy that
+    must stay equal to it."""
     spec = _read("podbye.spec")
     assert "version=_version_resource()" in spec
     iss = _read("installer/Podbye.iss")
     copyright_ = re.search(r'#define\s+AppCopyright\s+"([^"]+)"', iss).group(1)
-    assert copyright_ in _read("LICENSE").splitlines()
+    from app.version import COPYRIGHT
+    assert copyright_ == COPYRIGHT
+    assert '"version.py"' in spec and "COPYRIGHT" in spec
     for key in ("VersionInfoVersion", "VersionInfoTextVersion",
                 "VersionInfoProductName", "VersionInfoDescription",
                 "VersionInfoCompany", "VersionInfoCopyright"):

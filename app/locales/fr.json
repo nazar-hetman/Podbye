@@ -320,6 +320,7 @@
   "Build Artifacts / Dependencies": "Artefacts de build / dépendances",
   "Build Output": "Résultat de build",
   "Build artifact folder name": "Nom de dossier d'artefacts de compilation",
+  "Podbye is free software: you may share and change it under the GNU GPL, version 3 or later. It comes with no warranty.": "Podbye est un logiciel libre : vous pouvez le partager et le modifier selon la GNU GPL, version 3 ou ultérieure. Il est fourni sans aucune garantie.",
   "Built with Qt for Python (PySide6), used under the LGPL v3.": "Développé avec Qt for Python (PySide6), utilisé sous licence LGPL v3.",
   "CATEGORIES": "CATÉGORIES",
   "CATEGORY": "CATÉGORIE",

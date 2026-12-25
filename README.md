@@ -5,6 +5,9 @@
 <p align="center"><em>Take care of your system.</em></p>
 <p align="center">Understand what takes up your disk space before deciding what to remove.</p>
 <p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
+</p>
+<p align="center">
   <a href="https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.7"><strong>Download beta.7</strong></a> ·
   <a href="https://github.com/nazar-hetman/Podbye/issues">Report an issue</a> ·
   <a href="https://github.com/nazar-hetman/Podbye/discussions">Discussions</a>
@@ -26,7 +29,7 @@ It runs locally, sends no telemetry and does not require an account or an AI mod
 
 **Development prerelease: [1.0.0-beta.8](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.8).** For testing only. It has not yet completed its checks on real Windows systems (see its release notes); keep using beta.7 for everyday cleanup.
 
-Podbye is free to use for noncommercial purposes under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+Podbye is free software under the [GNU GPL, version 3 or later](LICENSE).
 
 The Windows builds are unsigned, so SmartScreen may show a warning. Download only from the project's official release page and verify the SHA-256 checksum if you are unsure. The Qt and PySide source archives attached to the release are provided for dependency licensing; they are not needed to run Podbye.
 
@@ -147,7 +150,9 @@ Thanks to [@slawa19](https://github.com/slawa19) for [PR #8](https://github.com/
 
 ## License
 
-Podbye is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use is not granted under this license; see the full terms for details.
+Podbye is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License](LICENSE) as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version (`GPL-3.0-or-later`). It is distributed in the hope that it will be useful, but without any warranty.
+
+This applies from 1.0.0-beta.9 on. Earlier releases were published under the PolyForm Noncommercial License 1.0.0.
 
 Bundled dependencies have their own licenses. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [DEPENDENCY-SOURCES.md](DEPENDENCY-SOURCES.md).
 
