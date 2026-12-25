@@ -343,6 +343,45 @@ def test_a_file_now_only_in_the_cloud_is_not_downloaded(world, monkeypatch):
     assert world.run().groups == [] and world.sampled == []
 
 
+def test_a_skip_keeps_whole_groups_and_no_half_made_one(world):
+    """Two sizes. The bigger is settled, the other is skipped after one copy."""
+    for name in ("c/big1", "c/big2"):
+        world.put(name, b"b", size=2 * BIG)
+    for name in ("c/a", "c/b", "c/d"):
+        world.put(name)
+    worker = world.detector()
+    world.on_full = lambda path: world.short(path) == "c/b" and worker.skip()
+    worker.run()
+    result, = worker.results
+    assert result.outcome == dd.SKIPPED
+    assert world.paths(result) == [["c/big1", "c/big2"]]
+    assert result.sizes == {2 * BIG}, "nothing is claimed about the other size"
+    state = ScanState()
+    state.set_duplicate_groups(result.groups, result.sizes)
+    assert [entity.file_count for entity in state.entities] == [2]
+
+
+def test_a_skip_wakes_a_paused_comparison(world):
+    world.put("c/a")
+    world.put("c/b")
+    worker = world.detector()
+    worker.pause()
+    worker.skip()
+    assert not worker.is_paused, "it would wait for Resume for ever"
+    worker.run()
+    assert worker.results[0].outcome == dd.SKIPPED and world.full == []
+
+
+def test_a_skip_after_a_stop_is_still_a_stop(world):
+    world.put("c/a")
+    world.put("c/b")
+    worker = world.detector()
+    worker.halt()
+    worker.skip()
+    worker.run()
+    assert worker.results[0].outcome == dd.STOPPED
+
+
 # ── the strip ─────────────────────────────────────────────────────
 
 class Analyze:

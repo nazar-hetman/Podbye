@@ -46,6 +46,7 @@ _SAMPLE = 65_536
 _REPORT_EVERY = 0.2        # seconds between progress signals
 
 DONE, STOPPED, DRIVE_LOST, FAILED = "done", "stopped", "drive_lost", "failed"
+SKIPPED = "skipped"        # stopped too, but the scan was to go on
 MATCHING, READING = "matching", "reading"
 
 
@@ -328,7 +329,7 @@ class DuplicateDetector(QThread):
         self._threshold = threshold_mb * 1024 * 1024
         self._include = frozenset(include)
         self._known = {} if known is None else known
-        self._halt_flag = False
+        self._halt_flag = self._skip = False
         self._go = threading.Event()
         self._go.set()
         self._volumes: dict[str, str] = {}
@@ -340,8 +341,15 @@ class DuplicateDetector(QThread):
     # ── control, from the UI thread ───────────────────────────────
 
     def halt(self):
+        self._skip = False         # a Stop after a Skip is a Stop
         self._halt_flag = True
         self._go.set()
+
+    def skip(self):
+        """End like halt(). Only the comparison is not wanted, the scan is."""
+        if not self._halt_flag:
+            self._skip = self._halt_flag = True
+            self._go.set()
 
     def pause(self):
         if not self._halt_flag:
@@ -353,6 +361,10 @@ class DuplicateDetector(QThread):
     @property
     def cancel_requested(self):
         return self._halt_flag
+
+    @property
+    def skip_requested(self):
+        return self._skip
 
     @property
     def is_paused(self):
@@ -400,7 +412,7 @@ class DuplicateDetector(QThread):
         try:
             self._compare(result, settled)
         except _Halted:
-            result.outcome = STOPPED
+            result.outcome = SKIPPED if self._skip else STOPPED
         except _DriveLost as gone:
             result.outcome, result.lost = DRIVE_LOST, gone.drive
         except Exception:

@@ -87,12 +87,15 @@ class _PipelineChip(QFrame):
         self._label = label
         self._state = state
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 2, 0, 2)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(0)
+        lay = QVBoxLayout()
         lay.setSpacing(0)
+        row.addLayout(lay, stretch=1)
+        self.action: QPushButton | None = None
 
         self._lbl = QLabel()
-        self._lbl.setStyleSheet("font-size: 11px; background: transparent; border: none;")
         lay.addWidget(self._lbl)
 
         self._metric = QLabel()
@@ -105,12 +108,22 @@ class _PipelineChip(QFrame):
 
         self._apply(state)
 
+    def add_action(self, text: str, tip: str, slot):
+        """A small button in the card, hidden until its stage can use it."""
+        self.action = QPushButton(text)
+        self.action.setCursor(Qt.PointingHandCursor)
+        self.action.setToolTip(tip)
+        self.action.clicked.connect(lambda _checked=False: slot())
+        self.action.hide()
+        self.layout().addWidget(self.action, alignment=Qt.AlignVCenter)
+        self._apply(self._state)
+
     def _apply(self, state: str):
         self._state = state
         prefix = {"done": "✓", "active": "●", "pending": "·", "failed": "✕", "idle": "–"}.get(state, "–")
         self._lbl.setText(f" {prefix}  {self._label}")
         styles = _chip_styles()
-        self.setStyleSheet(styles.get(state, styles["idle"]))
+        style_container(self, styles.get(state, styles["idle"]))
         from app.themes.theme_manager import get_palette
         p = get_palette()
         _state_color = {
@@ -121,10 +134,21 @@ class _PipelineChip(QFrame):
             "idle":    p.get("text_faint", "#57685e"),
         }
         metric_color = _state_color.get(state, p.get("text_faint", "#57685e"))
+        label_color = p.get("text_dim", "#8a9b8f") if state == "pending" else metric_color
+        self._lbl.setStyleSheet(
+            f"font-size: 11px; background: transparent; border: none; "
+            f"color: {label_color}; padding: 4px 12px;")
         self._metric.setStyleSheet(
             f"font-family: 'JetBrains Mono'; font-size: 9px; background: transparent; "
             f"border: none; color: {metric_color}; padding: 0;"
         )
+        if self.action is not None:
+            self.action.setStyleSheet(
+                f"QPushButton {{ background: transparent; color: {metric_color}; "
+                f"border: 1px solid {_rgba(metric_color, 0.55)}; border-radius: 2px; "
+                f"padding: 2px 8px; font-size: 10px; min-height: 0; }}"
+                f"QPushButton:hover, QPushButton:focus {{ border-color: {metric_color}; "
+                f"background: {_rgba(metric_color, 0.15)}; }}")
 
     def set_state(self, state: str, metric: str = ""):
         self._apply(state)
@@ -693,6 +717,7 @@ class AnalyzeScreen(QWidget):
         self.duplicate_activity_changed.connect(self._show_duplicate_chip)
         self.duplicate_activity_changed.connect(self._show_duplicate_bar)
         self.duplicate_activity_changed.connect(self._show_duplicate_buttons)
+        self.duplicate_activity_changed.connect(self._show_duplicate_skip)
         pipe_lay.addWidget(self._duplicate_stage)
         self._pipeline_content = content
         content.installEventFilter(self)
@@ -845,11 +870,15 @@ class AnalyzeScreen(QWidget):
         self._chip_keys = [key for _, key in stages]
         for column, (label, key) in enumerate(stages):
             chip = _PipelineChip(label, "idle")
+            if key == "duplicates":
+                chip.add_action(tr("Skip"), tr("Skip the duplicate comparison and go on "
+                                               "with the scan"), self._skip_duplicates)
             if key in progress:
                 chip.set_state(*progress[key])
             self._chips.append(chip)
             self._chips_container.addWidget(chip, 0, column)
         self._pipeline_arrangement = None
+        self._show_duplicate_skip()
 
     def _layout_pipeline(self):
         if not hasattr(self, "_time_holder"):
@@ -1135,10 +1164,10 @@ class AnalyzeScreen(QWidget):
         self._btn_pause.setVisible(busy)
         if not busy:
             return
-        stopping = self._dup_worker.cancel_requested
-        self._btn_pause.setText(tr("Resume") if self._dup_worker.is_paused else tr("Pause"))
-        self._btn_pause.setEnabled(not stopping)
-        if stopping:
+        worker = self._dup_worker
+        self._btn_pause.setText(tr("Resume") if worker.is_paused else tr("Pause"))
+        self._btn_pause.setEnabled(not worker.cancel_requested)
+        if worker.cancel_requested and not worker.skip_requested:
             self._set_scan_button_stopping()
         elif not self._scan_active and self._btn_scan.text() != tr("Stop"):
             self._update_scan_button_state(tr("Stop"))
@@ -1598,6 +1627,23 @@ class AnalyzeScreen(QWidget):
     def stop_duplicates(self):
         self._stop_duplicate_detection()
 
+    def _show_duplicate_skip(self):
+        """Only in the scan's own stage. One asked for later has Stop."""
+        if "duplicates" in self._chip_keys:
+            self._chips[self._chip_keys.index("duplicates")].action.setVisible(
+                self._pipeline_state == "comparing_duplicates"
+                and bool(self.duplicate_activity()) and not self._dup_worker.cancel_requested)
+
+    def _skip_duplicates(self):
+        """End the comparison and nothing else: the AI explanations are next."""
+        if (self._pipeline_state != "comparing_duplicates" or not self.duplicate_activity()
+                or self._dup_worker.cancel_requested):
+            return
+        self._feed.add_line("[dedup] " + tr("Skipping the rest of the comparison · "
+                                            "the scan goes on"))
+        self._dup_worker.skip()
+        self.duplicate_activity_changed.emit()
+
     def _show_duplicate_chip(self):
         """The stage's own figure: how far it is, or how it ended."""
         if "duplicates" not in self._chip_keys:
@@ -1611,10 +1657,11 @@ class AnalyzeScreen(QWidget):
             return
         if self._pipeline_state not in ("complete", "ai_classifying", "stopped"):
             return
-        from app.services.duplicate_detector import DONE
+        from app.services.duplicate_detector import DONE, SKIPPED
         result = self.duplicate_result()[0]
         groups = sum(e.entity_type == "duplicate_group" for e in self._scan_state.entities)
-        chip.set_state("done", tr("Stopped") if result is not None and result.outcome != DONE
+        chip.set_state("done", tr("Skipped") if result is not None and result.outcome == SKIPPED
+                       else tr("Stopped") if result is not None and result.outcome != DONE
                        else tr("Skipped") if result is not None and result.skipped and not groups
                        else tr_count("{count:,} duplicate groups", groups, singular="1 duplicate group", count=groups)
                        if result is not None or groups else tr("Not run"))
@@ -1634,13 +1681,18 @@ class AnalyzeScreen(QWidget):
             percent = int(100 * hashed_share(progress))
             paused = worker.is_paused and not worker.cancel_requested
             return percent, tr("Paused") if paused else f"{percent}%"
+        if self._dup_worker is not None and not self.duplicate_activity():
+            # It has ended, its result is on the way. Not a moment for "0%".
+            return self._dup_bar.value(), self._dup_prog_lbl.text()
         if "duplicates" not in self._chip_keys:
             return 0, tr("Skipped")             # All files has no such stage
         if self._pipeline_state in ("scanning_filesystem", "grouping_entities"):
             return 0, "0%"
-        from app.services.duplicate_detector import DONE
+        from app.services.duplicate_detector import DONE, SKIPPED
         result = self.duplicate_result()[0]
         if result is not None:
+            if result.outcome == SKIPPED:
+                return self._dup_bar.value(), tr("Skipped")
             if result.outcome != DONE:
                 return self._dup_bar.value(), tr("Stopped")
             if result.skipped:

@@ -81,6 +81,7 @@ def run(qapp, monkeypatch):
                           group=group, settle=settle,
                           chip=lambda key: screen._chips[screen._chip_keys.index(key)])
     if screen._dup_worker is not None:
+        screen._dup_worker.hold = False
         screen._dup_worker.halt()
         settle(lambda: screen._dup_worker is None)
     screen._ai_poll.stop()
@@ -208,6 +209,73 @@ def test_a_comparison_asked_for_later_can_be_paused_and_stopped(run):
     assert run.screen._pipeline_state == "complete" and run.saved == saved
 
 
+# ── Skip: the comparison ends, the scan goes on ──────────────────
+
+def _skip(run):
+    return run.chip("duplicates").action
+
+
+def _feed(run):
+    run.screen._feed._flush()
+    return run.screen._feed._text.toPlainText().splitlines()
+
+
+def test_skip_ends_the_comparison_and_the_ai_starts(run):
+    assert _skip(run).isHidden()
+    run.group()
+    _report(run, dd.Progress(dd.MATCHING, "C:\\", "C:\\a", 6, 10))
+    worker = run.screen._dup_worker
+    assert not _skip(run).isHidden() and _skip(run).text() == "Skip"
+    worker.hold = True
+    _skip(run).click()
+    assert _skip(run).isHidden(), "once is enough"
+    assert _buttons(run) == ("Pause", False, "Stop scan", True), "the scan can still be stopped"
+    assert not run.ai.is_running
+    worker.says = dd.Result(outcome=dd.SKIPPED)
+    worker.hold = False
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert [e.path for e in run.ai.queued] == ["T:/one"] and run.ai.is_running
+    assert run.screen._pipeline_state == "ai_classifying"
+    assert run.chip("duplicates")._metric.text().strip() == "Skipped"
+    assert _bar(run) == (30, "Skipped")
+    assert _buttons(run) == (None, None, "Stop scan", True) and _skip(run).isHidden()
+    assert _feed(run).count("[dedup] Skipping the rest of the comparison · the scan goes on") == 1
+    stage = run.screen._duplicate_stage
+    assert stage.line.text().startswith("Duplicate comparison skipped.")
+    assert stage.btn_again.text() == "Continue" and not stage.btn_again.isHidden()
+
+
+def test_a_paused_comparison_can_be_skipped(run):
+    run.group()
+    run.screen._btn_pause.click()
+    assert not _skip(run).isHidden()
+    _skip(run).click()
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert run.ai.is_running
+
+
+def test_stop_after_skip_ends_everything(run):
+    run.group()
+    worker = run.screen._dup_worker
+    worker.hold = True
+    _skip(run).click()
+    run.screen._btn_scan.click()
+    assert not worker.skip_requested and _buttons(run)[2:] == ("Stopping…", False)
+    worker.hold = False
+    run.settle(lambda: run.screen._dup_worker is None)
+    assert not run.ai.queued and run.state.current_phase == "complete"
+    assert run.chip("duplicates")._metric.text().strip() == "Stopped"
+
+
+def test_a_comparison_asked_for_later_has_stop_and_no_skip(run):
+    run.state._settings_store["ai_findings_enabled"] = False
+    run.group()
+    run.screen._dup_worker.let_go = True
+    run.settle(lambda: run.screen._dup_worker is None)
+    run.screen.compare_drive("F:\\")
+    assert _skip(run).isHidden() and _buttons(run) == ("Pause", True, "Stop", True)
+
+
 def test_the_stage_has_its_figure_and_no_banner_until_it_ends(run):
     run.group()
     worker = run.screen._dup_worker
@@ -276,6 +344,16 @@ def test_the_bar_says_paused_and_stopped_where_it_was(run):
     run.screen._btn_scan.click()
     run.settle(lambda: run.screen._dup_worker is None)
     assert _bar(run) == (30, "Stopped")
+
+
+def test_the_bar_waits_for_the_result_of_a_run_that_has_ended(run):
+    """A paused one ends at once, before its result can be handed over."""
+    run.group()
+    _report(run, dd.Progress(dd.MATCHING, "C:\\", "C:\\a", 6, 10))
+    run.screen.duplicate_activity = lambda: ""
+    run.screen._show_duplicate_bar()
+    assert _bar(run) == (30, "30%")
+    del run.screen.duplicate_activity
 
 
 @pytest.mark.parametrize("compared, expected", [(0, (0, "Skipped")), (4, (100, "100%"))])
