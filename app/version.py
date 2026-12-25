@@ -6,7 +6,7 @@ for a new release.
 """
 from __future__ import annotations
 
-__version__ = "1.0.0-beta.9"
+__version__ = "1.0.0-beta.10"
 BUILD = "2026.12"
 
 # LICENSE is the unchanged GPL text, so the project's own notice lives here. The
