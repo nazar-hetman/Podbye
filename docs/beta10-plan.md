@@ -28,9 +28,16 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
    A second step would have to change how a file is stored: its name is held next
    to the path that ends in it, and six AI fields are kept for every file although
    few are ever filled in.
-4. **First opening of a large category.** 3.0 s for 7,425 items and 1.7 s for
-   2,716. 250 rows are built at once, and every path is checked against the Keep
-   list. Build the rows in steps.
+4. **First opening of a large category. Done, with a rest.** Beta.9 took 3.0 s for
+   7,425 items. The rows a screen can show are now built at once and the others in
+   steps, and an empty Keep list is answered without asking the disk. Measured from
+   source with 7,333 made-up items: 2.2 s before; now 0.9 s with an empty Keep list
+   and 1.7 s with something in it. Not timed in the built app yet.
+   Tests: `tests/test_a_long_list_is_built_in_steps.py` and
+   `tests/test_large_scans_stay_quick.py`.
+   The rest: with something in the Keep list, every path is still resolved on disk
+   (about 0.7 s), because a link can lead into a kept folder. Sorting and counting
+   the list takes about 0.5 s.
 5. **GPL and Microsoft's runtime files.** `MSVCP140*.dll`, `VCRUNTIME140*.dll`
    and `mfc140u.dll` are not under a GPL-compatible license. Write a short
    additional permission (GPLv3, section 7) that allows shipping them with

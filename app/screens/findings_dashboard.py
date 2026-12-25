@@ -5328,6 +5328,14 @@ class CategoryDetailView(QFrame):
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(200)
         self._search_timer.timeout.connect(self._apply_search_now)
+
+        # The rows of a long list still to be built, see _populate_rows().
+        self._rows_waiting: list = []
+        self._own_rows = 0
+        self._rows_timer = QTimer(self)
+        self._rows_timer.setSingleShot(True)
+        self._rows_timer.setInterval(0)
+        self._rows_timer.timeout.connect(self._build_more_rows)
         self._search.textChanged.connect(self._on_search_text_changed)
 
         self._results_shell = QWidget()
@@ -6759,6 +6767,9 @@ class CategoryDetailView(QFrame):
     # bulk selection acts on everything filtered rather than on what is
     # painted. The count label says plainly that it is showing a subset.
     _ROW_RENDER_CAP = 250
+    # Building a row takes about 2 ms, binding one that exists a quarter of it.
+    _FIRST_ROWS = 40        # more than fit on a screen
+    _ROWS_PER_STEP = 10
 
     def _rebuild_entity_rows(self):
         """Repopulate the left pane, reusing pooled row widgets."""
@@ -6790,7 +6801,9 @@ class CategoryDetailView(QFrame):
             tr("No duplicates among your files.") if theirs and not self._narrowed()
             else tr("No findings match the current search or status filters."))
         self._list_empty_lbl.setVisible(not own)
+        self._own_rows = own
         if not things:
+            self._rows_waiting = []
             for row in self._row_pool:
                 row.setVisible(False)
             self._selected_thing_key = ""
@@ -6801,9 +6814,7 @@ class CategoryDetailView(QFrame):
             return
 
         self._populate_rows(things)
-        # After the user's own rows; the pooled ones keep their order.
-        self._list_layout.removeWidget(self._apps_header)
-        self._list_layout.insertWidget(1 + own, self._apps_header)
+        self._place_apps_header()
 
         if self._selected_thing_key not in self._things_by_key:
             self._select_thing(things[0]["key"])
@@ -6822,8 +6833,39 @@ class CategoryDetailView(QFrame):
         Split out so the caller can suspend layout updates around exactly this
         loop and nothing else — the selection and footer work that follows
         needs a live layout.
+
+        A long list opened for the first time gets the rows a screen can show
+        at once and the others in steps. Rows that exist are all bound here,
+        so a list that is only refreshed never gets shorter under the mouse.
         """
-        for idx, thing in enumerate(things):
+        now = max(self._FIRST_ROWS, len(self._row_pool))
+        self._rows_waiting = things[now:]
+        self._show_rows(things[:now], 0)
+        for row in self._row_pool[len(things):]:
+            row.setVisible(False)
+        if self._rows_waiting:
+            self._rows_timer.start()
+
+    def _build_more_rows(self):
+        step = self._rows_waiting[:self._ROWS_PER_STEP]
+        if not step:
+            return
+        del self._rows_waiting[:len(step)]
+        for thing in step:
+            self._count_armed(thing)    # may have been ticked meanwhile
+        self._show_rows(step, len(self._row_pool))
+        self._place_apps_header()
+        if self._rows_waiting:
+            self._rows_timer.start()
+
+    def _place_apps_header(self):
+        """After the user's own rows; the pooled ones keep their order."""
+        self._list_layout.removeWidget(self._apps_header)
+        self._list_layout.insertWidget(
+            1 + min(self._own_rows, len(self._row_pool)), self._apps_header)
+
+    def _show_rows(self, things: list, start: int):
+        for idx, thing in enumerate(things, start):
             if idx < len(self._row_pool):
                 row = self._row_pool[idx]
                 row.bind(thing)
@@ -6842,9 +6884,7 @@ class CategoryDetailView(QFrame):
                 # — 27 of a 28-part list simply were not there.
                 row.setVisible(True)
             row.set_selected(thing["key"] == self._selected_thing_key)
-        for j in range(len(things), len(self._row_pool)):
-            self._row_pool[j].setVisible(False)
-        shown = self._row_pool[:len(things)]
+        shown = self._row_pool[:start + len(things)]
         width = max((row._risk_badge.sizeHint().width() for row in shown), default=0)
         for row in shown:
             row.set_badge_width(width)

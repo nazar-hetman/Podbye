@@ -61,11 +61,21 @@ def test_a_file_without_a_row_is_still_found(state):
 
 # ── the Keep list, asked about every row ──────────────────────────
 
+def test_an_empty_keep_list_is_answered_without_the_disk(monkeypatch, tmp_path):
+    asked = []
+    with monkeypatch.context() as m:
+        m.setattr(keep_list, "_resolve", lambda p: asked.append(p) or p)
+        assert not keep_list.is_kept(str(tmp_path / "folder"))
+    assert asked == []
+
+
 def test_a_list_on_screen_resolves_a_path_once(monkeypatch, tmp_path):
     asked = []
     real = keep_list.os.path.realpath
-    monkeypatch.setattr(keep_list.os.path, "realpath", lambda p: asked.append(p) or real(p))
     path, resolved = str(tmp_path / "folder"), {}
+    assert keep_list.keep(str(tmp_path / "other"))
+    monkeypatch.setattr(keep_list.os.path, "realpath",
+                        lambda p: (asked.append(p) if p == path else None) or real(p))
     for _ in range(3):
         with keep_list.remember(resolved):
             assert not keep_list.is_kept(path)

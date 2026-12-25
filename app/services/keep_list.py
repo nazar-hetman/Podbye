@@ -159,6 +159,8 @@ def can_keep(path: str) -> bool:
 
 def is_kept(path: str) -> bool:
     """True when *path* is kept, or sits inside something that is."""
+    if not kept_paths():
+        return False    # without a look at the disk, for thousands of rows
     norm = _norm(path)
     if not norm:
         return False

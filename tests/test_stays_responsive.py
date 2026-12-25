@@ -117,10 +117,12 @@ def test_the_count_says_it_is_showing_a_subset(category):
     assert view._list_count_lbl.width() > 0, "the caption rendered at zero width"
 
 
-def test_a_small_category_is_unchanged(category):
+def test_a_small_category_is_unchanged(category, qapp):
     """The cap must be invisible below it — no new wording, no missing rows."""
     view = category(200)
 
+    while view._rows_waiting:       # the rows below the screen come in steps
+        qapp.processEvents()
     assert sum(1 for r in view._row_pool if not r.isHidden()) == 200
     assert view._list_count_lbl.full_text() == "// 200 visible"
     # It must also be on screen. Making the caption shrinkable so the section
