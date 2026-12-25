@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox, QCheckBox, QLineEdit, QFrame, QRadioButton,
     QScrollArea, QSlider, QStackedWidget, QProgressBar, QLayout,
 )
-from PySide6.QtCore import Qt, Signal, QObject, QTimer, QSignalBlocker
+from PySide6.QtCore import Qt, Signal, QEvent, QObject, QTimer, QSignalBlocker
 
 from app.widgets.panels import Panel, apply_tactical_label
 from app.widgets.controls import (ElidedLabel, TacticalCheckBox,
@@ -83,8 +83,72 @@ def _ollama_model_help() -> str:
               "press Download.")
 
 
-def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
-    """A setting row: label col + widget col, with optional description."""
+class _RowLine(QObject):
+    """Keeps a row's label, control and description on one line.
+
+    The line is the control's first one: *first* names the widget that stands on
+    it, for a control that goes on below it. The label is as tall as that line,
+    and a description beside the control starts level with it. Asked again
+    whenever the control's size may have changed, because a style sheet, a
+    connection state or another language each change it.
+    """
+
+    _WHEN = (QEvent.LayoutRequest, QEvent.Show, QEvent.Resize,
+             QEvent.StyleChange, QEvent.FontChange)
+
+    def __init__(self, label: QLabel, desc: QLabel | None, control: QWidget, first=None):
+        super().__init__(control)
+        self._label, self._desc, self._control = label, desc, control
+        self._first = first or control
+        self._reserved = None
+        for widget in {control, control if callable(first) else self._first}:
+            widget.installEventFilter(self)
+        self.align()
+
+    def eventFilter(self, watched, event):
+        if event.type() in self._WHEN:
+            self.align()
+        return False
+
+    def height(self) -> int:
+        first = self._first() if callable(self._first) else self._first
+        if first is None or (first is not self._control and first.isHidden()):
+            return 0
+        if first.isVisible():
+            return first.height()       # wrapped text makes it differ from the hint
+        first.ensurePolished()
+        return min(max(first.sizeHint().height(), first.minimumHeight()),
+                   first.maximumHeight())
+
+    def align(self):
+        self._label.ensurePolished()
+        line = max(self.height(), self._label.fontMetrics().height())
+        if self._label.minimumHeight() != line:
+            self._label.setFixedHeight(line)
+        d = self._desc
+        if d is None:
+            return
+        d.ensurePolished()
+        beside = d.pb_label_col.indexOf(d) < 0
+        top = max(0, (line - d.fontMetrics().height()) // 2) if beside else 0
+        if d.contentsMargins().top() != top:
+            d.setContentsMargins(0, top, 0, 0)
+        # A QLabel in a box layout is offered its one-line size hint, so the
+        # height its text needs is reserved here.
+        # Asked without the previous minimum, which the answer would include.
+        now = (d.text(), d.minimumWidth(), top, d.fontMetrics().height())
+        if now != self._reserved:
+            self._reserved = now
+            d.setMinimumHeight(0)
+            d.setMinimumHeight(d.heightForWidth(d.minimumWidth()))
+
+
+def _setting_row(label_text: str, desc: str, widget: QWidget, first=None) -> QVBoxLayout:
+    """A setting row: label, control and description on one line.
+
+    *first* is what stands on the first line of a control that has several, or a
+    function that returns it.
+    """
     p = get_palette()
     outer = QVBoxLayout()
     outer.setSpacing(0)
@@ -106,9 +170,7 @@ def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
         d.setStyleSheet("font-size: 11px;")
         d.setWordWrap(True)
         d.setFixedWidth(_LABEL_COL_WIDTH)
-        # QHBoxLayout otherwise uses QLabel's one-line size hint here and can
-        # reserve fewer lines than a translated description needs.
-        d.setMinimumHeight(d.heightForWidth(_LABEL_COL_WIDTH))
+        d.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         label_col.addWidget(d)
         outer.desc_label = d
     row.addLayout(label_col)
@@ -117,13 +179,7 @@ def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
     has_choice_group = _contains_widget_type(widget, (QCheckBox, QRadioButton))
     is_interactive = has_embedded_field or has_choice_group
     text_only = isinstance(widget, QLabel) and not has_embedded_field and not has_choice_group
-    if not has_embedded_field:
-        # On the control's first line. In a wide window the description sits
-        # beside the control, and the label was centred against its five lines:
-        # up to 29 pixels below the checkbox it names.
-        row.setAlignment(label_col, Qt.AlignTop)
-        if isinstance(widget, QCheckBox):
-            lbl.setFixedHeight(widget.sizeHint().height())
+    row.setAlignment(label_col, Qt.AlignTop)
 
     # The previous "SettingsFieldWell" QFrame painted a darker rectangle
     # around every dropdown / checkbox / radio group / helper hint, which
@@ -157,6 +213,9 @@ def _setting_row(label_text: str, desc: str, widget: QWidget) -> QVBoxLayout:
     row.addStretch()
 
     outer.addLayout(row)
+    line = _RowLine(lbl, d if desc else None, widget, first)
+    if desc:
+        d.pb_line = line
     return outer
 
 
@@ -1021,6 +1080,11 @@ class SettingsScreen(QWidget):
             self._model_row.removeWidget(facts)
             self._model_column.insertWidget(1, facts)
 
+    def _connection_line(self) -> QWidget:
+        """The taller of what the connection row shows on its first line."""
+        button = self._btn_start_ollama
+        return self._conn_status_lbl if button.isHidden() else button
+
     def _sync_connection_hint(self):
         # Reserve the wrapped hint and visible controls inside the top-aligned
         # Settings holder. Before the page is shown, a newly visible button's
@@ -1081,10 +1145,7 @@ class SettingsScreen(QWidget):
                 if d.pb_label_col.indexOf(d) < 0:
                     d.pb_label_col.addWidget(d)
             d.setFixedWidth(width)
-            # Re-reserved on every move: a QLabel in a box layout is offered
-            # its one-line size hint, and the height it needs is not a property
-            # of the text alone.
-            d.setMinimumHeight(d.heightForWidth(width))
+            d.pb_line.align()
             d.setVisible(True)
 
     def _switch_section(self, sec_id: str):
@@ -1368,7 +1429,8 @@ class SettingsScreen(QWidget):
         self._conn_hint_lbl.setVisible(False)
         conn_v.addWidget(self._conn_hint_lbl)
 
-        srv_lay.addLayout(_setting_row(tr("Connection"), tr("Last contacted server."), conn_w))
+        srv_lay.addLayout(_setting_row(tr("Connection"), tr("Last contacted server."), conn_w,
+                                       first=self._connection_line))
 
         # Library / refresh
         lib_w = QWidget()
@@ -1453,7 +1515,8 @@ class SettingsScreen(QWidget):
         self._pull_status_lbl.setVisible(False)
         dl_v.addWidget(self._pull_status_lbl)
 
-        get_model = _setting_row(tr("Get a model"), _ollama_model_help(), dl_w)
+        get_model = _setting_row(tr("Get a model"), _ollama_model_help(), dl_w,
+                                 first=self._pull_controls)
         self._pull_help_lbl = get_model.desc_label
         srv_lay.addLayout(get_model)
         # The aligned outer holder must propagate the download widget's
@@ -1469,6 +1532,10 @@ class SettingsScreen(QWidget):
         disc.setStyleSheet("font-size: 11px; padding: 2px 0px;")
         disc.setWordWrap(True)
         disc.setMaximumWidth(_HELPER_MAX_WIDTH)
+        # The panel asks how tall this is at its own, larger width: one line
+        # for a text that takes two. The row above paid for the difference.
+        disc.ensurePolished()
+        disc.setMinimumHeight(disc.heightForWidth(_HELPER_MAX_WIDTH))
         srv_lay.addWidget(disc)
 
         lay.addWidget(server_panel)
@@ -1549,7 +1616,8 @@ class SettingsScreen(QWidget):
         model_hint2.setMaximumWidth(_HELPER_MAX_WIDTH)
         model_hint2.setMinimumHeight(model_hint2.heightForWidth(_HELPER_MAX_WIDTH))
         model_v.addWidget(model_hint2)
-        mod_lay.addLayout(_setting_row(tr("Active model"), tr("Choose the local model used for explanations."), model_w))
+        mod_lay.addLayout(_setting_row(tr("Active model"), tr("Choose the local model used for explanations."), model_w,
+                                       first=self._model_combo))
         self._show_no_models()
 
         lay.addWidget(model_panel)
@@ -1613,7 +1681,7 @@ class SettingsScreen(QWidget):
         expl_lay.addLayout(_setting_row(
             tr("AI explanation language"),
             tr("Independent from interface language. The AI will answer in this language."),
-            ai_lang_w,
+            ai_lang_w, first=self._ai_lang_combo,
         ))
 
         ai_toggle_w = QWidget()
@@ -1630,7 +1698,7 @@ class SettingsScreen(QWidget):
         ai_toggle_l.addWidget(self._cb_startups)
         expl_lay.addLayout(_setting_row(tr("AI explanations"), tr("Per-item \"Ask AI\" always works. Automatic explanation of every "
                "finding is off by default — it is slow on a local model; turn it "
-               "on for long background runs."), ai_toggle_w))
+               "on for long background runs."), ai_toggle_w, first=self._cb_findings))
 
         self._cb_risky_only = TacticalCheckBox(tr("Enable"))
         self._style_checkbox(self._cb_risky_only)
@@ -1784,6 +1852,7 @@ class SettingsScreen(QWidget):
         keep_lay.addLayout(_panel_title(tr("Items you keep"), tr("never deleted")))
         self._register_styled_panel(self._keep_panel)
 
+        self._first_kept_row = None
         self._keep_list_box = QWidget()
         self._keep_list_box.setMinimumWidth(_SCAN_VALUE_WIDTH)
         self._keep_list_layout = QVBoxLayout(self._keep_list_box)
@@ -1803,7 +1872,7 @@ class SettingsScreen(QWidget):
             tr("Kept paths"),
             tr("Marked with Keep in Findings. Nothing inside these is ever "
                "selected by a bulk action, and cleanup refuses them outright."),
-            self._keep_list_box,
+            self._keep_list_box, first=lambda: self._first_kept_row,
         ))
         keep_lay.addWidget(self._keep_row_host)
 
@@ -1853,7 +1922,8 @@ class SettingsScreen(QWidget):
         method_note.setFixedWidth(_SCAN_VALUE_WIDTH)
         method_v.addWidget(method_note)
 
-        fh_lay.addLayout(_setting_row(tr("Cleanup method"), "", method_w))
+        fh_lay.addLayout(_setting_row(tr("Cleanup method"), "", method_w,
+                                      first=self._method_value_lbl))
 
         lay.addWidget(fh_panel)
         lay.addStretch()
@@ -1873,6 +1943,7 @@ class SettingsScreen(QWidget):
                 widget.setParent(None)
                 widget.deleteLater()
 
+        self._first_kept_row = None
         paths = keep_list.kept_paths()
         # Swap the whole row for the section-state line, rather than leaving a
         # labelled row with an empty value column.
@@ -1903,6 +1974,7 @@ class SettingsScreen(QWidget):
                 lambda _checked=False, target=path: self._stop_keeping(target))
             row_l.addWidget(btn)
             layout.addWidget(row)
+            self._first_kept_row = self._first_kept_row or row
 
     def _stop_keeping(self, path: str):
         from app.services import keep_list
@@ -2134,7 +2206,7 @@ class SettingsScreen(QWidget):
         btns.addStretch()
         col.addLayout(btns)
 
-        return _setting_row(label, desc, holder)
+        return _setting_row(label, desc, holder, first=path_lbl)
 
     def _open_external(self, url: str):
         """Hand *url* to the system browser.
@@ -2383,8 +2455,7 @@ class SettingsScreen(QWidget):
                         "Refresh.") if theirs else _ollama_model_help())
         if self._pull_help_lbl.text() != help_text:
             self._pull_help_lbl.setText(help_text)
-            self._pull_help_lbl.setMinimumHeight(
-                self._pull_help_lbl.heightForWidth(_LABEL_COL_WIDTH))
+            self._pull_help_lbl.pb_line.align()
         self._btn_remove_model.setEnabled(allowed and not self._pull_busy)
         installed = self._model_combo.currentIndex() >= 0 and self._model_combo.currentData() is not None
         self._btn_remove_model.setVisible(allowed and installed)
