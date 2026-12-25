@@ -2,7 +2,7 @@
 
 While it runs, Analyze shows how far it is and the operator feed what it reads.
 Afterwards this says which drives were not compared and offers to read them: on
-Analyze under the stage it belongs to, on Findings as a strip on top.
+Analyze under the stage it belongs to, in Findings above the list of duplicates.
 """
 from __future__ import annotations
 
@@ -15,9 +15,6 @@ from app.services.duplicate_detector import (
     DONE, DRIVE_LOST, FAILED, OFF, READING, SKIPPED, Progress, Result)
 from app.themes.theme_manager import theme_signaller
 from app.widgets.detail import WrapLabel, style_button, text_qss
-
-# Where a finished comparison still has something to say.
-_RESULT_SCREENS = ("Analyze", "Findings")
 
 
 def drive_name(drive: str) -> str:
@@ -85,16 +82,13 @@ def result_line(result: Result, asked: str, added: int) -> str:
 class DuplicateStrip(QFrame):
     """Reads everything it shows from the Analyze screen, which owns the work."""
 
-    def __init__(self, analyze, parent=None, stage: bool = False):
+    def __init__(self, analyze, parent=None):
         super().__init__(parent)
         self._analyze = analyze
-        self._stage = stage           # the copy inside Analyze's pipeline
-        self._screen = "Analyze" if stage else ""
-        self._dismissed = None        # the result that was closed on Findings
         self._offers: list[QPushButton] = []
         self.setObjectName("PanelAlt")
         row = QHBoxLayout(self)
-        row.setContentsMargins(*((12, 8, 12, 8) if stage else (22, 8, 22, 8)))
+        row.setContentsMargins(12, 8, 12, 8)
         row.setSpacing(8)
         words = QVBoxLayout()
         words.setSpacing(2)
@@ -107,7 +101,6 @@ class DuplicateStrip(QFrame):
         self._buttons.setSpacing(8)
         row.addLayout(self._buttons)
         self.btn_again = self._button(tr("Continue"), lambda: self._analyze.compare_again())
-        self.btn_close = self._button(tr("Close"), self._on_close)
         self.hide()
         theme_signaller().theme_changed.connect(self._restyle)
         self._restyle()
@@ -122,28 +115,15 @@ class DuplicateStrip(QFrame):
     def _restyle(self, *_):
         self.title.setStyleSheet(text_qss("reason"))
         self.line.setStyleSheet(text_qss("advice"))
-        for button in (self.btn_again, self.btn_close, *self._offers):
+        for button in (self.btn_again, *self._offers):
             style_button(button, "small")
 
     # ── what to show ──────────────────────────────────────────────
 
-    def show_on(self, screen: str):
-        self._screen = screen
-        self.refresh()
-
     def refresh(self):
-        on_top_of_analyze = self._screen == "Analyze" and not self._stage
-        if on_top_of_analyze or self._analyze.duplicate_activity():
-            self.hide()               # the pipeline there shows both
-        else:
-            self._show_result()
-
-    def _show_result(self):
         result, asked, added = self._analyze.duplicate_result()
         text = result_line(result, asked, added) if result is not None else ""
-        on_analyze = self._screen == "Analyze"
-        if (not text or self._screen not in _RESULT_SCREENS
-                or (result is self._dismissed and not on_analyze)):
+        if not text or self._analyze.duplicate_activity():
             self.hide()
             return
         self.title.setText(tr("Duplicate comparison"))
@@ -161,26 +141,13 @@ class DuplicateStrip(QFrame):
                 button.setProperty("drive", drive)
                 style_button(button, "small")
                 self._offers.append(button)
-        shown = list(self._offers)
-        if result.outcome not in (DONE, OFF):
-            shown.append(self.btn_again)
+        self.btn_again.setVisible(result.outcome not in (DONE, OFF))
         self.btn_again.setText(tr("Try again") if result.outcome in (DRIVE_LOST, FAILED)
                                else tr("Continue"))
-        if not on_analyze:            # always to be found again on Analyze
-            shown.append(self.btn_close)
-        self._only(*shown)
         free = self._analyze.can_compare()
         for button in (*self._offers, self.btn_again):
             button.setEnabled(free)
         self.show()
-
-    def _only(self, *shown):
-        for button in (*self._offers, self.btn_again, self.btn_close):
-            button.setVisible(button in shown)
-
-    def _on_close(self):
-        self._dismissed = self._analyze.duplicate_result()[0]
-        self.refresh()
 
 
 def hashed_share(progress: Progress | None) -> float:

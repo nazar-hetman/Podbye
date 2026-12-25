@@ -408,20 +408,16 @@ def strip(qapp):
     made.deleteLater()
 
 
-@pytest.mark.parametrize("screen", ["Analyze", "Findings", "History"])
-def test_it_is_not_shown_while_files_are_compared(strip, screen):
+def test_it_is_not_shown_while_files_are_compared(strip):
     strip._analyze.result = dd.Result(held={"F:\\": dd.Held("usb", 2, 9)})
-    in_pipeline = ds.DuplicateStrip(strip._analyze, stage=True)
-    strip.show_on(screen)
-    in_pipeline.refresh()
-    assert strip.isHidden() and in_pipeline.isHidden()
-    in_pipeline.deleteLater()
+    strip.refresh()
+    assert strip.isHidden()
 
 
 def _finished(strip, result, asked="", added=0):
     strip._analyze.worker = None
     strip._analyze.result, strip._analyze.asked, strip._analyze.added = result, asked, added
-    strip.show_on("Findings")
+    strip.refresh()
     return strip.line.text()
 
 
@@ -433,16 +429,6 @@ def test_a_drive_left_out_is_named_and_offered(strip):
     assert button.text() == "Compare F: too"
     button.click()
     assert strip._analyze.calls == [("compare_drive", "F:\\")]
-    strip.btn_close.click()
-    assert strip.isHidden()
-    for screen in ("Analyze", "Home"):
-        strip.show_on(screen)
-        assert strip.isHidden()
-    in_pipeline = ds.DuplicateStrip(strip._analyze, stage=True)
-    in_pipeline.refresh()
-    assert not in_pipeline.isHidden(), "closed on Findings, still to be found on Analyze"
-    assert in_pipeline.btn_close.isHidden()
-    in_pipeline.deleteLater()
 
 
 def test_a_lost_drive_is_said_as_that(strip):
@@ -486,7 +472,9 @@ def test_from_the_scan_to_the_usb_drive_in_the_window(world, qapp, monkeypatch):
     try:
         window._settings_store.set("scan/dedup_threshold_mb", 0)
         window._scan_state._findings = world.findings
-        analyze, strip = window._screens["Analyze"], window._duplicate_strip
+        analyze, findings = window._screens["Analyze"], window._screens["Findings"]
+        view = findings._category_view
+        strip = view._comparison
         window._navigate("Findings")
         analyze._start_duplicate_detection()
         analyze.pause_duplicates(True)
@@ -494,6 +482,12 @@ def test_from_the_scan_to_the_usb_drive_in_the_window(world, qapp, monkeypatch):
         analyze.pause_duplicates(False)
         settle(lambda: analyze._dup_worker is None)
         assert [e.file_count for e in window._scan_state.entities] == [2]
+        assert findings.open_category("Duplicates")
+        assert view._dup_header.isVisibleTo(findings) and strip.isVisibleTo(findings)
+        assert strip.mapTo(view, strip.rect().topLeft()).y() > view._title_lbl.y()
+        view.set_category("Cache & Temp", [])
+        assert not strip.isVisibleTo(findings), "about duplicates, said with the duplicates"
+        assert findings.open_category("Duplicates")
         button, = strip._offers
         button.click()
         settle(lambda: analyze._dup_worker is None)

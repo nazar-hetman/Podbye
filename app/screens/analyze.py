@@ -711,9 +711,9 @@ class AnalyzeScreen(QWidget):
         pipe_lay.addLayout(self._metrics_grid)
 
         # Under its stage: which drives a finished comparison left out, and
-        # how to go on. Findings shows the same strip on top.
+        # how to go on. Findings says the same above its duplicates.
         from app.widgets.duplicate_strip import DuplicateStrip
-        self._duplicate_stage = DuplicateStrip(self, stage=True)
+        self._duplicate_stage = DuplicateStrip(self)
         self.duplicate_activity_changed.connect(self._duplicate_stage.refresh)
         self.duplicate_activity_changed.connect(self._show_duplicate_chip)
         self.duplicate_activity_changed.connect(self._show_duplicate_bar)

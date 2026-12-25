@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 
+from app.widgets.duplicate_strip import DuplicateStrip
 from app.widgets.pills import Badge
 from app.models.finding import _format_size
 from app.themes.theme_manager import get_category_colors, get_palette
@@ -5148,6 +5149,15 @@ class CategoryDetailView(QFrame):
 
         layout.addLayout(nav)
 
+        # Duplicates only: what the comparison did not read.
+        self._dup_header = QWidget()
+        self._dup_header_lay = QVBoxLayout(self._dup_header)
+        self._dup_header_lay.setContentsMargins(0, 0, 0, 0)
+        self._dup_header_lay.setSpacing(8)
+        self._dup_header.setVisible(False)
+        layout.addWidget(self._dup_header)
+        self._comparison: DuplicateStrip | None = None
+
         # AI status bar
         ai_bar = QHBoxLayout()
         ai_bar.setSpacing(16)
@@ -5477,6 +5487,7 @@ class CategoryDetailView(QFrame):
         self._clear_detail_sidebar()
         self._btn_select_all.setVisible(category in _BULK_SELECT_CATEGORIES)
         self._btn_keep_one.setVisible(category == "Duplicates")
+        self._dup_header.setVisible(category == "Duplicates")
 
         self._title_lbl.setText(tr(category).upper())
         self._apply_title_color()
@@ -5972,6 +5983,15 @@ class CategoryDetailView(QFrame):
 
     def set_scan_state(self, scan_state):
         self._scan_state = scan_state
+
+    def set_comparison(self, analyze):
+        """*analyze* runs the duplicate comparison and knows what it left out."""
+        self._comparison = DuplicateStrip(analyze)
+        self._dup_header_lay.addWidget(self._comparison)
+
+    def refresh_comparison(self):
+        if self._comparison is not None:
+            self._comparison.refresh()
 
     def _find_live_item(self, entity: dict):
         """Map a displayed entity/finding back to its live object so the
@@ -8151,6 +8171,12 @@ class FindingsDashboard(QWidget):
                 if len(matched) >= self._ENTITY_CAP * 2:
                     break
         return matched[:self._ENTITY_CAP], len(matched)
+
+    def set_comparison(self, analyze):
+        self._category_view.set_comparison(analyze)
+
+    def refresh_comparison(self):
+        self._category_view.refresh_comparison()
 
     def set_scan_state(self, scan_state):
         """Connect to shared scan state."""

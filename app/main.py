@@ -29,7 +29,6 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtGui import QFont
 
 from app.fonts import load_fonts, FONT_UI
-from app.widgets.duplicate_strip import DuplicateStrip
 from app.widgets.sidebar import Sidebar
 from app.widgets.topbar import Topbar
 from app.widgets.logo import logo_icon
@@ -255,7 +254,6 @@ class PodbyeWindow(QMainWindow):
 
         self._topbar = Topbar()
         right.addWidget(self._topbar)
-        strip_place = right.count()
 
         self._stack = QStackedWidget()
         self._screens = {}
@@ -316,8 +314,7 @@ class PodbyeWindow(QMainWindow):
         findings.ai_settings_requested.connect(self._navigate_to_ai_settings)
 
         analyze_screen = self._screens["Analyze"]
-        self._duplicate_strip = DuplicateStrip(analyze_screen)
-        right.insertWidget(strip_place, self._duplicate_strip)
+        findings.set_comparison(analyze_screen)
         analyze_screen.duplicate_activity_changed.connect(self._refresh_shell_chrome)
         analyze_screen.duplicate_activity_changed.connect(self._maybe_apply_pending_language)
         analyze_screen.category_clicked.connect(
@@ -427,7 +424,6 @@ class PodbyeWindow(QMainWindow):
             self._sidebar.set_screen(name)
             subtitle = _screen_subtitles().get(name, "")
             self._topbar.set_screen(name, subtitle)
-            self._duplicate_strip.show_on(name)
             if name == "Home":
                 self._screens["Home"].refresh()
             elif name == "History":
@@ -618,7 +614,7 @@ class PodbyeWindow(QMainWindow):
         right = f"MODEL · {model_short or '—'}"
         self._sidebar.update_status(status=self._shell_status_text())
         self._topbar.set_right_text(right)
-        self._duplicate_strip.refresh()
+        self._screens["Findings"].refresh_comparison()
         analyze = self._screens.get("Analyze")
         if analyze is not None:
             analyze._duplicate_stage.refresh()
