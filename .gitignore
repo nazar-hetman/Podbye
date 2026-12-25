@@ -59,11 +59,15 @@ scratch_tr_report.json
 SHA256SUMS.txt
 installer/Output/
 
+# Throwaway Podbye profiles left by tests and smoke runs. They can hold real
+# scan results.
+/podbye-*/
+/u/
+
 # Local QA evidence and old installers: screenshots, logs, scans and builds
 # from qualification runs. Kept on disk, never committed.
 Installations/
-beta7-*/
-beta8-*/
+beta[0-9]*-*/
 classification-audit-*/
 r6-scan-bench-*/
 t7-docs-*/
