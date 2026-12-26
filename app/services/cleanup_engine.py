@@ -27,7 +27,7 @@ from app.services.recycle_api import (
 from app.services.windows_file_metadata import file_change_time
 from app.services.cleanup_identity import (
     NamedDataError, ancestors, checked_handle, file_stamp, parent_stamp, remove_verified)
-from app.services.path_safety import has_link_ancestor, is_link_or_junction, contains_links
+from app.services.path_safety import has_link_ancestor, is_link_or_junction, link_or_unreadable
 
 
 # ── Exception ────────────────────────────────────────────────────
@@ -94,8 +94,14 @@ def _protection_reason(path: str) -> str:
     norm = path.replace("\\", "/").strip().lower().rstrip("/")
     if not norm.strip() or _DRIVE_ROOT_RE.fullmatch(norm.strip()):
         return "drive_root"
-    if path.strip() and (has_link_ancestor(path.strip()) or contains_links(path.strip())):
-        return "link"
+    if path.strip():
+        if has_link_ancestor(path.strip()):
+            return "link"
+        # The same walk as before and the same refusal; a part it cannot
+        # read now says so instead of claiming a link.
+        blocked = link_or_unreadable(path.strip())
+        if blocked:
+            return blocked
     norm = os.path.normpath(norm).replace("\\", "/").lower().rstrip("/")
     resolved = os.path.realpath(norm).replace("\\", "/").lower().rstrip("/")
     # A bare drive root, or nothing at all. No product story reaches here with

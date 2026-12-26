@@ -73,6 +73,8 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
    - **Handled problems in the diagnostics log. Done.** At most 50 warnings a run,
      the same one at most three times, and never at the cost of a crash log.
      Test: `tests/test_handled_warnings_reach_the_diagnostics_log.py`.
+   - **Unreadable folders. Done.** They are still refused, now with the right reason.
+     Test: `tests/test_an_unreadable_folder_is_not_called_a_link.py`.
 8. **Qt tests in two parallel CI jobs.** Small. Split the Qt selection in two so
    both halves run side by side. No test may be dropped: the check that the
    selections add up to the whole suite has to cover both halves, and so do the
