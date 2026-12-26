@@ -113,6 +113,9 @@ notices are retained in `licenses/pywin32-LICENSE.txt`.
 > together with those libraries. The libraries themselves remain under
 > Microsoft's terms.
 
+This permission also applies to Podbye 1.0.0-beta.9, which was released before this
+text was added.
+
 ---
 
 ## Checking this file is still true
