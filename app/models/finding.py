@@ -1001,9 +1001,19 @@ class Finding:
         except (OSError, ValueError, OverflowError):
             return "—"
 
-    def to_dict(self) -> dict:
+    def to_dict(self, *, for_storage: bool = False) -> dict:
+        """Everything the screens show; *for_storage* leaves out the texts that
+        a saved scan does without (session_store._DERIVED_FINDING_KEYS). The two
+        dates alone were more than half of the time this takes.
+        """
         from app.models.risk import reclaimable_bytes
         reclaimable = reclaimable_bytes(self.risk, self.size_bytes)
+        shown = {} if for_storage else {
+            "why":             self._why_text(),
+            "last_access":     self._safe_date(self.accessed),
+            "first_seen":      self._safe_date(self.modified),
+            "recommendation":  self._recommendation(),
+        }
         return {
             "category":        self.category,
             "semantic_label":  self.semantic_label,
@@ -1029,10 +1039,7 @@ class Finding:
             "risk":            self.risk,
             "source_rule":     self.source_rule,
             "risk_reason":     self.risk_reason,
-            "why":             self._why_text(),
-            "last_access":     self._safe_date(self.accessed),
-            "first_seen":      self._safe_date(self.modified),
-            "recommendation":  self._recommendation(),
+            **shown,
             "ai_status":       self.ai_status,
             "ai_explanation":  self.ai_explanation,
             "ai_error":        self.ai_error,

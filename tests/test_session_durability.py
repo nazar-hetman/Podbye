@@ -49,7 +49,7 @@ def test_failed_write_leaves_previous_session_intact(sessions_dir, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("disk died mid-serialization")
 
-    monkeypatch.setattr(session_store.json, "dump", boom)
+    monkeypatch.setattr(session_store, "_dumps_layout", boom)
     with pytest.raises(RuntimeError):
         session_store.save_session(_snapshot(session_id="doomed"))
 
@@ -65,7 +65,7 @@ def test_failed_write_leaves_no_stray_temp_files(sessions_dir, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("nope")
 
-    monkeypatch.setattr(session_store.json, "dump", boom)
+    monkeypatch.setattr(session_store, "_dumps_layout", boom)
     with pytest.raises(RuntimeError):
         session_store.save_session(_snapshot(session_id="doomed"))
 

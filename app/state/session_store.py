@@ -55,7 +55,7 @@ def take_last_save_failure() -> str:
 # second, so the plain loader stays in charge of the common case.
 _SKIP_FINDINGS_ABOVE_BYTES = 32 * 1024 * 1024
 
-# Session files are always written by _write_json_atomic with indent=2, so a
+# Session files keep the outline of indent=2 (see _dumps_layout), so a
 # top-level array closes on a line of exactly two spaces + "]". JSON escapes
 # newlines inside strings, so this byte sequence can never occur in data.
 _TOP_LEVEL_ARRAY_END = b"\n  ]"
@@ -64,6 +64,32 @@ _FINDINGS_KEY = b'"findings":'
 # found the key within this much of the file, the layout is not what we expect.
 _MAX_FINDINGS_KEY_OFFSET = 8 * 1024 * 1024
 _READ_CHUNK = 8 * 1024 * 1024
+
+
+def _dumps_layout(data: Any) -> str:
+    """JSON with the outline of ``indent=2`` but each element on one line.
+
+    ``json.dump(indent=2)`` runs the pure-Python encoder, which took most of the
+    time a finished scan held the window up. Here every top-level value, and
+    every element of a top-level list, goes through the C encoder.
+
+    The outline is a contract with beta.9 and earlier, not a matter of taste:
+    their _read_skipping_findings finds the end of "findings" as the first
+    newline + two spaces + "]" after its key. An element on its own line,
+    indented four spaces, can't contain that, because a newline inside a text
+    is written as \\n.
+    """
+    if not isinstance(data, dict) or not all(isinstance(k, str) for k in data):
+        return json.dumps(data, indent=2, default=str)
+    encode = json.JSONEncoder(separators=(",", ":"), default=str).encode
+    lines = []
+    for key, value in data.items():
+        if isinstance(value, list) and value:
+            body = ",\n    ".join(map(encode, value))
+            lines.append(f"  {encode(key)}: [\n    {body}\n  ]")
+        else:
+            lines.append(f"  {encode(key)}: {encode(value)}")
+    return "{\n" + ",\n".join(lines) + "\n}" if lines else "{}"
 
 
 def _write_json_atomic(path: Path, data: Any, *, compact: bool = False) -> None:
@@ -94,7 +120,7 @@ def _write_json_atomic(path: Path, data: Any, *, compact: bool = False) -> None:
             if compact:
                 tmp.write(json.dumps(data, separators=(",", ":"), default=str))
             else:
-                json.dump(data, tmp, indent=2, default=str)
+                tmp.write(_dumps_layout(data))
             tmp.flush()
             os.fsync(tmp.fileno())
         os.replace(tmp_name, path)

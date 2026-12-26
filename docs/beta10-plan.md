@@ -61,6 +61,10 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
      later that can't be saved only go to the log.
      Tests: `tests/test_a_failed_scan_save_is_shown.py` and
      `tests/test_a_lost_scan_save_leaves_a_trace.py`.
+   - **Faster saving. Done.** Saving a finished scan of 49,999 made-up files takes
+     0.85 s instead of 3.0 s. Beta.9 opens what is saved now: checked with its own
+     code on a History with scans of both versions.
+     Test: `tests/test_saving_a_scan_is_fast_and_compatible.py`.
 8. **Qt tests in two parallel CI jobs.** Small. Split the Qt selection in two so
    both halves run side by side. No test may be dropped: the check that the
    selections add up to the whole suite has to cover both halves, and so do the

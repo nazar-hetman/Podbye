@@ -1842,7 +1842,7 @@ class ScanState(QObject):
         # already prevents re-walking finished directories — so above the
         # threshold they are omitted and the snapshot says so.
         findings_omitted = len(findings) > _LARGE_SCAN_THRESHOLD
-        findings_dicts = [] if findings_omitted else [f.to_dict() for f in findings]
+        findings_dicts = [] if findings_omitted else [f.to_dict(for_storage=True) for f in findings]
         # The measured .git subtree is not part of Finding.to_dict; without it
         # a restored scan's total lost those bytes again. Only the few findings
         # that have one carry the keys.
