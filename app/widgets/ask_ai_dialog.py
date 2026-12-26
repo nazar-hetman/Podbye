@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.i18n import tr
+from app.widgets.text_fit import ScrollBody, available_geometry, breakable, fit_to_content
 
 
 class AskAIDialog(QDialog):
@@ -44,25 +45,36 @@ class AskAIDialog(QDialog):
         root.setContentsMargins(18, 16, 18, 14)
         root.setSpacing(8)
 
-        name = QLabel(getattr(item, "name", "") or tr("Item"))
+        # Name, path and status change length after the dialog opens (an
+        # error arrives as several lines). They live in a ScrollBody so the
+        # window can grow to fit them, and scroll once the screen is full,
+        # while the buttons below stay in view.
+        self._header = ScrollBody()
+        self._header.setSpacing(8)
+        root.addWidget(self._header)
+
+        name = QLabel(breakable(getattr(item, "name", "") or tr("Item")))
         name.setStyleSheet("font-size: 14px; font-weight: bold;")
         name.setWordWrap(True)
-        root.addWidget(name)
+        self._header.addWidget(name)
 
-        path = QLabel(getattr(item, "path", ""))
+        path = QLabel(breakable(getattr(item, "path", "")))
         path.setObjectName("Muted")
         path.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 10px;")
         path.setWordWrap(True)
-        root.addWidget(path)
+        self._header.addWidget(path)
 
         self._status = QLabel("")
         self._status.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
         self._status.setWordWrap(True)
-        root.addWidget(self._status)
+        self._header.addWidget(self._status)
 
         self._body = QTextEdit()
         self._body.setReadOnly(True)
-        self._body.setMinimumHeight(160)
+        # Sized to the answer when it arrives (_fit_answer); this is only
+        # the floor the user can shrink the window to afterwards.
+        self._body.setMinimumHeight(self._min_answer_height())
+        self._answer_fit_pending = False
         self._body.setStyleSheet(
             "QTextEdit { font-family: 'JetBrains Mono'; font-size: 12px; }"
         )
@@ -130,17 +142,17 @@ class AskAIDialog(QDialog):
             from app.services.ai_explainer import explain_ai_error
             self._disconnect()
             err = getattr(updated, "ai_error", "") or tr("Unknown error")
-            self._status.setText(explain_ai_error(err))
+            self._set_status(explain_ai_error(err))
             self._offer_retry()
         elif status == "cancelled":
             self._disconnect()
-            self._status.setText(tr("Stopped"))
+            self._set_status(tr("Stopped"))
             self._offer_retry()
         elif status == "stopping":
             # The request already sent keeps running on the server and its
             # answer will be discarded. A new ask does not wait for it.
             self._disconnect()
-            self._status.setText(tr(
+            self._set_status(tr(
                 "Stopped. The AI server may still be finishing the request it already "
                 "started; that answer will not be shown."))
             self._offer_retry()
@@ -152,12 +164,12 @@ class AskAIDialog(QDialog):
         being stopped. A request already sent cannot be withdrawn from the
         server, so "stopping" lasts until the server returns it."""
         if status == "analyzing":
-            self._status.setText(tr("Analyzing…"))
+            self._set_status(tr("Analyzing…"))
         elif status == "stopping":
-            self._status.setText(tr("Stopping… waiting for the AI server to finish the "
-                                    "request it is already working on."))
+            self._set_status(tr("Stopping… waiting for the AI server to finish the "
+                                "request it is already working on."))
         else:
-            self._status.setText(tr("Queued · starts when the AI server is free."))
+            self._set_status(tr("Queued · starts when the AI server is free."))
 
     def _offer_retry(self):
         self._btn_again.setText(tr("Try again"))
@@ -180,7 +192,7 @@ class AskAIDialog(QDialog):
 
     def _show_no_model(self):
         """Both request paths land here: nothing was asked, and why."""
-        self._status.setText(
+        self._set_status(
             tr("Select an AI model in Settings to use Ask AI."))
         self._btn_ai_settings.setVisible(True)
 
@@ -196,13 +208,64 @@ class AskAIDialog(QDialog):
 
     def _show_answer(self, text: str):
         self._disconnect()
-        self._status.setText("")
+        self._set_status("")
         self._body.setPlainText(text)
         self._body.setVisible(True)
         # Only once there is something to replace.
         self._btn_again.setText(tr("Ask again"))
         self._btn_again.setEnabled(True)
         self._btn_again.setVisible(True)
+        self._answer_fit_pending = True
+        self._refit()
+
+    def _set_status(self, text: str):
+        """Every status change: errors carry URLs and server detail, and the
+        dialog was sized for the one-line status it opened with."""
+        self._status.setText(breakable(text))
+        self._status.setVisible(bool(text))
+        self._refit()
+
+    def _refit(self):
+        if self._answer_fit_pending and not self._body.isHidden():
+            self._fit_answer()
+            return
+        # Shrink back only while the answer box is hidden: once an answer is
+        # showing, the user may have resized the window to read it.
+        fit_to_content(self, shrink=not self._body.isVisible())
+
+    def _min_answer_height(self) -> int:
+        frame = 2 * self._body.frameWidth() + 8
+        return self._body.fontMetrics().lineSpacing() * 3 + frame
+
+    def _fit_answer(self):
+        """Make the answer box as tall as the answer, within limits.
+
+        A fixed box left a two-line answer floating in an empty panel, and
+        cut a long one to a few lines with the screen half empty. The box now
+        takes the text's height at the window's width: never under three
+        lines, never over 60% of the screen (it scrolls beyond that). This
+        runs when an answer arrives; after that the user's size is kept.
+        """
+        layout = self.layout()
+        layout.activate()
+        document = self._body.document()
+        document.setTextWidth(max(80, self._body.viewport().width()))
+        frame = 2 * self._body.frameWidth() + 8
+        text_height = int(document.size().height()) + frame
+        cap = int(available_geometry(self).height() * 0.6)
+        target = max(self._min_answer_height(), min(text_height, cap))
+        self._body.setMinimumHeight(target)
+        self._body.setMaximumHeight(target)
+        fit_to_content(self, shrink=True)
+        # Let the user resize from here.
+        self._body.setMinimumHeight(self._min_answer_height())
+        self._body.setMaximumHeight(16777215)
+        if self.isVisible():
+            self._answer_fit_pending = False
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refit()  # the real frame size is known only now
 
     def _disconnect(self):
         if not self._connected:

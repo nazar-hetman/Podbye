@@ -75,6 +75,10 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
      Test: `tests/test_handled_warnings_reach_the_diagnostics_log.py`.
    - **Unreadable folders. Done.** They are still refused, now with the right reason.
      Test: `tests/test_an_unreadable_folder_is_not_called_a_link.py`.
+   - **Dialogs that fit their text. Done.** Ask AI, the busy and the closing question
+     grow with their text and scroll when the screen is full; message boxes and long
+     tooltips wrap. Tests: `tests/test_text_fits_its_window.py` and
+     `tests/test_ai_answer_box_fits_its_answer.py`.
 8. **Qt tests in two parallel CI jobs.** Small. Split the Qt selection in two so
    both halves run side by side. No test may be dropped: the check that the
    selections add up to the whole suite has to cover both halves, and so do the

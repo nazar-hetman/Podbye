@@ -83,7 +83,10 @@ class BusyDialog(QDialog):
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
 
-        label = QLabel(message)
+        from app.widgets.text_fit import breakable
+
+        # A message can name a path, which word wrap alone cannot break.
+        label = QLabel(breakable(message))
         label.setWordWrap(True)
         layout.addWidget(label)
 
@@ -92,6 +95,13 @@ class BusyDialog(QDialog):
         bar.setTextVisible(False)
         bar.setFixedHeight(6)
         layout.addWidget(bar)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # A top-level window takes its first height from its size hint,
+        # which ignores how many lines a wrapped message needs at this width.
+        from app.widgets.text_fit import fit_to_content
+        fit_to_content(self)
 
     def reject(self):
         """Ignore Esc — see the window-flags note above."""

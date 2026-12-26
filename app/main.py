@@ -1151,6 +1151,11 @@ def main():
     from app.i18n import install_qt_button_translator
     install_qt_button_translator(app)
 
+    # Message boxes wrap long paths and scroll when the screen is too short for
+    # them, and long tooltips wrap.
+    from app.widgets import text_fit
+    text_fit.install(app)
+
     # Load bundled fonts
     load_fonts()
 

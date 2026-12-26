@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.widgets.controls import TacticalCheckBox
+from app.widgets.text_fit import fit_to_content
 from app.i18n import tr
 
 # Outcome constants — what the user chose.
@@ -83,6 +84,10 @@ class CloseRunningDialog(QDialog):
         body_text = (tr("{activity} is still running.", activity=label) if label
                      else tr("A task is still running."))
         self._body.setText(body_text + " " + tr("What would you like to do?"))
+        # The activity can change while the prompt is open; a longer one
+        # wraps onto another line the window must make room for.
+        if self.isVisible():
+            fit_to_content(self)
 
     def _build_ui(self):
         root = QVBoxLayout(self)
