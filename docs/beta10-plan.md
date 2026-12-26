@@ -165,5 +165,14 @@ Ideas from a review of the app's features, not planned for beta.10.
 - **Reminder to scan again,** off by default.
 - **Update check,** only if the user turns it on, because it goes online.
 
+Still in `wip/after-beta-9`, to be adapted by hand:
+
+- **Stored AI answers:** open the saved answer again without asking the model.
+- **Home:** no row of zeros before the first scan.
+- **History:** lifetime totals behind a button, and both lists equally tall.
+- **Startups:** filters share a row when they fit, and nothing is said twice.
+- **Findings:** the total only inside the chart, which gets a name for screen readers.
+- **Analyze and Settings:** without small captions such as "// stdout" and "strings".
+
 Not wanted: registry cleaning, "PC boosters" and automatic deletion. They go
 against asking before anything is removed.
