@@ -1809,5 +1809,10 @@
   "Scan not saved": "Skanowanie nie zostało zapisane",
   "Details: {detail}": "Szczegóły: {detail}",
   "Podbye could not save the progress of this scan. If Podbye closes before a save succeeds, the scan cannot be resumed. The disk may be full, or Podbye's data folder may be blocked.": "Podbye nie może zapisać postępu tego skanowania. Jeśli Podbye zostanie zamknięty, zanim zapis się powiedzie, skanowania nie będzie można wznowić. Dysk może być pełny albo folder danych Podbye może być zablokowany.",
-  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye nie może w pełni zapisać tego skanowania. Może go brakować w Historii albo może się nie otworzyć po ponownym uruchomieniu. Dysk może być pełny albo folder danych Podbye może być zablokowany."
+  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye nie może w pełni zapisać tego skanowania. Może go brakować w Historii albo może się nie otworzyć po ponownym uruchomieniu. Dysk może być pełny albo folder danych Podbye może być zablokowany.",
+  "{n}d": "{n} d.",
+  "{n}m": "{n} mies.",
+  "{n}y": "{n} l.",
+  "{n}y.__one": "{n} r.",
+  " · {age} old": " · bez zmian od {age}"
 }

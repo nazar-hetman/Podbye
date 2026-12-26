@@ -2057,5 +2057,9 @@
   "Scan not saved": "Сканування не збережено",
   "Details: {detail}": "Подробиці: {detail}",
   "Podbye could not save the progress of this scan. If Podbye closes before a save succeeds, the scan cannot be resumed. The disk may be full, or Podbye's data folder may be blocked.": "Podbye не вдалося зберегти поступ цього сканування. Якщо Podbye закриється до успішного збереження, сканування не можна буде продовжити. Можливо, диск заповнений або доступ до теки даних Podbye заблоковано.",
-  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye не вдалося повністю зберегти це сканування. Його може не бути в Історії, або воно може не відкритися після перезапуску. Можливо, диск заповнений або доступ до теки даних Podbye заблоковано."
+  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye не вдалося повністю зберегти це сканування. Його може не бути в Історії, або воно може не відкритися після перезапуску. Можливо, диск заповнений або доступ до теки даних Podbye заблоковано.",
+  "{n}d": "{n} дн.",
+  "{n}m": "{n} міс.",
+  "{n}y": "{n} р.",
+  " · {age} old": " · без змін {age}"
 }

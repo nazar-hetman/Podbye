@@ -4411,10 +4411,6 @@ def migrate_saved_verdicts(version: int, entities: list, findings: list) -> int 
         if verdict is None:
             continue
         e.risk, e.risk_reason = verdict
-        # The age pass runs last in a live scan and appends to the reason,
-        # under the same condition it uses there.
-        if e.age_boost and e.risk_reason and "old" not in e.risk_reason:
-            e.risk_reason += f" · {e.age} old"
         changed += 1
     from app.models.finding import assign_risk, categorize
     for f in findings:
@@ -5228,15 +5224,13 @@ def _postprocess(ctx: "_DetectionContext", t0: float) -> list:
         if _e.entity_type not in _AGE_ELIGIBLE or not _e.modified:
             continue
         age_s = _now - _e.modified
+        # The reason stays as it is: adding the age here would cost it its
+        # template, and with it its translation. See reasons.translate_reason.
         if age_s >= _SECS_5Y:
             _e.age_boost = 0.4
-            if _e.risk_reason and "old" not in _e.risk_reason:
-                _e.risk_reason += f" · {_e.age} old"
             age_boosted += 1
         elif age_s >= _SECS_2Y:
             _e.age_boost = 0.2
-            if _e.risk_reason and "old" not in _e.risk_reason:
-                _e.risk_reason += f" · {_e.age} old"
             age_boosted += 1
     if age_boosted:
         log_fn(f"[age] {age_boosted} entities flagged as stale (2y+ since "

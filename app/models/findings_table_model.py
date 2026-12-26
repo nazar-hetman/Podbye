@@ -20,6 +20,7 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle
 
 from app.models.item_key import item_key
+from app.models.reasons import display_age
 from app.models.risk import normalize_risk, risk_sort_index, risk_colors as _risk_colors
 from app.themes.theme_manager import get_palette
 from app.i18n import tr, get_language
@@ -332,7 +333,7 @@ class FindingsTableModel(QAbstractTableModel):
                 return _AI_SYMBOL.get(entity.get("ai_status", "none"), "—")
             if col == COL_AGE:
                 age = entity.get("age", "")
-                return age if age and age != "0d" else "—"
+                return display_age(age) if age and age != "0d" else "—"
             return None
 
         if role == Qt.UserRole:

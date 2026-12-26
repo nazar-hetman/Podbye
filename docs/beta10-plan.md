@@ -65,6 +65,11 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
      0.85 s instead of 3.0 s. Beta.9 opens what is saved now: checked with its own
      code on a History with scans of both versions.
      Test: `tests/test_saving_a_scan_is_fast_and_compatible.py`.
+   - **Reasons in the user's language. Done** for Findings; Startups already had it.
+     The age of old items is added when a reason is shown, so the reason keeps its
+     translation. In scans saved by beta.9 or earlier, a reason that names a program
+     or folder stays English until the next scan.
+     Test: `tests/test_reasons_follow_the_language.py`.
 8. **Qt tests in two parallel CI jobs.** Small. Split the Qt selection in two so
    both halves run side by side. No test may be dropped: the check that the
    selections add up to the whole suite has to cover both halves, and so do the

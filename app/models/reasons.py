@@ -19,6 +19,12 @@ re-render from.
 """
 from __future__ import annotations
 
+import re
+
+# What versions up to beta.9 appended to the text: " · 3y 2m old", " · 7y old".
+_SAVED_AGE = re.compile(r" · \d+[dmy](?: \d+[dmy])? old$")
+_AGE_PART = re.compile(r"(\d+)([dmy])")
+
 
 class Reason(str):
     """Rendered English text that remembers the template it came from."""
@@ -59,14 +65,39 @@ def translate_reason(entity: dict) -> str:
     Falls back to the stored English for sessions saved before reasons carried
     their template — those cannot be re-rendered, and showing the English is
     better than showing nothing.
+
+    What was not touched for years (``age_boost``) says so at the end. That is
+    added here and not to the stored reason, which would lose its template.
+    Versions up to beta.9 did store it: there it is taken off again, and the
+    rest is translated when it is a sentence without values.
     """
     from app.i18n import tr
 
     key = (entity.get("reason_key") or "").strip()
-    if not key:
-        return entity.get("risk_reason", "") or ""
-    args = entity.get("reason_args") or {}
-    try:
-        return tr(key, **args) if args else tr(key)
-    except Exception:
-        return entity.get("risk_reason", "") or key
+    stored = entity.get("risk_reason", "") or ""
+    if key:
+        args = entity.get("reason_args") or {}
+        try:
+            text = tr(key, **args) if args else tr(key)
+        except Exception:
+            text = stored or key
+    else:
+        text = _SAVED_AGE.sub("", stored)
+        if text != stored:
+            text = tr(text)
+    if text and entity.get("age_boost") and entity.get("age"):
+        text += tr(" · {age} old", age=display_age(entity["age"]))
+    return text
+
+
+def display_age(age: str) -> str:
+    """A stored age ("5d", "4m", "3y 2m") in the active language.
+
+    Anything that is not in that form comes back as it is.
+    """
+    from app.i18n import tr_count
+
+    parts = [_AGE_PART.fullmatch(part) for part in (age or "").split()]
+    if not parts or not all(parts):
+        return age or ""
+    return " ".join(tr_count("{n}" + part[2], int(part[1]), n=int(part[1])) for part in parts)

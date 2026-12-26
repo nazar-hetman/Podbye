@@ -2060,5 +2060,10 @@
   "Scan not saved": "Analyse non enregistrée",
   "Details: {detail}": "Détails : {detail}",
   "Podbye could not save the progress of this scan. If Podbye closes before a save succeeds, the scan cannot be resumed. The disk may be full, or Podbye's data folder may be blocked.": "Podbye n’a pas pu enregistrer la progression de cette analyse. Si Podbye se ferme avant qu’un enregistrement réussisse, l’analyse ne pourra pas être reprise. Le disque est peut-être plein, ou le dossier de données de Podbye est bloqué.",
-  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye n’a pas pu enregistrer entièrement cette analyse. Elle peut manquer dans l’Historique ou ne plus s’ouvrir après un redémarrage. Le disque est peut-être plein, ou le dossier de données de Podbye est bloqué."
+  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye n’a pas pu enregistrer entièrement cette analyse. Elle peut manquer dans l’Historique ou ne plus s’ouvrir après un redémarrage. Le disque est peut-être plein, ou le dossier de données de Podbye est bloqué.",
+  "{n}d": "{n} j",
+  "{n}m": "{n} mois",
+  "{n}y": "{n} ans",
+  "{n}y.__one": "{n} an",
+  " · {age} old": " · inchangé depuis {age}"
 }

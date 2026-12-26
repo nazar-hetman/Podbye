@@ -60,7 +60,7 @@ from app.models.ai_answers import DETAILED, answers_of
 from app.models.entity_grouping import (group_entities, group_label,
                                         group_locations, location_label,
                                         owner_key)
-from app.models.reasons import translate_reason
+from app.models.reasons import display_age, translate_reason
 from app.models.bottom_line import (
     AGREES, LESS_CAREFUL, MORE_CAREFUL, bottom_line, disagreement, verdict_help)
 from app.services.still_there import KEEPER_GONE, LAST_COPY, MISSING, OFFLINE
@@ -469,7 +469,7 @@ def _entity_activity_text(entity: dict) -> str:
         return tr("Updated {when}", when=modified)
     age = entity.get("age", "")
     if age and age != "—":
-        return tr("Age {age}", age=age)
+        return tr("Age {age}", age=display_age(age))
     return tr("Recent activity unknown")
 
 

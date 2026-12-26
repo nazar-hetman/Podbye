@@ -1785,5 +1785,9 @@
   "Scan not saved": "Scan nicht gespeichert",
   "Details: {detail}": "Details: {detail}",
   "Podbye could not save the progress of this scan. If Podbye closes before a save succeeds, the scan cannot be resumed. The disk may be full, or Podbye's data folder may be blocked.": "Podbye konnte den Fortschritt dieses Scans nicht speichern. Wird Podbye geschlossen, bevor ein Speichern gelingt, kann der Scan nicht fortgesetzt werden. Möglicherweise ist der Datenträger voll oder der Datenordner von Podbye blockiert.",
-  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye konnte diesen Scan nicht vollständig speichern. Er fehlt möglicherweise im Verlauf oder lässt sich nach einem Neustart nicht wieder öffnen. Möglicherweise ist der Datenträger voll oder der Datenordner von Podbye blockiert."
+  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye konnte diesen Scan nicht vollständig speichern. Er fehlt möglicherweise im Verlauf oder lässt sich nach einem Neustart nicht wieder öffnen. Möglicherweise ist der Datenträger voll oder der Datenordner von Podbye blockiert.",
+  "{n}d": "{n} T.",
+  "{n}m": "{n} Mon.",
+  "{n}y": "{n} J.",
+  " · {age} old": " · seit {age} unverändert"
 }

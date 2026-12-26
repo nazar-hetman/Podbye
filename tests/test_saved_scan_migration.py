@@ -15,6 +15,7 @@ import time
 import pytest
 
 from app.models import finding
+from app.models.reasons import translate_reason
 from app.services import cloud_detector, entity_detector
 from app.services.entity_detector import CLASSIFIER_VERSION, detect_entities
 from app.state.result_freshness import (
@@ -121,12 +122,12 @@ def test_restored_version_3_results_equal_a_current_scan(monkeypatch):
     synced = by_path[CLOUD_ROOT + "/resources/node_modules"]
     assert synced.risk == "Review" and synced.cloud_sync_provider == "OneDrive"
     assert "installed program" in str(synced.risk_reason)
-    # The age pass appends to whatever reason rule 4 left, on the same terms
-    # as in a live scan (it skips a reason that already says "old", which
-    # "folder" does).
+    # The age is no part of the reason, here or in a live scan: it is added
+    # when the reason is shown, in the reader's language.
     assert by_path["c:/windows/logs"].risk == "Protected"
     npm = by_path["c:/users/n/appdata/roaming/npm/node_modules"]
-    assert str(npm.risk_reason).endswith(" old")
+    assert npm.age_boost and not str(npm.risk_reason).endswith(" old")
+    assert translate_reason(npm.to_dict()).endswith(f" · {npm.age} old")
     # Rows outside those locations keep what they were saved with.
     assert by_path["c:/users/n/appdata/local/temp"].risk == "Safe"
 
