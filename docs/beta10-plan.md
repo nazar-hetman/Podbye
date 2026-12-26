@@ -83,7 +83,9 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
      context. No dates: models read them as proof of use. In a small trial with made-up
      items a rating that was too low did not make the model advise removal.
      Test: `tests/test_ai_prompts_carry_podbyes_own_verdict.py`.
-8. **Qt tests in two parallel CI jobs. Done**, time on GitHub still to be measured.
+8. **Qt tests in two parallel CI jobs. Done.** In the first run the two jobs took
+   7 min 41 s and 9 min 25 s. Their tests add up to 15 min 12 s, which is what one
+   job would have needed on those machines.
    The two jobs take every other batch of 50. `tools/check_test_split.py` fails when
    the jobs together do not run every test exactly once, and each job reports its own
    destructive tests.
