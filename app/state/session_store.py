@@ -12,6 +12,7 @@ Paths:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tempfile
@@ -25,6 +26,27 @@ from app.models.ai_answers import counts_of
 
 MAX_ANALYZE_HISTORY = 10
 _CLEANUP_WRITE_LOCK = threading.Lock()
+_log = logging.getLogger("podbye.sessions")
+_last_failure = threading.local()       # each save runs on one thread
+
+
+def report_save_failure(what: str, exc: BaseException) -> None:
+    """Leave a trace of results that could not be saved.
+
+    Saving stays best-effort and callers still get False. The packaged app has
+    no console, so the reason also goes to the local diagnostics log (redacted,
+    never sent anywhere).
+    """
+    _log.warning("[session] %s failed: %s", what, exc, exc_info=exc)
+    from app import diagnostics
+    diagnostics.record_exception(type(exc), exc, exc.__traceback__, what)
+    _last_failure.text = str(exc) or type(exc).__name__
+
+
+def take_last_save_failure() -> str:
+    """Why the latest save on this thread failed, once ("" if none since)."""
+    text, _last_failure.text = getattr(_last_failure, "text", ""), ""
+    return text
 
 # Above this size a session is read with _read_skipping_findings() instead of
 # json.load(). Sessions written before Podbye stopped persisting raw findings
@@ -368,7 +390,8 @@ def save_session(data: dict) -> bool:
         with _summary_lock:
             _save_last_run_summary(summary)
         return True
-    except OSError:
+    except OSError as exc:
+        report_save_failure("saving the scan", exc)
         return False
 
 
@@ -750,7 +773,8 @@ def append_to_history(data: dict) -> bool:
         summary["total_analyzed_items"] += int(analyzed_count)
         _save_summary(summary)
         return True
-    except OSError:
+    except OSError as exc:
+        report_save_failure("adding the scan to History", exc)
         return False
 
 

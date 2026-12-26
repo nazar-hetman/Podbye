@@ -56,6 +56,11 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
    at a time. It also puts handled problems in the diagnostics log and calls
    unreadable folders unreadable. Its guard against two copies of Podbye is already
    in beta.9.
+   - **Save warning. Done.** A scan that can't be saved is said once, with the
+     reason, and goes to the diagnostics log. AI answers and comparisons added
+     later that can't be saved only go to the log.
+     Tests: `tests/test_a_failed_scan_save_is_shown.py` and
+     `tests/test_a_lost_scan_save_leaves_a_trace.py`.
 8. **Qt tests in two parallel CI jobs.** Small. Split the Qt selection in two so
    both halves run side by side. No test may be dropped: the check that the
    selections add up to the whole suite has to cover both halves, and so do the
@@ -99,9 +104,9 @@ Not picked yet, in suggested order.
 - **Left over:** after a restart, Findings doesn't open the last scan by itself.
 - **Left over:** Quick Cleanup counts folders in its summary and files in its
   rows, so the two numbers differ.
-- **Left over:** History says "Today" for anything less than 24 hours old, so a
-  scan from yesterday afternoon still reads "Today 14:20" after midnight. It
-  should go by the calendar day.
+- **Small fix:** History says "Today" for anything less than 24 hours old, so a
+  scan from yesterday afternoon still reads "Today 14:20" after midnight. Use the
+  calendar day, not 24 hours.
 - **Left over:** sidebar buttons and drop-downs have no name for screen readers.
 
 ### Work waiting on a local branch

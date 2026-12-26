@@ -12,15 +12,12 @@ when the scan is opened again (see services/unchanged.py).
 """
 from __future__ import annotations
 
-import logging
 import threading
 import time
 
 from app.models.ai_answers import DETAILED, IN_PROGRESS, QUICK, answers_of, counts_of
 from app.models.item_key import item_key
 from app.services.unchanged import stamp
-
-_log = logging.getLogger(__name__)
 
 
 def about(item) -> tuple:
@@ -109,8 +106,9 @@ class LaterResults:
                     save_later_results(
                         self.session_id, [dict(row) for row in answers],
                         None if groups is None else [g.to_dict() for g in groups], at, ai_counts)
-            except Exception:
-                _log.exception("[session] saving later results failed")
+            except Exception as exc:
+                from app.state.session_store import report_save_failure
+                report_save_failure("saving later results", exc)
         return _work
 
 

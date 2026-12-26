@@ -1805,5 +1805,9 @@
   "Keep every copy. Programs and builds keep their own copies of files like this, and removing one can stop a program from starting.": "Zachowaj wszystkie kopie. Programy i kompilacje mają własne kopie takich plików, a usunięcie jednej może sprawić, że program się nie uruchomi.",
   "Each program expects its copy where it is. To free space, uninstall a program you no longer use, or clear the build folder of a project.": "Każdy program oczekuje swojej kopii tam, gdzie ona jest. Aby zwolnić miejsce, odinstaluj nieużywany program lub wyczyść folder kompilacji projektu.",
   "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Zalecenie: zachowaj wszystkie kopie. Programy i kompilacje potrzebują własnych. Aby zwolnić miejsce, odinstaluj nieużywany program zamiast usuwać ten plik.",
-  "Updating the scan results…": "Aktualizowanie wyników skanowania…"
+  "Updating the scan results…": "Aktualizowanie wyników skanowania…",
+  "Scan not saved": "Skanowanie nie zostało zapisane",
+  "Details: {detail}": "Szczegóły: {detail}",
+  "Podbye could not save the progress of this scan. If Podbye closes before a save succeeds, the scan cannot be resumed. The disk may be full, or Podbye's data folder may be blocked.": "Podbye nie może zapisać postępu tego skanowania. Jeśli Podbye zostanie zamknięty, zanim zapis się powiedzie, skanowania nie będzie można wznowić. Dysk może być pełny albo folder danych Podbye może być zablokowany.",
+  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye nie może w pełni zapisać tego skanowania. Może go brakować w Historii albo może się nie otworzyć po ponownym uruchomieniu. Dysk może być pełny albo folder danych Podbye może być zablokowany."
 }

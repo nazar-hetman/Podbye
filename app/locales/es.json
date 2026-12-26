@@ -1796,5 +1796,9 @@
   "Keep every copy. Programs and builds keep their own copies of files like this, and removing one can stop a program from starting.": "Conserva todas las copias. Los programas y las compilaciones tienen sus propias copias de archivos como este, y quitar una puede impedir que un programa se inicie.",
   "Each program expects its copy where it is. To free space, uninstall a program you no longer use, or clear the build folder of a project.": "Cada programa espera su copia donde está. Para liberar espacio, desinstala un programa que ya no uses o vacía la carpeta de compilación de un proyecto.",
   "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Recomendación: conserva todas las copias. Los programas y las compilaciones necesitan las suyas. Para liberar espacio, desinstala un programa que ya no uses en lugar de eliminar este archivo.",
-  "Updating the scan results…": "Actualizando los resultados del análisis…"
+  "Updating the scan results…": "Actualizando los resultados del análisis…",
+  "Scan not saved": "Análisis no guardado",
+  "Details: {detail}": "Detalles: {detail}",
+  "Podbye could not save the progress of this scan. If Podbye closes before a save succeeds, the scan cannot be resumed. The disk may be full, or Podbye's data folder may be blocked.": "Podbye no pudo guardar el progreso de este análisis. Si Podbye se cierra antes de que un guardado funcione, el análisis no se podrá reanudar. Puede que el disco esté lleno o que la carpeta de datos de Podbye esté bloqueada.",
+  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye no pudo guardar este análisis por completo. Puede que falte en el Historial o que no se abra de nuevo tras reiniciar. Puede que el disco esté lleno o que la carpeta de datos de Podbye esté bloqueada."
 }

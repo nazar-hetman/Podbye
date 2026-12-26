@@ -1781,5 +1781,9 @@
   "Keep every copy. Programs and builds keep their own copies of files like this, and removing one can stop a program from starting.": "Behalten Sie alle Kopien. Programme und Builds haben eigene Kopien solcher Dateien. Wird eine entfernt, startet ein Programm eventuell nicht mehr.",
   "Each program expects its copy where it is. To free space, uninstall a program you no longer use, or clear the build folder of a project.": "Jedes Programm erwartet seine Kopie dort, wo sie liegt. Um Platz zu schaffen, deinstallieren Sie ein nicht mehr genutztes Programm oder leeren Sie den Build-Ordner eines Projekts.",
   "Recommendation: keep every copy. Programs and builds need their own. To free space, uninstall an app you no longer use instead of deleting this file.": "Empfehlung: Behalten Sie alle Kopien. Programme und Builds brauchen ihre eigenen. Um Platz zu schaffen, deinstallieren Sie ein nicht mehr genutztes Programm, statt diese Datei zu löschen.",
-  "Updating the scan results…": "Scan-Ergebnisse werden aktualisiert…"
+  "Updating the scan results…": "Scan-Ergebnisse werden aktualisiert…",
+  "Scan not saved": "Scan nicht gespeichert",
+  "Details: {detail}": "Details: {detail}",
+  "Podbye could not save the progress of this scan. If Podbye closes before a save succeeds, the scan cannot be resumed. The disk may be full, or Podbye's data folder may be blocked.": "Podbye konnte den Fortschritt dieses Scans nicht speichern. Wird Podbye geschlossen, bevor ein Speichern gelingt, kann der Scan nicht fortgesetzt werden. Möglicherweise ist der Datenträger voll oder der Datenordner von Podbye blockiert.",
+  "Podbye could not save this scan completely. It may be missing from History, or may not open again after a restart. The disk may be full, or Podbye's data folder may be blocked.": "Podbye konnte diesen Scan nicht vollständig speichern. Er fehlt möglicherweise im Verlauf oder lässt sich nach einem Neustart nicht wieder öffnen. Möglicherweise ist der Datenträger voll oder der Datenordner von Podbye blockiert."
 }

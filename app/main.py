@@ -80,6 +80,16 @@ def _duplicate_activity_of(analyze) -> str:
     return ""
 
 
+def _save_failure_text(kind: str) -> str:
+    if kind == "progress":
+        return tr("Podbye could not save the progress of this scan. If Podbye "
+                  "closes before a save succeeds, the scan cannot be resumed. "
+                  "The disk may be full, or Podbye's data folder may be blocked.")
+    return tr("Podbye could not save this scan completely. It may be missing from "
+              "History, or may not open again after a restart. The disk may be "
+              "full, or Podbye's data folder may be blocked.")
+
+
 class PodbyeWindow(QMainWindow):
 
     def __init__(self):
@@ -502,6 +512,23 @@ class PodbyeWindow(QMainWindow):
         self._navigate(self._current_screen_name)
         self._apply_theme(self._current_theme)
 
+    def _save_failed_box(self, kind: str, detail: str):
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr("Scan not saved"))
+        box.setText(_save_failure_text(kind))
+        if detail:
+            box.setInformativeText(tr("Details: {detail}", detail=detail))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        return box
+
+    def _on_save_failed(self, kind: str, detail: str):
+        """A scan could not be written to disk: say so, without blocking it."""
+        if not getattr(self, "_shutting_down", False):      # _shutdown says it itself
+            self._save_failed_box(kind, detail).open()
+
     def _warn_language_deferred(self, reason: str = ""):
         """Tell the user the language switch waits for the work in progress."""
         from PySide6.QtWidgets import QMessageBox
@@ -576,6 +603,7 @@ class PodbyeWindow(QMainWindow):
         self._ai_explainer.queue_progress.connect(lambda *_: self._refresh_shell_chrome())
         self._ai_explainer.activity_changed.connect(self._refresh_shell_chrome)
         self._ai_explainer.activity_changed.connect(self._maybe_apply_pending_language)
+        self._scan_state.save_failed.connect(self._on_save_failed)
 
     def _shell_status_text(self) -> str:
         """Return the calm, user-facing footer status."""
@@ -900,8 +928,10 @@ class PodbyeWindow(QMainWindow):
             self.instance_guard.stop_listening()
         self._stop_pending_language_poll()
         begin_contents_shutdown(self)
+        unsaved = None
         if self._scan_state.is_running:
-            self._scan_state.save_session_final("running")
+            if self._scan_state.save_session_final("running") is False:
+                unsaved = self._scan_state.last_save_failure
 
         # Cancel scan, entity detection and AI queue managed by ScanState.
         try:
@@ -909,6 +939,12 @@ class PodbyeWindow(QMainWindow):
         except Exception:
             pass
         self._model_download.cancel()
+
+        # Afterwards there is no window left to say it. While Windows signs out
+        # nothing may wait for an answer; the diagnostics log has it.
+        if (unsaved is not None and (self.isVisible() or self._in_background)
+                and not QApplication.instance().isSavingSession()):
+            self._save_failed_box("progress", unsaved).exec()
 
         # Hide immediately so the close feels instant while workers wind down
         # in the background, rather than looking frozen.
