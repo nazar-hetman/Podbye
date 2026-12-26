@@ -70,6 +70,9 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
      translation. In scans saved by beta.9 or earlier, a reason that names a program
      or folder stays English until the next scan.
      Test: `tests/test_reasons_follow_the_language.py`.
+   - **Handled problems in the diagnostics log. Done.** At most 50 warnings a run,
+     the same one at most three times, and never at the cost of a crash log.
+     Test: `tests/test_handled_warnings_reach_the_diagnostics_log.py`.
 8. **Qt tests in two parallel CI jobs.** Small. Split the Qt selection in two so
    both halves run side by side. No test may be dropped: the check that the
    selections add up to the whole suite has to cover both halves, and so do the

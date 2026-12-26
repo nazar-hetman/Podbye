@@ -37,7 +37,8 @@ def report_save_failure(what: str, exc: BaseException) -> None:
     no console, so the reason also goes to the local diagnostics log (redacted,
     never sent anywhere).
     """
-    _log.warning("[session] %s failed: %s", what, exc, exc_info=exc)
+    _log.warning("[session] %s failed: %s", what, exc, exc_info=exc,
+                 extra={"podbye_recorded": True})      # by the next line
     from app import diagnostics
     diagnostics.record_exception(type(exc), exc, exc.__traceback__, what)
     _last_failure.text = str(exc) or type(exc).__name__
