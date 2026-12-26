@@ -79,6 +79,10 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
      grow with their text and scroll when the screen is full; message boxes and long
      tooltips wrap. Tests: `tests/test_text_fits_its_window.py` and
      `tests/test_ai_answer_box_fits_its_answer.py`.
+   - **Podbye's rating in AI prompts. Done.** The rating and its reason are sent as
+     context. No dates: models read them as proof of use. In a small trial with made-up
+     items a rating that was too low did not make the model advise removal.
+     Test: `tests/test_ai_prompts_carry_podbyes_own_verdict.py`.
 8. **Qt tests in two parallel CI jobs.** Small. Split the Qt selection in two so
    both halves run side by side. No test may be dropped: the check that the
    selections add up to the whole suite has to cover both halves, and so do the

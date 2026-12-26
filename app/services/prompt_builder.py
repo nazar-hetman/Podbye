@@ -6,6 +6,8 @@ what it is, why it was flagged, and whether it is safe to remove.
 """
 from __future__ import annotations
 
+from app.models.reasons import _SAVED_AGE
+
 
 # ── Tone preambles ──────────────────────────────────────────────
 
@@ -58,10 +60,10 @@ _FORMAT_RULES = {
 
 _DIRECTNESS = (
     "Say what kind of tool or data this is and what people use it for, in plain "
-    "words a non-expert understands. If you are not sure of the exact product, "
-    "name the closest well-known equivalent — for example 'an AI code-completion "
+    "words a non-expert understands. If unsure of the exact product, "
+    "name the closest well-known equivalent, e.g. 'an AI code-completion "
     "tool like GitHub Copilot'. Never define an item by repeating its own name "
-    "('X contains files for X'), and do not use vague filler like 'contains files' "
+    "('X contains files for X'), and avoid vague filler like 'contains files' "
     "or 'stores data'. State concrete impacts. "
 )
 _CARE = (
@@ -189,6 +191,36 @@ def _facts_line(*, is_dir: bool, measured: bool, size: str,
     )
 
 
+# ── What Podbye already decided ────────────────────────────────
+#
+# Podbye shows its own rating and the reason for it beside every answer. The
+# model was given neither, so it could call an item safe to remove next to a
+# badge that says Review. It is told both now, as context: its advice is also
+# compared with the rating (bottom_line.disagreement), which is worth something
+# only while the model judges for itself. No dates: see _CARE.
+
+_MAX_REASON = 160
+_CONTEXT_RULE = (
+    "Podbye's rating is context, not proof: judge for yourself, because an item "
+    "rated Safe can still matter, and say what to check."
+)
+
+
+def _rating_line(risk: str, reason: str = "") -> str:
+    """Podbye's rating and why, as one line of the prompt."""
+    risk = (risk or "").strip()
+    if not risk:
+        return ""
+    # Scans saved by beta.9 or earlier have the age in the reason.
+    reason = _SAVED_AGE.sub("", " ".join(str(reason or "").split()))
+    if len(reason) > _MAX_REASON:
+        reason = reason[:_MAX_REASON - 1].rstrip() + "…"
+    line = f"Podbye rating: {risk}" + (f" ({reason})" if reason else "")
+    if risk.lower() == "protected":
+        line += ". Podbye protects it and will not remove it; do not recommend removing it."
+    return line + "\n"
+
+
 def _truncate_path(path: str, max_len: int = 120) -> str:
     """Shorten very long paths to reduce prompt token count."""
     if len(path) <= max_len:
@@ -208,8 +240,8 @@ def build_prompt(
     category: str,
     risk: str,
     source_rule: str,
-    modified: str,
-    accessed: str,
+    modified: str = "",
+    accessed: str = "",
     tone: str = "neutral",
     length: str = "standard",
     language: str = "English",
@@ -217,11 +249,15 @@ def build_prompt(
     file_count: int = 0,
     folder_count: int = 0,
     contents_sample: str = "",
+    risk_reason: str = "",
 ) -> str:
     """Build a complete prompt for one finding.
 
     Parameters mirror the Finding model fields.
     *tone*, *length*, and *language* come from user settings.
+
+    *risk* and *risk_reason* (or, without a reason, *source_rule*) are Podbye's
+    own rating. *modified* and *accessed* are accepted but not sent.
 
     *size_bytes*, *file_count* and *folder_count* are what the caller actually
     measured, and they are deliberately separate from *size*: *size* is a
@@ -256,25 +292,30 @@ def build_prompt(
             f"{item_type.capitalize()}: {name}\n"
             f"Path: {display_path}\n"
             f"Size: {size_str}\n"
+            f"{_rating_line(risk)}"
             f"{facts_block}"
         )
+
+    rating = _rating_line(risk, risk_reason or source_rule)
 
     # Standard
     if length_key == "standard":
         return (
-            f"{preamble} {fmt} {rules} {lang}\n\n"
+            f"{preamble} {fmt} {rules} {_CONTEXT_RULE} {lang}\n\n"
             f"{item_type.capitalize()}: {name}\n"
             f"Path: {display_path}\n"
             f"Size: {size_str} | Category: {category}\n"
+            f"{rating}"
             f"{facts_block}"
         )
 
     # Detailed
     return (
-        f"{preamble} {fmt} {rules} {lang}\n\n"
+        f"{preamble} {fmt} {rules} {_CONTEXT_RULE} {lang}\n\n"
         f"{item_type.capitalize()}: {name}\n"
         f"Path: {display_path}\n"
         f"Size: {size_str} | Category: {category}\n"
+        f"{rating}"
         f"{facts_block}"
     )
 
@@ -363,6 +404,7 @@ def build_entity_prompt(
     language: str = "English",
     size_bytes: int = -1,
     contents_sample: str = "",
+    risk_reason: str = "",
 ) -> str:
     """Build a prompt for a SmartEntity (grouped folder/content).
 
@@ -418,27 +460,32 @@ def build_entity_prompt(
             f"Path: {display_path}\n"
             f"Type: {entity_type_label} | Size: {size_str} | Files: {file_count}\n"
             f"{ownership_str}"
+            f"{_rating_line(risk)}"
             f"{facts_block}"
         )
 
+    rating = _rating_line(risk, risk_reason)
+
     if length_key == "standard":
         return (
-            f"{preamble} {fmt} {rules} {lang}\n\n"
+            f"{preamble} {fmt} {rules} {_CONTEXT_RULE} {lang}\n\n"
             f"Entity: {name}\n"
             f"Path: {display_path}\n"
             f"Type: {entity_type_label} | Size: {size_str} | {file_count} files, {folder_count} folders\n"
             f"{ownership_str}"
+            f"{rating}"
             f"{sample_str}"
             f"{facts_block}"
         )
 
     # Detailed
     return (
-        f"{preamble} {fmt} {rules} {lang}\n\n"
+        f"{preamble} {fmt} {rules} {_CONTEXT_RULE} {lang}\n\n"
         f"Entity: {name}\n"
         f"Path: {display_path}\n"
         f"Type: {entity_type_label} | Size: {size_str} | Files: {file_count} | Folders: {folder_count}\n"
         f"{ownership_str}"
+        f"{rating}"
         f"{sample_str}"
         f"{facts_block}"
     )

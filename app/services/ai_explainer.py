@@ -820,7 +820,6 @@ class AIExplainer(QObject):
                 return
 
         # Build prompt
-        from datetime import datetime
         # A folder's own size is not the size of what is in it: the scanner
         # records directories as 0 bytes on purpose, so "Size: 0 B" reached the
         # model as the one hard number in the prompt and it duly reported empty
@@ -841,9 +840,8 @@ class AIExplainer(QObject):
             folder_count=int(context.get("folder_count", 0) or 0),
             category=finding.category,
             risk=finding.risk,
+            risk_reason=str(finding.risk_reason or ""),
             source_rule=finding.source_rule,
-            modified=datetime.fromtimestamp(finding.modified).strftime("%Y-%m-%d"),
-            accessed=datetime.fromtimestamp(finding.accessed).strftime("%Y-%m-%d"),
             tone=tone,
             length=length,
             language=language,
@@ -958,6 +956,7 @@ class AIExplainer(QObject):
             folder_count=entity.folder_count,
             category=entity.category,
             risk=entity.risk,
+            risk_reason=str(entity.risk_reason or ""),
             children_sample=entity.children_sample,
             parent_app=entity.parent_app,
             is_internal=entity.is_internal,
