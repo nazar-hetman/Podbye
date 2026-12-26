@@ -86,9 +86,11 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
 8. **Qt tests in two parallel CI jobs. Done.** In the first run the two jobs took
    7 min 41 s and 9 min 25 s. Their tests add up to 15 min 12 s, which is what one
    job would have needed on those machines.
-   The two jobs take every other batch of 50. `tools/check_test_split.py` fails when
-   the jobs together do not run every test exactly once, and each job reports its own
-   destructive tests.
+   The jobs share the test files by recorded time (`tools/qt_test_times.json`), not by
+   number. `tools/check_test_split.py` fails when the jobs together do not run every
+   test exactly once. Each job reports its own destructive tests and its time.
+   Still to do: replace the times, recorded on one PC, by those GitHub measures. There
+   the second job was slower than they predict.
 
 ### New features, after the fixes above
 

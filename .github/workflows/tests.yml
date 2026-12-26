@@ -44,8 +44,9 @@ jobs:
   # Every selected node runs exactly once and any failed/crashed batch fails
   # the job. The logic job remains one process.
   #
-  # The Qt batches are shared between two jobs only to finish sooner: each takes
-  # every other batch (tools/check_test_split.py).
+  # The Qt tests are shared between two jobs only to finish sooner, by how long
+  # they take (tools/check_test_split.py). When the two drift apart, record the
+  # times again: python tools/run_tests.py --selection qt --record-times
   #
   # No job may be skipped or allowed to fail. If one crashes the run is
   # red, exactly as before.

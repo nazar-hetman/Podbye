@@ -5,6 +5,7 @@ and the problem only surfaces as a licensing complaint or a user installing
 something labelled with the wrong version. These are cheap to check and
 expensive to notice any other way.
 """
+import json
 import os
 import pathlib
 import re
@@ -324,7 +325,7 @@ def test_the_qt_jobs_together_run_every_qt_test_once(monkeypatch):
     monkeypatch.syspath_prepend(os.path.join(ROOT, "tools"))
     from check_test_split import QT_BATCH, QT_JOBS, qt_batches
     for count in (0, 1, QT_BATCH, QT_BATCH + 1, 3419):
-        nodes = [f"tests/test_x.py::test_{n}" for n in range(count)]
+        nodes = [f"tests/test_{n % 90}.py::test_{n}" for n in range(count)]
         jobs = [[node for batch in qt_batches(set(nodes), part) for node in batch]
                 for part in range(1, QT_JOBS + 1)]
         assert sorted(sum(jobs, [])) == sorted(nodes)
@@ -338,6 +339,58 @@ def test_the_qt_jobs_together_run_every_qt_test_once(monkeypatch):
     assert parts == [str(n) for n in range(1, QT_JOBS + 1)]
     assert [re.search(r'selection: "([^"]+)"', e).group(1) for e in entries] == (
         ["qt"] * QT_JOBS + ["not qt"])
+
+
+def test_the_qt_jobs_are_shared_by_time_not_by_number(monkeypatch):
+    monkeypatch.syspath_prepend(os.path.join(ROOT, "tools"))
+    from check_test_split import qt_shares, seconds
+    nodes = ([f"tests/test_slow.py::test_{n}" for n in range(10)]
+             + [f"tests/test_quick_{f}.py::test_{n}" for f in range(20) for n in range(20)]
+             + [f"tests/test_new.py::test_{n}" for n in range(20)])
+    times = {"process": 1.0, "average": 0.1, "files": {
+        "tests/test_slow.py": 4.0, "tests/test_gone.py": 900.0,
+        **{f"tests/test_quick_{f}.py": 0.1 for f in range(20)}}}
+    shares = qt_shares(nodes, times)
+    assert sorted(sum(shares, [])) == sorted(nodes)     # the new file as well
+    lengths = [seconds(share, times) for share in shares]
+    assert abs(lengths[0] - lengths[1]) <= 20 * (0.1 + 1.0 / 50) + 1e-6     # one quick file
+    assert abs(len(shares[0]) - len(shares[1])) > 100
+    # A file stays in one job, and every job comes to the same answer.
+    assert not ({n.split("::")[0] for n in shares[0]} & {n.split("::")[0] for n in shares[1]})
+    assert qt_shares(reversed(nodes), times) == qt_shares(set(nodes), times) == shares
+
+
+def test_the_recorded_times_are_an_average_per_test(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(os.path.join(ROOT, "tools"))
+    import time_tests
+    lines = [json.dumps(line) for line in (
+        # setup, the test itself, teardown
+        {"test": "tests/test_a.py::test_1", "seconds": 1.0},
+        {"test": "tests/test_a.py::test_1", "seconds": 2.0},
+        {"test": "tests/test_a.py::test_1", "seconds": 0.0},
+        {"process": 6.0},
+        {"test": "tests/test_a.py::test_2", "seconds": 1.0},
+        {"test": "tests/test_b.py::test_3[x::y]", "seconds": 0.5},
+        {"process": 2.5})]
+    assert time_tests.record(lines) == {
+        "process": 2.0, "average": 1.5,
+        "files": {"tests/test_a.py": 2.0, "tests/test_b.py": 0.5}}
+    kept = time_tests.load()
+    assert kept["process"] > 0 and kept["average"] > 0
+
+    # Recorded outside CI, the destructive files keep the times they have.
+    monkeypatch.setattr(time_tests, "RECORD", str(tmp_path / "times.json"))
+    here = "tests/test_release_packaging.py"
+    (tmp_path / "times.json").write_text(json.dumps(
+        {"process": 1, "average": 1, "files": {here: 7.0, "tests/test_deleted.py": 7.0}}))
+    time_tests.save(lines)
+    assert time_tests.load()["files"] == {
+        "tests/test_a.py": 2.0, "tests/test_b.py": 0.5, here: 7.0}
+
+    text = time_tests.summary(lines, "qt 1 of 2", 9.6)
+    assert text.startswith("Test time (qt 1 of 2): 8 s, by the record 10 s. Measured: {")
+    assert "\n" not in text                # GitHub ends a notice at the line's end
+    assert json.loads(text.split("Measured: ")[1]) == time_tests.record(lines)
 
 
 def test_the_run_says_how_each_destructive_test_ended(tmp_path):
