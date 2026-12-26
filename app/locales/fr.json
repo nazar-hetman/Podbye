@@ -2065,5 +2065,8 @@
   "{n}m": "{n} mois",
   "{n}y": "{n} ans",
   "{n}y.__one": "{n} an",
-  " · {age} old": " · inchangé depuis {age}"
+  " · {age} old": " · inchangé depuis {age}",
+  "DRIVES": "DISQUES",
+  "{free} free": "{free} libres",
+  "{used} used of {total}": "{used} utilisés sur {total}"
 }

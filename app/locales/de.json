@@ -1789,5 +1789,8 @@
   "{n}d": "{n} T.",
   "{n}m": "{n} Mon.",
   "{n}y": "{n} J.",
-  " · {age} old": " · seit {age} unverändert"
+  " · {age} old": " · seit {age} unverändert",
+  "DRIVES": "LAUFWERKE",
+  "{free} free": "{free} frei",
+  "{used} used of {total}": "{used} von {total} belegt"
 }

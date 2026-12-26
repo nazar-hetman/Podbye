@@ -1814,5 +1814,8 @@
   "{n}m": "{n} mies.",
   "{n}y": "{n} l.",
   "{n}y.__one": "{n} r.",
-  " · {age} old": " · bez zmian od {age}"
+  " · {age} old": " · bez zmian od {age}",
+  "DRIVES": "DYSKI",
+  "{free} free": "wolne: {free}",
+  "{used} used of {total}": "użyto {used} z {total}"
 }

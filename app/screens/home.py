@@ -16,8 +16,9 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QFrame, QSizePolicy,
 )
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import QEvent, Qt, Signal, QTimer
 
+from app.widgets import drive_space
 from app.widgets.panels import Panel, apply_tactical_label
 from app.widgets.pills import Badge
 from app.state.session_store import (
@@ -266,6 +267,11 @@ class HomeScreen(QWidget):
 
         self._content_layout.addLayout(header)
 
+        # What the drives hold now. Kept through the rebuilds below, so it
+        # does not blink while they are read again.
+        self._drives = drive_space.DriveSpacePanel()
+        self._content_layout.addWidget(self._drives)
+
         # ─── Dynamic area (rebuilt on navigate) ───
         self._dynamic_container = QVBoxLayout()
         self._dynamic_container.setSpacing(12)
@@ -280,6 +286,24 @@ class HomeScreen(QWidget):
 
         self._rebuild_dynamic()
         theme_signaller().theme_changed.connect(self._rebuild_styles)
+        from app.services import bin_emptier
+        bin_emptier.signaller().finished.connect(self._on_bin_emptied)
+
+    # ─── Drive space ─────────────────────────────────────────
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        drive_space.ask()
+
+    def event(self, event):
+        # Back from Explorer, where files may have gone or a drive been added.
+        if event.type() == QEvent.WindowActivate and self.isVisible():
+            drive_space.ask()
+        return super().event(event)
+
+    def _on_bin_emptied(self, *_result):
+        if self.isVisible():
+            drive_space.ask()
 
     # ─── Dynamic content rebuild ─────────────────────────────
 

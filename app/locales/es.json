@@ -1806,5 +1806,8 @@
   "{n}m.__one": "{n} mes",
   "{n}y": "{n} años",
   "{n}y.__one": "{n} año",
-  " · {age} old": " · sin cambios desde hace {age}"
+  " · {age} old": " · sin cambios desde hace {age}",
+  "DRIVES": "UNIDADES",
+  "{free} free": "{free} libres",
+  "{used} used of {total}": "{used} usados de {total}"
 }

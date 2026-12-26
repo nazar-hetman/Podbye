@@ -187,6 +187,17 @@ def real_presence():
     """Let results be checked against the disk in this test."""
 
 
+@pytest.fixture(autouse=True)
+def _home_does_not_read_this_machines_drives(monkeypatch):
+    """Home shows the space on every drive, read on a thread. The answer would
+    come at any moment and differ on every PC.
+
+    tests/test_home_shows_drive_space.py asks for real, with made-up drives.
+    """
+    from app.widgets import drive_space
+    monkeypatch.setattr(drive_space, "ask", lambda: None)
+
+
 def _local_ai_ports():
     from urllib.parse import urlsplit
     from app.services.ollama_client import LOCAL_CANDIDATE_ENDPOINTS

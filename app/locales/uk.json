@@ -2061,5 +2061,8 @@
   "{n}d": "{n} дн.",
   "{n}m": "{n} міс.",
   "{n}y": "{n} р.",
-  " · {age} old": " · без змін {age}"
+  " · {age} old": " · без змін {age}",
+  "DRIVES": "ДИСКИ",
+  "{free} free": "вільно {free}",
+  "{used} used of {total}": "зайнято {used} з {total}"
 }
