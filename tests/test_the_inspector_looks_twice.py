@@ -24,6 +24,8 @@ wrong:
   — C:/Windows does not finish at any budget worth waiting for, and keeps its
   residual row.
 """
+import time
+
 import pytest
 
 from app.models.entity_contents import (
@@ -226,17 +228,27 @@ def test_each_selection_starts_from_a_clean_slate(panel, started, qapp):
     assert any(c["path"] == "C:/other" and c["budget"] for c in started)
 
 
-def test_teardown_cancels_whatever_is_running(panel, qapp):
+def test_teardown_cancels_whatever_is_running(panel, qapp, monkeypatch):
+    # The folder is invented, so a real walk is over at once: on a busy PC
+    # before the teardown, which then has nothing to cancel.
+    def until_stopped(_path, *, should_stop, **_kwargs):
+        end = time.monotonic() + 10
+        while not should_stop() and time.monotonic() < end:
+            time.sleep(0.002)
+        return _walk(0, truncated=False)
+
+    monkeypatch.setattr("app.models.entity_contents.walk_contents", until_stopped)
     p = panel(_entity(int(24.3 * GB)))
     p._start_contents_walk("C:/thing", budget_ms=6000)
     worker = p._contents_worker
     assert worker is not None
 
-    p._stop_contents_walk(200)
+    p._stop_contents_walk(5000)
     qapp.processEvents()
 
     assert p._contents_worker is None
     assert worker._stop is True
+    assert worker.isFinished()
 
 
 def test_the_worker_is_never_parented_to_the_panel(panel):
