@@ -1,14 +1,15 @@
 """Free and used space of each drive, as a card on Home.
 
-The question is asked off the UI thread: a drive that has gone to sleep, or
-that is failing, can take seconds to answer. Until it does the card keeps what
-it showed before, and before the first answer it is not there at all.
+The drives are asked off the UI thread: one that has gone to sleep, that is
+failing or that is a network drive out of reach can take long to answer. Until
+it does the card keeps what it showed before; a drive that never answered, or
+has nothing to tell, is not on it.
 """
 from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QObject, QRectF, QSize, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QSizePolicy,
                                QVBoxLayout, QWidget)
@@ -16,7 +17,6 @@ from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QSizePolicy,
 from app.i18n import tr
 from app.models.finding import _format_size
 from app.themes.theme_manager import get_palette, theme_signaller
-from app.widgets.controls import ElidedLabel
 from app.widgets.panels import Panel, apply_tactical_label
 
 # Windows marks a drive the same way, at the same point.
@@ -26,39 +26,50 @@ _MONO = "font-family: 'JetBrains Mono';"
 
 # ── Reading ──────────────────────────────────────────────────────
 #
-# A plain daemon thread and a broadcaster nobody owns, as in bin_emptier: the
-# answer may come after the screen that asked has been rebuilt or closed.
+# Plain daemon threads and a broadcaster nobody owns, as in bin_emptier: an
+# answer may come after the screen that asked has been rebuilt or closed. Each
+# drive has a thread of its own, so one that hangs delays no other.
 
 class _Signaller(QObject):
-    measured = Signal(object)       # list[DriveInfo]
+    listed = Signal(object)         # the roots in use now
+    answered = Signal(str, object)  # root, DriveInfo or None
 
 
 _signaller = _Signaller()
-_reading = threading.Lock()         # held while a thread is asking
-_ask_again = threading.Event()
+_lock = threading.Lock()
+_reading: set[str] = set()          # roots a thread is asking
+_ask_again: set[str] = set()        # and those asked for meanwhile
 
 
 def ask() -> None:
-    """Read the drives. The answer arrives through ``_signaller.measured``."""
-    _ask_again.set()
-    if _reading.acquire(blocking=False):
-        threading.Thread(target=_read, name="drive-space", daemon=True).start()
-
-
-def _read() -> None:
+    """Read the drives. The answers arrive through ``_signaller``."""
     from app.services import drives
-    try:
-        while _ask_again.is_set():
-            _ask_again.clear()
-            # A disc is always "full", and nothing on it can be cleaned.
-            _signaller.measured.emit(
-                [d for d in drives.list_drives() if d.kind != "Optical"])
-    except RuntimeError:            # the app is closing
-        pass
-    finally:
-        _reading.release()
-    if _ask_again.is_set():         # asked between the last check and the release
-        ask()
+    roots = drives.drive_roots()
+    _signaller.listed.emit(roots)
+    with _lock:
+        idle = [root for root in roots if root not in _reading]
+        _ask_again.update(_reading.intersection(roots))
+        _reading.update(idle)
+    for root in idle:
+        threading.Thread(target=_read, args=(root,), name="drive-space", daemon=True).start()
+
+
+def _read(root: str) -> None:
+    from app.services import drives
+    while True:
+        try:
+            found = drives.space_of(root)
+        except Exception:           # whatever it was, the drive is asked again
+            found = None
+        try:
+            _signaller.answered.emit(root, found)
+        except RuntimeError:        # the app is closing
+            pass
+        with _lock:
+            if root not in _ask_again:
+                _reading.discard(root)
+                return
+            _ask_again.discard(root)
 
 
 # ── Showing ──────────────────────────────────────────────────────
@@ -96,9 +107,7 @@ class _DriveCell(QWidget):
         lay.setSpacing(5)
         top = QHBoxLayout()
         top.setSpacing(8)
-        # A volume can be mounted in a folder; that path gives way, the number
-        # does not.
-        self._name = ElidedLabel(mode=Qt.ElideMiddle)
+        self._name = QLabel()
         self._name.setStyleSheet(f"{_MONO} font-size: 13px; font-weight: bold;")
         top.addWidget(self._name, 1)
         self._free = QLabel()
@@ -114,7 +123,7 @@ class _DriveCell(QWidget):
 
     def show_drive(self, drive):
         self._low = is_low(drive)
-        name = drive.mountpoint.rstrip("\\/") or drive.mountpoint
+        name = drive.mountpoint.rstrip("\\")
         free = tr("{free} free", free=_format_size(drive.free))
         used = tr("{used} used of {total}", used=_format_size(drive.used),
                   total=_format_size(drive.total))
@@ -128,13 +137,6 @@ class _DriveCell(QWidget):
     def restyle(self):
         color = f" color: {get_palette()['risk']};" if self._low else ""
         self._free.setStyleSheet(f"{_MONO} font-size: 13px;{color}")
-
-    def minimumSizeHint(self) -> QSize:
-        """The width at which nothing but a long folder name is shortened."""
-        hint = super().minimumSizeHint()
-        name = min(self._name.fontMetrics().horizontalAdvance(self._name.full_text()), 60)
-        hint.setWidth(max(hint.width(), name + 8 + self._free.sizeHint().width()))
-        return hint
 
 
 class _DriveGrid(QWidget):
@@ -208,10 +210,27 @@ class DriveSpacePanel(Panel):
         lay.addWidget(self._grid)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.hide()
-        _signaller.measured.connect(self.set_drives)
+        self._present: set[str] = set()
+        self._shown: list = []
+        _signaller.listed.connect(self._on_listed)
+        _signaller.answered.connect(self._on_answered)
         theme_signaller().theme_changed.connect(self._restyle)
 
+    def _on_listed(self, roots: list):
+        self._present = set(roots)
+        self.set_drives([d for d in self._shown if d.mountpoint in self._present])
+
+    def _on_answered(self, root: str, drive):
+        if root not in self._present:
+            return                  # unplugged while it was being asked
+        others = [d for d in self._shown if d.mountpoint != root]
+        self.set_drives(sorted(others + ([drive] if drive else []),
+                               key=lambda d: d.mountpoint))
+
     def set_drives(self, drives: list):
+        if drives == self._shown:
+            return
+        self._shown = list(drives)
         self._grid.set_drives(drives)
         self.setVisible(bool(drives))
 

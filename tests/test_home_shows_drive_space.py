@@ -1,6 +1,9 @@
 """Home shows free and used space for each drive, without ever waiting for one."""
+import ctypes
+import os
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QEvent
@@ -24,7 +27,7 @@ def drive(mount, total, free, kind="Fixed"):
 
 DRIVES = [drive("C:\\", 500, 200), drive("D:\\", 1000, 40)]
 MANY = [drive("C:\\", 1000, 222), drive("D:\\", 999, 333), drive("E:\\", 888, 444),
-        drive("F:\\Archive\\Everything from the old computer\\", 777, 66)]
+        drive("F:\\", 777, 66)]
 
 
 def _until(condition, seconds=5.0):
@@ -38,14 +41,20 @@ def _until(condition, seconds=5.0):
 
 
 @pytest.fixture
-def listed(monkeypatch):
-    """The drives this PC pretends to have; the reading itself is the real one."""
-    now = list(DRIVES)
-    monkeypatch.setattr(drives, "list_drives", lambda: list(now))
+def pc(monkeypatch):
+    """The drives this PC pretends to have, by letter. A value may be a function,
+    which then runs on the reading thread. The reading itself is the real one."""
+    now = {d.mountpoint: d for d in DRIVES}
+
+    def space_of(root):
+        found = now.get(root)
+        return found() if callable(found) else found
+
+    monkeypatch.setattr(drives, "drive_roots", lambda: list(now))
+    monkeypatch.setattr(drives, "space_of", space_of)
     monkeypatch.setattr(drive_space, "ask", _real_ask)
     yield now
-    assert drive_space._reading.acquire(timeout=5)
-    drive_space._reading.release()
+    assert _until(lambda: not drive_space._reading)
 
 
 @pytest.fixture
@@ -57,6 +66,18 @@ def home(qapp):
     screen.deleteLater()
 
 
+@pytest.fixture
+def answers():
+    """Every (root, answer) as it arrives."""
+    seen = []
+
+    def note(root, found):
+        seen.append((root, found))
+    drive_space._signaller.answered.connect(note)
+    yield seen
+    drive_space._signaller.answered.disconnect(note)
+
+
 def _texts(home):
     return [label.text() for label in home._drives.findChildren(QLabel)
             if not label.isHidden()]
@@ -66,12 +87,15 @@ def _cells(home):
     return home._drives._grid._cells
 
 
-def test_every_drive_is_listed_with_free_and_used_space(listed, home):
+def _names(home):
+    return [cell._name.text() for cell in _cells(home)]
+
+
+def test_every_drive_is_listed_with_free_and_used_space(pc, home):
     home.show()
-    assert _until(lambda: len(_cells(home)) == 2)
+    assert _until(lambda: _names(home) == ["C:", "D:"])
     texts = _texts(home)
     assert texts[0] == "DRIVES"
-    assert "C:" in texts and "D:" in texts
     assert f"{drive_space._format_size(200 * GB)} free" in texts
     assert (f"{drive_space._format_size(300 * GB)} used of "
             f"{drive_space._format_size(500 * GB)}") in texts
@@ -79,48 +103,161 @@ def test_every_drive_is_listed_with_free_and_used_space(listed, home):
     assert _cells(home)[0].accessibleName().startswith("C: 200")
 
 
-def test_there_is_no_empty_card(listed, home):
-    listed.clear()
-    seen = []
-    drive_space._signaller.measured.connect(seen.append)
-    try:
-        home.show()
-        assert home._drives.isHidden()              # before the first answer
-        assert _until(lambda: seen) and not any(seen)
-        assert home._drives.isHidden()              # and when there is none
-    finally:
-        drive_space._signaller.measured.disconnect(seen.append)
-
-
-def test_a_disc_is_not_a_full_drive(listed, home):
-    listed.append(drive("G:\\", 4, 0, kind="Optical"))
+def test_there_is_no_empty_card(pc, home, answers):
+    pc.update({"C:\\": None, "D:\\": None})
     home.show()
-    assert _until(lambda: _cells(home))
-    assert [c._name.full_text() for c in _cells(home)] == ["C:", "D:"]
+    assert home._drives.isHidden()                  # before the first answer
+    assert _until(lambda: len(answers) >= 2) and not any(found for _, found in answers)
+    assert home._drives.isHidden()                  # and when there is none
 
 
-def test_a_drive_that_does_not_answer_never_holds_the_window(listed, home, monkeypatch):
+def test_a_drive_that_hangs_holds_up_neither_the_window_nor_the_others(pc, home):
+    """A network drive out of reach takes up to a minute to say so."""
     answer, asked_on = threading.Event(), []
 
-    def slow():
+    def out_of_reach():
         asked_on.append(threading.current_thread())
         answer.wait(10)
-        return list(listed)
+        return drive("N:\\", 4000, 1000, kind="Network")
 
-    home._drives.set_drives([drive("C:\\", 500, 111)])
-    monkeypatch.setattr(drives, "list_drives", slow)
+    pc["N:\\"] = out_of_reach
     try:
         home.show()
+        assert _until(lambda: _names(home) == ["C:", "D:"])
+        pc["C:\\"] = drive("C:\\", 500, 111)
         for _ in range(5):                          # asked again while it waits
             drive_space.ask()
-        assert _until(lambda: asked_on)
+        assert _until(lambda: _cells(home)[0]._free.text().startswith("111"))
         assert asked_on[0] is not threading.main_thread()
         assert len(asked_on) == 1                   # threads do not pile up
-        assert _cells(home)[0]._free.text().startswith("111")   # the old answer stays
     finally:
         answer.set()
-    assert _until(lambda: len(_cells(home)) == 2)
-    assert _until(lambda: len(asked_on) == 2)       # the later calls got one of their own
+    assert _until(lambda: _names(home) == ["C:", "D:", "N:"])
+    assert _until(lambda: len(asked_on) == 2)       # the later calls got an answer too
+
+
+def test_an_answer_from_a_drive_that_is_gone_is_dropped(pc, home, answers):
+    answer = threading.Event()
+    pc["F:\\"] = lambda: answer.wait(10) and drive("F:\\", 900, 300, kind="Removable")
+    try:
+        home.show()
+        assert _until(lambda: _names(home) == ["C:", "D:"])
+        waiting = pc.pop("F:\\")
+        drive_space.ask()                           # unplugged meanwhile
+        assert waiting
+    finally:
+        answer.set()
+    assert _until(lambda: "F:\\" in dict(answers))
+    assert _names(home) == ["C:", "D:"]
+    # Not even until the next answer about it.
+    home._drives._on_answered("F:\\", drive("F:\\", 900, 300))
+    assert _names(home) == ["C:", "D:"]
+
+
+def test_drives_come_and_go(pc, home):
+    """A USB disk plugged in and pulled out, a card put in, a drive locked again."""
+    home.show()
+    assert _until(lambda: _names(home) == ["C:", "D:"])
+    for change, names in (({"F:\\": drive("F:\\", 900, 300, kind="Removable")}, ["C:", "D:", "F:"]),
+                          ({"E:\\": drive("E:\\", 64, 30, kind="Removable")}, ["C:", "D:", "E:", "F:"]),
+                          ({"E:\\": None}, ["C:", "D:", "F:"]),       # the card was taken out
+                          ({"D:\\": None}, ["C:", "F:"])):            # locked by BitLocker
+        pc.update(change)
+        drive_space.ask()
+        assert _until(lambda: _names(home) == names), names
+    del pc["F:\\"]
+    drive_space.ask()
+    assert _names(home) == ["C:"]                   # at once, without asking it
+
+
+def test_an_unexpected_error_does_not_end_the_reading(pc, home):
+    def broken():
+        raise ValueError("not a drive")
+    pc["D:\\"] = broken
+    home.show()
+    assert _until(lambda: _names(home) == ["C:"] and not drive_space._reading)
+    pc["D:\\"] = DRIVES[1]
+    drive_space.ask()
+    assert _until(lambda: _names(home) == ["C:", "D:"])
+
+
+# ── what Windows says about each kind of drive ───────────────────
+
+NOT_READY, LOCKED, NO_NETWORK_PATH, NO_NETWORK_NAME = 21, -2144272384, 53, 67
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    """Answer for GetDriveTypeW and for the question about free space."""
+    def pretend(drive_type, answer):
+        def usage(_root):
+            asked.append(drives_mode())
+            if isinstance(answer, int):
+                raise OSError(None, "Windows said no", "X:\\", answer)
+            return SimpleNamespace(total=answer[0], free=answer[1], used=answer[0] - answer[1])
+        asked = []
+        monkeypatch.setattr(drives, "_drive_type", lambda _root: drive_type)
+        monkeypatch.setattr(drives.shutil, "disk_usage", usage)
+        return asked
+
+    def drives_mode():
+        return ctypes.windll.kernel32.GetThreadErrorMode()
+
+    if os.name != "nt":
+        pytest.skip("asks Windows for the thread's error mode")
+    before = drives_mode()
+    yield pretend
+    ctypes.windll.kernel32.SetThreadErrorMode(before, None)
+
+
+@pytest.mark.parametrize("what,drive_type,error", [
+    ("an empty card reader", 2, NOT_READY),
+    ("a drive locked by BitLocker", 3, LOCKED),
+    ("a USB drive locked by BitLocker", 2, LOCKED),
+    ("a network drive whose server is off", 4, NO_NETWORK_PATH),
+    ("a network drive whose share is gone", 4, NO_NETWORK_NAME),
+    ("a drive that refuses", 3, 5),
+])
+def test_a_drive_without_an_answer_is_left_out(windows, what, drive_type, error):
+    asked = windows(drive_type, error)
+    assert drives.space_of("X:\\") is None, what
+    assert len(asked) == 1
+    assert asked[0] & 1                             # and Windows shows no box about it
+
+
+@pytest.mark.parametrize("drive_type,kind", [
+    (2, "Removable"), (3, "Fixed"), (4, "Network"), (6, "RAM disk")])
+def test_a_connected_drive_is_shown_whatever_its_kind(windows, drive_type, kind):
+    windows(drive_type, (900 * GB, 300 * GB))
+    found = drives.space_of("X:\\")
+    assert (found.kind, found.total, found.used, found.free) == (
+        kind, 900 * GB, 600 * GB, 300 * GB)
+
+
+@pytest.mark.parametrize("root,drive_type", [
+    ("X:\\", 0), ("X:\\", 1), ("X:\\", 5), ("A:\\", 2), ("B:\\", 2)])
+def test_discs_floppies_and_letters_without_a_drive_are_not_asked(windows, root, drive_type):
+    asked = windows(drive_type, (4 * GB, 0))
+    assert drives.space_of(root) is None and not asked
+
+
+def test_a_quota_on_a_share_never_shows_less_than_nothing_used(windows):
+    """The total is then the user's own, and the free space the whole server's."""
+    windows(4, (100 * GB, 4000 * GB))
+    found = drives.space_of("X:\\")
+    assert (found.total, found.used, found.free) == (100 * GB, 0, 100 * GB)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="asks Windows")
+def test_windows_itself_is_asked_the_right_way():
+    """The real calls, on the drive the tests run from and on a letter not in use."""
+    here = os.path.splitdrive(os.path.abspath(__file__))[0].upper() + "\\"
+    roots = drives.drive_roots()
+    assert roots == os.listdrives()
+    found = drives.space_of(here)
+    assert found.total > 0 and found.used + found.free == found.total
+    unused = next(f"{c}:\\" for c in "ZYXWVUTSRQPO" if f"{c}:\\" not in roots)
+    assert drives.space_of(unused) is None
 
 
 def test_it_is_read_again_when_the_user_comes_back(home, monkeypatch):
@@ -156,15 +293,20 @@ def test_the_card_survives_a_rebuild_and_follows_unplugging(home):
     cells = list(_cells(home))
     home.refresh()
     assert _cells(home) == cells and not home._drives.isHidden()
+    home._drives._grid.set_drives, before = None, home._drives._grid.set_drives
+    home._drives.set_drives(list(DRIVES))           # nothing new, nothing done
+    home._drives._grid.set_drives = before
     home._drives.set_drives(DRIVES[:1])
-    assert [c._name.full_text() for c in _cells(home)] == ["C:"]
+    assert _names(home) == ["C:"]
     assert cells[1].isHidden()
 
 
 def test_a_drive_plugged_in_joins_the_same_column(qapp):
     card = drive_space.DriveSpacePanel()
+    card.set_drives(MANY[:3])
+    narrow = card.minimumSizeHint().width()         # whatever font the tests have
     card.set_drives(MANY[:1])
-    card.resize(360, 400)
+    card.resize(narrow, 400)
     card.show()
     try:
         card.set_drives(MANY[:3])
@@ -208,7 +350,10 @@ def test_nothing_is_cut_off_at_any_width(qapp, language):
     try:
         card.set_drives(MANY)
         columns = []
-        for width in (1400, 860, 640, 360, 1400):
+        qapp.processEvents()
+        window.show()
+        narrow = card.minimumSizeHint().width()
+        for width in (1400, 860, 640, narrow, 1400):
             window.resize(width, 800)
             window.show()
             for _ in range(4):
@@ -218,11 +363,9 @@ def test_nothing_is_cut_off_at_any_width(qapp, language):
             cells = card._grid._cells
             for cell in cells:
                 assert cell.mapTo(card, cell.rect().bottomRight()).y() <= card.height()
-                for label in (cell._free, cell._used):
+                for label in (cell._name, cell._free, cell._used):
                     assert label.width() >= label.sizeHint().width(), (width, label.text())
                     assert label.height() >= label.fontMetrics().height()
-            for cell in cells[:3]:
-                assert cell._name.text() == cell._name.full_text()
             used = max(c.mapTo(card, c.rect().topRight()).x() for c in cells)
             assert used >= width - 20               # no empty columns beside them
         assert columns[0] == columns[-1] == 4 and columns[3] == 1

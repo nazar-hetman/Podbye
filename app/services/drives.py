@@ -131,7 +131,54 @@ def list_drives() -> list[DriveInfo]:
 # ── drives that are only read in full when asked ──────────────────
 
 _REMOVABLE, _FIXED, _REMOTE, _OPTICAL = 2, 3, 4, 5      # GetDriveTypeW
+_KIND = {_REMOVABLE: "Removable", _FIXED: "Fixed", _REMOTE: "Network", 6: "RAM disk"}
 _BUS_KIND = {4: "usb", 7: "usb", 9: "network", 12: "card", 13: "card"}
+
+
+def drive_roots() -> list[str]:
+    """The root of every drive letter in use. Asks none of the drives anything,
+    so it cannot be held up by one."""
+    try:
+        import ctypes
+        letters = ctypes.windll.kernel32.GetLogicalDrives()
+    except (AttributeError, OSError):
+        return []
+    return [f"{chr(65 + i)}:\\" for i in range(26) if letters >> i & 1]
+
+
+def _drive_type(root: str) -> int:
+    import ctypes
+    return ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root))
+
+
+def _no_message_boxes() -> None:
+    """Windows may answer a question about an empty card reader with "There is
+    no disk in the drive", in a box of its own. On this thread it gets an error."""
+    import ctypes
+    ctypes.windll.kernel32.SetThreadErrorMode(0x8001, None)
+
+
+def space_of(root: str) -> DriveInfo | None:
+    """Free and used space of the drive at *root*. Can take as long as the drive
+    does, and for a network drive that is gone up to a minute: not for the UI thread.
+
+    None when there is nothing to tell: no card in the reader, a drive that
+    BitLocker keeps locked, a network drive out of reach, a disc (always full).
+    """
+    try:
+        _no_message_boxes()
+        kind = _KIND.get(_drive_type(root))
+    except (AttributeError, OSError):
+        return None
+    if kind is None or (kind == "Removable" and root[:1].upper() in "AB"):
+        return None                                     # A: and B: are floppy drives
+    total, _used, free = disk_usage(root)
+    if not total:
+        return None
+    # With a quota the total is this user's and the free space everybody's.
+    free = min(free, total)
+    return DriveInfo(mountpoint=root, device=root, fstype="", kind=kind,
+                     total=total, used=total - free, free=free)
 
 
 def confirmed_volume(path: str) -> str:

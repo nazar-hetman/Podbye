@@ -92,11 +92,15 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
 
 ### New features, after the fixes above
 
-9. **Drive space on Home. Done.** A card at the top shows free and used space for
-   each drive, and marks one with less than a tenth free. It is read off the
-   window's thread, when Home opens, when the user returns to Podbye and when the
-   Recycle Bin was emptied. Mapped network drives are not listed.
-   Still to do: new Home pictures for the README, once item 10 is done too.
+9. **Drive space on Home. Done, needs real-world check.** A card at the top shows
+   free and used space for each drive, and marks one with less than a tenth free. It
+   is read when Home opens, when the user returns to Podbye and when the Recycle Bin
+   was emptied. Each drive is asked on a thread of its own, so one that hangs delays
+   neither the window nor the others. An empty card reader, a drive locked by
+   BitLocker, a network drive out of reach and discs are left out.
+   Still to do: try it in the built app. Network drives, card readers and BitLocker
+   were only tested with imitated answers from Windows. Then new Home pictures for
+   the README, once item 10 is done too.
    Test: `tests/test_home_shows_drive_space.py`.
 10. **What grew since the last scan.** Scans are saved but never compared. Show
     which folders got larger, and by how much, between two scans of the same
