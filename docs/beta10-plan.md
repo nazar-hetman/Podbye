@@ -46,9 +46,9 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
    `VCRUNTIME140*.dll` and `mfc140u.dll`. The copyright holder approved the wording.
    It is in `THIRD-PARTY-NOTICES.md`, linked from `README.md`; `LICENSE` is
    unchanged.
-6. **README pictures.** They are still from beta.7. New pictures with made-up
-   data exist for Findings and Startups. Home, Analyze, History and Quick Cleanup
-   still need new ones, and so do the Ukrainian versions.
+6. **README pictures. Done.** Home, Findings, Analyze, History, Quick Cleanup and
+   Startups are new, and so are the four Ukrainian ones. All of them show made-up
+   data; the old Home, Analyze and History pictures showed a real session.
 7. **Work from `wip/after-beta-9`.** Review it and bring it to `dev` as separate
    commits, each with its tests: a warning when a scan can't be saved, faster
    saving, reasons in the user's language, Podbye's rating in AI prompts, and
@@ -99,6 +99,9 @@ Not picked yet, in suggested order.
 - **Left over:** after a restart, Findings doesn't open the last scan by itself.
 - **Left over:** Quick Cleanup counts folders in its summary and files in its
   rows, so the two numbers differ.
+- **Left over:** History says "Today" for anything less than 24 hours old, so a
+  scan from yesterday afternoon still reads "Today 14:20" after midnight. It
+  should go by the calendar day.
 - **Left over:** sidebar buttons and drop-downs have no name for screen readers.
 
 ### Work waiting on a local branch

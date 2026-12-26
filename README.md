@@ -65,9 +65,11 @@ Podbye includes four visual themes (Forest, Amber, Black and Paper) and six inte
 
 ## Screenshots
 
-The animation at the top shows beta.9. The pictures below are from beta.7, and some screens look different now: Home, Analyze and History show a real session. Quick Cleanup and Startups use sample data. See the [Findings screenshot](docs/screenshots/uk/findings.png) and [other Ukrainian screenshots](docs/screenshots/uk).
+The animation at the top shows beta.9. The pictures below come from the beta.10 development version and show sample data only: the programs, files and sizes are made up. There are also [Ukrainian screenshots](docs/screenshots/uk).
 
 ![Home dashboard with storage totals, a risk breakdown and a completed Adaptive scan](docs/screenshots/en/home.png)
+
+![Findings with a rating for every item and the parts of the selected one](docs/screenshots/en/findings.png)
 
 | Analyze · Forest | History · Forest |
 | --- | --- |
@@ -75,7 +77,7 @@ The animation at the top shows beta.9. The pictures below are from beta.7, and s
 
 | Quick Cleanup · Amber | Startups · Paper |
 | --- | --- |
-| ![Quick Cleanup with temporary files and browser cache candidates before confirmation](docs/screenshots/en/quick-cleanup.png) | ![Startups showing sample Windows startup entries, risk indicators and an entry inspector](docs/screenshots/en/startups.png) |
+| ![Quick Cleanup with temporary files and browser cache candidates before confirmation](docs/screenshots/en/quick-cleanup.png) | ![Startups with a rating for every entry and an AI explanation of the selected one](docs/screenshots/en/startups.png) |
 
 
 ## What to expect from the beta
