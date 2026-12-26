@@ -33,29 +33,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Two jobs, one suite. Every test carries the "qt" marker or does not - the
+  # Three jobs, one suite. Every test carries the "qt" marker or does not - the
   # marker is applied from each module's imports by tests/conftest.py, so the
   # two selections are exact complements and nothing can fall between them.
   #
   # Split because a single interpreter running every widget test exhausts
   # Windows GDI handles and dies with an access violation part-way through.
-  # The Qt job also uses fresh processes for batches of 50 collected tests;
+  # The Qt tests also use fresh processes for batches of 50 collected tests;
   # separating the logic tests alone still crashed during a full Qt run.
   # Every selected node runs exactly once and any failed/crashed batch fails
   # the job. The logic job remains one process.
   #
-  # Neither job may be skipped or allowed to fail. If one crashes the run is
+  # The Qt batches are shared between two jobs only to finish sooner: each takes
+  # every other batch (tools/check_test_split.py).
+  #
+  # No job may be skipped or allowed to fail. If one crashes the run is
   # red, exactly as before.
   test:
     runs-on: windows-latest
     strategy:
-      # Both jobs always run: the other half's result is still worth having
+      # All jobs always run: the others' result is still worth having
       # when one goes red.
       fail-fast: false
       matrix:
         include:
-          - name: qt
+          - name: qt 1
             selection: "qt"
+            share: "--part 1"
+          - name: qt 2
+            selection: "qt"
+            share: "--part 2"
           - name: logic
             selection: "not qt"
 
@@ -85,7 +92,7 @@ jobs:
       # No display on a runner. Qt needs to be told, or every widget test
       # dies on "could not connect to display" rather than on its assertion.
       - name: Run tests
-        run: python tools/run_tests.py --selection "${{ matrix.selection }}"
+        run: python tools/run_tests.py --selection "${{ matrix.selection }}" ${{ matrix.share }}
         env:
           QT_QPA_PLATFORM: offscreen
           PODBYE_DISPOSABLE_TESTS: "1"  # ephemeral windows-latest runner only

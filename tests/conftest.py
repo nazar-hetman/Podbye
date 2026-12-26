@@ -416,7 +416,7 @@ def _shared_panel():
         app.processEvents()
 
 # ── Qt / pure split ───────────────────────────────────────────────
-# CI runs this suite as two jobs, "-m qt" and "-m 'not qt'", so that widget
+# CI runs this suite as two selections, "-m qt" and "-m 'not qt'", so that widget
 # tests do not accumulate in the same interpreter as everything else.
 #
 # The reason is in _drain_deferred_deletes above: past several hundred

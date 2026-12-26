@@ -83,10 +83,10 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
      context. No dates: models read them as proof of use. In a small trial with made-up
      items a rating that was too low did not make the model advise removal.
      Test: `tests/test_ai_prompts_carry_podbyes_own_verdict.py`.
-8. **Qt tests in two parallel CI jobs.** Small. Split the Qt selection in two so
-   both halves run side by side. No test may be dropped: the check that the
-   selections add up to the whole suite has to cover both halves, and so do the
-   counts of destructive tests.
+8. **Qt tests in two parallel CI jobs. Done**, time on GitHub still to be measured.
+   The two jobs take every other batch of 50. `tools/check_test_split.py` fails when
+   the jobs together do not run every test exactly once, and each job reports its own
+   destructive tests.
 
 ### New features, after the fixes above
 

@@ -319,6 +319,27 @@ def test_ci_cannot_drop_the_destructive_tests_unnoticed():
     assert "PODBYE_DISPOSABLE_TESTS:" not in _read(".woodpecker.yaml")
 
 
+def test_the_qt_jobs_together_run_every_qt_test_once(monkeypatch):
+    """A test in no job is not reported as skipped. It just never runs."""
+    monkeypatch.syspath_prepend(os.path.join(ROOT, "tools"))
+    from check_test_split import QT_BATCH, QT_JOBS, qt_batches
+    for count in (0, 1, QT_BATCH, QT_BATCH + 1, 3419):
+        nodes = [f"tests/test_x.py::test_{n}" for n in range(count)]
+        jobs = [[node for batch in qt_batches(set(nodes), part) for node in batch]
+                for part in range(1, QT_JOBS + 1)]
+        assert sorted(sum(jobs, [])) == sorted(nodes)
+        assert [node for batch in qt_batches(nodes) for node in batch] == sorted(nodes)
+    assert all(len(batch) <= QT_BATCH for batch in qt_batches(nodes))
+
+    matrix = _read(".github/workflows/tests.yml")
+    matrix = matrix[matrix.index("        include:\n"):matrix.index("    name: tests (")]
+    entries = [e for e in matrix.split("          - name: ")[1:]]
+    parts = [m.group(1) for e in entries if (m := re.search(r'share: "--part (\d+)"', e))]
+    assert parts == [str(n) for n in range(1, QT_JOBS + 1)]
+    assert [re.search(r'selection: "([^"]+)"', e).group(1) for e in entries] == (
+        ["qt"] * QT_JOBS + ["not qt"])
+
+
 def test_the_run_says_how_each_destructive_test_ended(tmp_path):
     """All passed, or all left out, read the same in the log of a green job."""
     (tmp_path / "test_some.py").write_text("""
