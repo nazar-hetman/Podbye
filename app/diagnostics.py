@@ -27,6 +27,9 @@ here too, as ``=== WARNING`` entries: at most MAX_WARNINGS a run, and the same
 message at most REPEATS times. A run with warnings but no error keeps its log,
 but such logs never push out a crash: at most WARNING_KEEP of them stay, and
 only in room the error logs leave.
+
+A scan leaves a ``=== SCAN`` entry with its peak memory (see scan_memory.py).
+The newest SCAN_KEEP logs with one stay as well, in the room that is left then.
 """
 from __future__ import annotations
 
@@ -43,6 +46,7 @@ from pathlib import Path
 
 KEEP = 5
 WARNING_KEEP = 2
+SCAN_KEEP = 2
 MAX_BYTES = 256 * 1024
 MAX_WARNINGS = 50
 REPEATS = 3
@@ -50,6 +54,7 @@ _PREFIX = "podbye-"
 _SUFFIX = ".log"
 _ERROR_HEADER = "\n=== ERROR "
 _WARNING_HEADER = "\n=== WARNING "
+_SCAN_HEADER = "\n=== SCAN "
 _CLEAN_EXIT = "=== exited normally"
 
 _SECRET = re.compile(
@@ -81,7 +86,8 @@ def redact(text: str) -> str:
 
 
 def _kind(path: Path, size: int) -> str:
-    """"error" (a crash or an error), "warning" (handled problems only) or ""."""
+    """"error" (a crash or an error), "warning" (handled problems only),
+    "scan" (nothing but how a scan went) or ""."""
     if size == 0:
         return ""
     try:
@@ -90,7 +96,9 @@ def _kind(path: Path, size: int) -> str:
         return "error"
     if _ERROR_HEADER in text or not text.rstrip().endswith(_CLEAN_EXIT):
         return "error"
-    return "warning" if _WARNING_HEADER in text else ""
+    if _WARNING_HEADER in text:
+        return "warning"
+    return "scan" if _SCAN_HEADER in text else ""
 
 
 def _uneventful(path: Path, size: int) -> bool:
@@ -102,9 +110,9 @@ def _prune(directory: Path, keep: int) -> None:
     """Remove uneventful logs of earlier runs and all but the newest *keep* others.
 
     Logs with errors come first; logs with only warnings fill what room is
-    left, at most WARNING_KEEP of them.
+    left, at most WARNING_KEEP of them, and then those with only a scan.
     """
-    errors, warnings = [], []
+    errors, warnings, scans = [], [], []
     for path in directory.glob(f"{_PREFIX}*{_SUFFIX}"):
         try:
             info = path.stat()
@@ -117,13 +125,14 @@ def _prune(directory: Path, keep: int) -> None:
             except OSError:
                 pass
             continue
-        (errors if kind == "error" else warnings).append((info.st_mtime, path))
-    errors.sort(reverse=True)
-    warnings.sort(reverse=True)
+        {"error": errors, "warning": warnings, "scan": scans}[kind].append((info.st_mtime, path))
+    for logs in (errors, warnings, scans):
+        logs.sort(reverse=True)
     keep = max(0, keep)
     kept_errors = errors[:keep]
-    room = min(WARNING_KEEP, keep - len(kept_errors))
-    doomed = errors[keep:] + warnings[max(0, room):]
+    kept_warnings = warnings[:min(WARNING_KEEP, keep - len(kept_errors))]
+    room = min(SCAN_KEEP, keep - len(kept_errors) - len(kept_warnings))
+    doomed = errors[keep:] + warnings[len(kept_warnings):] + scans[room:]
     for _mtime, path in doomed:
         try:
             path.unlink()
@@ -155,6 +164,16 @@ def record_exception(exc_type, exc, tb, where: str = "") -> None:
     header = (f"{_ERROR_HEADER}{time.strftime('%Y-%m-%d %H:%M:%S')} Podbye {__version__}"
               f"{' — ' + where if where else ''}\n")
     _write(header + redact("".join(lines)))
+
+
+def is_recording() -> bool:
+    return _state.get("file") is not None
+
+
+def record_scan(text: str) -> None:
+    """Append how a scan went: numbers only, never what was scanned."""
+    from app.version import __version__
+    _write(f"{_SCAN_HEADER}{time.strftime('%Y-%m-%d %H:%M:%S')} Podbye {__version__}\n{text}\n")
 
 
 class _WarningHandler(logging.Handler):

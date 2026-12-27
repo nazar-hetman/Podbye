@@ -41,7 +41,10 @@ trust it, but 1.0 doesn't depend on it.
    while the files are grouped. For 5.4 million files that means a peak of about
    5.2 GB instead of 7.4 GB (worked out, not measured). The results are
    identical.
-   Still to do: measure it in the built app on a real all-drives scan.
+   Still to do: measure it in the built app on a real all-drives scan. Every scan now
+   writes its peak memory, in total and by stage, to the diagnostics log in
+   `%LOCALAPPDATA%\Podbye\diagnostics`, under `=== SCAN`. The two newest logs with
+   only that are kept. Test: `tests/test_a_scan_logs_its_peak_memory.py`.
    Test: `tests/test_memory_of_a_large_scan.py`.
    A second step would have to change how a file is stored: its name is held next
    to the path that ends in it, and six AI fields are kept for every file although

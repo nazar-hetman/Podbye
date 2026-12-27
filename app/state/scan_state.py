@@ -19,6 +19,7 @@ from typing import NamedTuple
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 
 from app.services import gc_pause
+from app.services.scan_memory import ScanMemory
 from app.models.finding import Finding, _format_size
 from app.models.ai_answers import DETAILED, saved_detail
 from app.models.item_key import item_key
@@ -448,6 +449,7 @@ class ScanState(QObject):
         self._autosave.setInterval(_AUTOSAVE_MS)
         self._autosave.setSingleShot(False)
         self._autosave.timeout.connect(self._autosave_session)
+        self._memory = ScanMemory(self)
         
         # Connect internal signal for thread-safe entity results delivery
         # QueuedConnection ensures handler runs on main thread even when emitted from worker
@@ -1034,6 +1036,7 @@ class ScanState(QObject):
             self._current_phase = "filesystem"
             self._throttle.start()
             self._autosave.start()
+            self._memory.started(self._current_phase)
             with self._save_lock:
                 self._save_failures_announced.clear()   # a continued scan may warn again
             self.scan_started.emit(target)
@@ -1123,6 +1126,7 @@ class ScanState(QObject):
         
         if was_running or was_detecting:
             self._set_phase("stopped", "analysis stopped by user")
+        self._memory.ended("stopped", len(self._findings))     # while files were compared or explained
         self.log_line.emit("[scan] stopped · partial results preserved")
 
     # ── Data ingestion ───────────────────────────────────────
@@ -1447,6 +1451,9 @@ class ScanState(QObject):
         self._current_phase = phase
         if phase in ("complete", "stopped", "error"):
             gc_pause.scan_ended(len(self._findings) > _LARGE_SCAN_THRESHOLD)
+            self._memory.ended(phase, len(self._findings))
+        else:
+            self._memory.stage(phase)
         self.scan_phase_changed.emit(phase, message)
         if message:
             self.log_line.emit(f"[scan] {phase}: {message}")
