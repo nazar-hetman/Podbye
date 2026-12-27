@@ -113,15 +113,15 @@ from app.widgets.controls import ElidedLabel, style_container
 def _format_when(ts: float) -> str:
     if not ts:
         return "—"
-    now = time.time()
-    days_ago = (now - ts) / 86400
     dt = datetime.datetime.fromtimestamp(ts)
+    # Calendar days: just after midnight, this afternoon's scan is yesterday's.
+    days_ago = (datetime.datetime.fromtimestamp(time.time()).date() - dt.date()).days
     if days_ago < 1:
         return tr("Today {time}", time=dt.strftime('%H:%M'))
     if days_ago < 2:
         return tr("Yesterday {time}", time=dt.strftime('%H:%M'))
     if days_ago < 7:
-        return tr("{n}d ago", n=int(days_ago))
+        return tr("{n}d ago", n=days_ago)
     return dt.strftime("%Y-%m-%d")
 
 

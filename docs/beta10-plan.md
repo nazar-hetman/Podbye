@@ -173,9 +173,9 @@ Not picked yet, in suggested order.
 - **Left over:** after a restart, Findings doesn't open the last scan by itself.
 - **Left over:** Quick Cleanup counts folders in its summary and files in its
   rows, so the two numbers differ.
-- **Small fix:** History says "Today" for anything less than 24 hours old, so a
-  scan from yesterday afternoon still reads "Today 14:20" after midnight. Use the
-  calendar day, not 24 hours.
+- **"Today" in History. Done.** It said "Today" for anything less than 24 hours old, so
+  a scan from yesterday afternoon still read "Today 14:20" after midnight. It now goes
+  by the calendar day. Test: `tests/test_history_says_today_by_the_calendar.py`.
 - **Left over:** sidebar buttons and drop-downs have no name for screen readers.
 
 ### Work waiting on a local branch
