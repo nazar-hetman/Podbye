@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 
@@ -248,6 +249,14 @@ class _Cleaned:
                 return True
             path = path.rpartition("/")[0]
         return False
+
+
+class _Receipt(NamedTuple):
+    """A cleaned file of which only the path and the size are known."""
+
+    path: str
+    size_bytes: int
+    is_dir: bool = False
 
 
 @dataclass
@@ -661,13 +670,19 @@ class ScanState(QObject):
         moved_bytes = {normalized(p): size for p, size in (bytes_by_path or {}).items()}
         had_findings = bool(self._findings)
         removed_findings, findings_by_path = prepared.removed, prepared.by_path
-        # Each folder above a removed finding -> what was removed below it.
-        below: dict[str, list] = {}
-        for f in removed_findings:
+        gone = removed_findings
+        if not had_findings:
+            # A large scan is reopened without its files. What the cleanup
+            # recorded about each stands in for them.
+            gone = [_Receipt(path, size) for path, size in moved_bytes.items() if path in norm]
+        # Each folder with a row -> what was removed below it.
+        below: dict[str, list] = {normalized(e.path): [] for e in self._entities}
+        for f in gone:
             path = normalized(f.path)
             above = path
             while above := above.rpartition("/")[0]:
-                below.setdefault(above, []).append((path, f))
+                if above in below:
+                    below[above].append((path, f))
         before = len(self._entities)
         kept: list = []
         for e in self._entities:
@@ -719,12 +734,15 @@ class ScanState(QObject):
                     # its own row, in its category total and in the donut —
                     # until the next scan. Measured rather than scaled: the
                     # files that went are not necessarily the average ones.
+                    removed_members = [normalized(p) for p in rfp if cleaned(p)]
+                    receipts = all(p in moved_bytes for p in removed_members)
                     if all(normalized(p) in findings_by_path for p in remaining):
                         measured = sum(findings_by_path[normalized(p)].size_bytes for p in remaining)
+                    elif receipts and not had_findings:
+                        measured = None         # reopened: nothing to read the disk for
                     else:
                         measured = _measure_paths(remaining)
-                    removed_members = [normalized(p) for p in rfp if cleaned(p)]
-                    if measured is None and all(p in moved_bytes for p in removed_members):
+                    if measured is None and receipts:
                         measured = max(0, e.size_bytes - sum(moved_bytes[p] for p in removed_members))
                     if measured is not None:
                         e.size_bytes = measured
@@ -2194,6 +2212,11 @@ class ScanState(QObject):
             for risk, count in (data.get("risk_totals") or {}).items():
                 if isinstance(count, (int, float)):
                     self._risk_counts[risk] = int(count)
+
+        # What was cleaned up since is not in the saved file. Before anything is
+        # shown, and before a resumed scan counts what it starts from.
+        if cleaned := data.get("cleaned"):
+            self.remove_entities_by_path(set(cleaned), bytes_by_path=cleaned)
 
         # Record baseline so a continuation scan can detect "no new files"
         # and skip redundant entity re-detection (see set_running / _reuse_restored_entities).

@@ -132,9 +132,13 @@ Not picked yet, in suggested order.
 
 ### Could lose or misreport something
 
-- **Left over: old sizes after a restart.** A cleaned folder shows its old size
-  again after Podbye restarts, and stays in the list as "0 B" before that.
-  Acting on it is safe, because the disk is checked again.
+- **Old sizes after a restart. Done.** A scan is saved once, when it completes, and
+  a cleanup only corrected the rows in memory. Recycling takes the files and leaves
+  the folder, so after a restart the folder was found and shown with its old size.
+  The cleanup's record is now applied each time the scan is opened. A file restored
+  from the Recycle Bin counts again. This also corrects earlier cleanups.
+  Test: `tests/test_a_cleaned_folder_keeps_its_new_size.py`.
+- **Left over:** an emptied folder stays in the list as "0 B".
 - **Left over: folders refused as "changed".** One real cleanup left seven cache
   folders of Steam in place. Their dates were older than the
   scan and the same check passes now. The reason is unknown.

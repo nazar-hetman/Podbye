@@ -505,7 +505,7 @@ def _load_session_file(path: Path) -> dict | None:
 
 def load_session() -> dict | None:
     """Load last_run.json. Returns dict or None if missing/corrupt."""
-    return _with_later_results(_load_session_file(_last_run_path()))
+    return _as_it_is_now(_load_session_file(_last_run_path()))
 
 
 def save_later_results(session_id: str, answers: list[dict], groups: list[dict] | None,
@@ -526,6 +526,16 @@ def save_later_results(session_id: str, answers: list[dict], groups: list[dict] 
         if summary.get("session_id") == session_id and any(
                 summary.get(name) != value for name, value in fields.items()):
             _save_last_run_summary({**summary, **fields})
+
+
+def _as_it_is_now(data: dict | None) -> dict | None:
+    """*data*, a saved scan, with what was learned and what was cleaned since."""
+    data = _with_later_results(data)
+    if data:
+        from app.state.cleaned_since import cleaned_since
+        data["cleaned"] = cleaned_since(
+            data.get("session_id", ""), data.get("results_at") or data.get("last_update") or 0)
+    return data
 
 
 def _with_later_results(data: dict | None) -> dict | None:
@@ -1180,7 +1190,7 @@ def cleanup_totals(records: list[dict] | None = None) -> dict:
 
 def load_session_by_id(session_id: str) -> dict | None:
     """Load full session data by id. Returns None if missing/corrupt."""
-    return _with_later_results(_load_session_file(_session_file_path(session_id)))
+    return _as_it_is_now(_load_session_file(_session_file_path(session_id)))
 
 
 def build_snapshot(
