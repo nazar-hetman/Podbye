@@ -67,7 +67,7 @@ Podbye includes four visual themes (Forest, Amber, Black and Paper) and six inte
 
 The animation at the top shows beta.9. The pictures below come from the beta.10 development version and show sample data only: the programs, files and sizes are made up. There are also [Ukrainian screenshots](docs/screenshots/uk).
 
-![Home dashboard with storage totals, a risk breakdown and a completed Adaptive scan](docs/screenshots/en/home.png)
+![Home dashboard with the free space of each drive, the folders that grew since the last scan, storage totals and a completed Adaptive scan](docs/screenshots/en/home.png)
 
 ![Findings with a rating for every item and the parts of the selected one](docs/screenshots/en/findings.png)
 

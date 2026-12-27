@@ -67,7 +67,8 @@ trust it, but 1.0 doesn't depend on it.
    unchanged.
 6. **README pictures. Done.** Home, Findings, Analyze, History, Quick Cleanup and
    Startups are new, and so are the four Ukrainian ones. All of them show made-up
-   data; the old Home, Analyze and History pictures showed a real session.
+   data; the old Home, Analyze and History pictures showed a real session. Home was
+   drawn again with the cards from items 9 and 10.
 7. **Work from `wip/after-beta-9`.** Review it and bring it to `dev` as separate
    commits, each with its tests: a warning when a scan can't be saved, faster
    saving, reasons in the user's language, Podbye's rating in AI prompts, and
@@ -122,8 +123,7 @@ trust it, but 1.0 doesn't depend on it.
    neither the window nor the others. An empty card reader, a drive locked by
    BitLocker, a network drive out of reach and discs are left out.
    Still to do: try it in the built app. Network drives, card readers and BitLocker
-   were only tested with imitated answers from Windows. Then new Home pictures for
-   the README, once item 10 is done too.
+   were only tested with imitated answers from Windows.
    Test: `tests/test_home_shows_drive_space.py`.
 10. **What grew since the last scan. Done, needs real-world check.** A card on Home
     names up to five folders that grew by 50 MB or more between the last scan and the
