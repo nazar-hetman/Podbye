@@ -125,9 +125,14 @@ trust it, but 1.0 doesn't depend on it.
    were only tested with imitated answers from Windows. Then new Home pictures for
    the README, once item 10 is done too.
    Test: `tests/test_home_shows_drive_space.py`.
-10. **What grew since the last scan.** Scans are saved but never compared. Show
-    which folders got larger, and by how much, between two scans of the same
-    place.
+10. **What grew since the last scan. Done, needs real-world check.** A card on Home
+    names up to five folders that grew by 50 MB or more between the last scan and the
+    one before of the same place, and opens each in Findings. A folder counts with
+    everything in it, and growth is named once, at the innermost folder that explains
+    it. If "All drives" had other drives the time before, only the ones in both scans
+    are compared. Reading two all-drives scans takes 0.5 s off the window's thread.
+    Still to do: look at it in the built app after a real scan.
+    Test: `tests/test_home_shows_what_grew.py`.
 
 ## Left over from beta.9
 

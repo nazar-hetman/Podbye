@@ -1792,5 +1792,9 @@
   " · {age} old": " · seit {age} unverändert",
   "DRIVES": "LAUFWERKE",
   "{free} free": "{free} frei",
-  "{used} used of {total}": "{used} von {total} belegt"
+  "{used} used of {total}": "{used} von {total} belegt",
+  "GREW SINCE THE LAST SCAN": "GEWACHSEN SEIT DER LETZTEN ANALYSE",
+  "No folder grew by {size} or more.": "Kein Ordner ist um {size} oder mehr gewachsen.",
+  "new": "neu",
+  "Show": "Anzeigen"
 }

@@ -198,6 +198,16 @@ def _home_does_not_read_this_machines_drives(monkeypatch):
     monkeypatch.setattr(drive_space, "ask", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _home_does_not_compare_scans(monkeypatch):
+    """Home compares the last two scans, read on a thread as well.
+
+    tests/test_home_shows_what_grew.py asks for real.
+    """
+    from app.widgets import growth_card
+    monkeypatch.setattr(growth_card, "ask", lambda _session_id: None)
+
+
 def _local_ai_ports():
     from urllib.parse import urlsplit
     from app.services.ollama_client import LOCAL_CANDIDATE_ENDPOINTS

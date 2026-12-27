@@ -2064,5 +2064,9 @@
   " · {age} old": " · без змін {age}",
   "DRIVES": "ДИСКИ",
   "{free} free": "вільно {free}",
-  "{used} used of {total}": "зайнято {used} з {total}"
+  "{used} used of {total}": "зайнято {used} з {total}",
+  "GREW SINCE THE LAST SCAN": "ЗРОСЛО З ОСТАННЬОГО СКАНУВАННЯ",
+  "No folder grew by {size} or more.": "Жодна тека не зросла на {size} або більше.",
+  "new": "нова",
+  "Show": "Показати"
 }

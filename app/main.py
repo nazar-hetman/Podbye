@@ -315,6 +315,7 @@ class PodbyeWindow(QMainWindow):
         home.start_new_requested.connect(self._on_start_new_requested)
         home.stop_requested.connect(self._on_stop_from_home)
         home.open_findings_requested.connect(self._on_open_findings_requested)
+        home.open_folder_requested.connect(self._on_open_folder_requested)
 
         quick_cleanup.navigate_to.connect(self._navigate)
         findings.navigate_to_analyze.connect(lambda: self._navigate("Analyze"))
@@ -766,10 +767,15 @@ class PodbyeWindow(QMainWindow):
         if analyze and target and hasattr(analyze, "set_target"):
             analyze.set_target(target)
 
-    def _on_open_findings_requested(self, session_data: dict):
+    def _on_open_folder_requested(self, session_data: dict, path: str):
+        """The same, with the folder at *path* opened."""
+        if self._on_open_findings_requested(session_data):
+            self._screens["Findings"].open_path(path)
+
+    def _on_open_findings_requested(self, session_data: dict) -> bool:
         """Open Findings with restored session data — no re-analysis."""
         if not self._confirm_interrupting_running_work():
-            return
+            return False
         if session_data.get("findings_omitted") and not session_data.get("entities"):
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(self, tr("Rescan required"), tr(
@@ -779,12 +785,13 @@ class PodbyeWindow(QMainWindow):
             if analyze:
                 analyze.set_target(session_data.get("target", ""),
                                    roots=session_data.get("scan_roots", []), start=False)
-            return
+            return False
         if self._scan_state:
             self._scan_state.restore_saved_results(session_data)
 
         # Navigate to Findings
         self._navigate("Findings")
+        return True
 
     def _navigate_to_findings_category(self, category: str):
         """Navigate to Findings screen with category filter (if available)."""

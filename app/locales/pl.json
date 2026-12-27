@@ -1817,5 +1817,9 @@
   " · {age} old": " · bez zmian od {age}",
   "DRIVES": "DYSKI",
   "{free} free": "wolne: {free}",
-  "{used} used of {total}": "użyto {used} z {total}"
+  "{used} used of {total}": "użyto {used} z {total}",
+  "GREW SINCE THE LAST SCAN": "UROSŁO OD OSTATNIEJ ANALIZY",
+  "No folder grew by {size} or more.": "Żaden folder nie urósł o {size} lub więcej.",
+  "new": "nowy",
+  "Show": "Pokaż"
 }

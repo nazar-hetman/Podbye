@@ -8065,6 +8065,16 @@ class FindingsDashboard(QWidget):
         self._show_category(category)
         self._category_view.select_item(entity)
 
+    def open_path(self, path: str) -> bool:
+        """Open the folder at *path* in its category. False when it has no row."""
+        wanted = path.replace("\\", "/").lower().rstrip("/")
+        for entity in self._scan_state.display_items() if self._scan_state else ():
+            if (entity.get("entity_type") != "duplicate_group"
+                    and entity["path"].replace("\\", "/").lower().rstrip("/") == wanted):
+                self._show_detail_for_entity(entity)
+                return True
+        return False
+
     def _show_category(self, category: str):
         entities, total = self._get_entities_for_category(category)
         self._category_view.set_category(category, entities, total)

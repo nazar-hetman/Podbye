@@ -65,6 +65,7 @@ _FINDINGS_KEY = b'"findings":'
 # found the key within this much of the file, the layout is not what we expect.
 _MAX_FINDINGS_KEY_OFFSET = 8 * 1024 * 1024
 _READ_CHUNK = 8 * 1024 * 1024
+_NEXT_ROW = re.compile(r"[\s,]*")
 
 
 def _dumps_layout(data: Any) -> str:
@@ -501,6 +502,32 @@ def _load_session_file(path: Path) -> dict | None:
     except (json.JSONDecodeError, OSError, MemoryError):
         pass
     return None
+
+
+def load_scan_rows(session_id: str) -> dict | None:
+    """A saved scan as it was recorded, without its files. None if unreadable.
+
+    json.loads() lets no other thread run until it is done, 0.2 s for a scan of
+    all drives. Here the rows are decoded one by one, so the window can go on.
+    """
+    try:
+        data = _session_file_path(session_id).read_bytes() if session_id else b""
+        rows = b""
+        for name in (b"findings", b"entities"):
+            found = re.search(rb'\n  "%s": \[(?=\r?\n)' % name, data)
+            if found:
+                end = data.index(_TOP_LEVEL_ARRAY_END, found.end())
+                rows = data[found.end():end]
+                data = data[:found.end()] + data[end:]
+        scan = json.loads(data)
+        text, decode = rows.decode("utf-8") if found else "", json.JSONDecoder().raw_decode
+        at, scan["entities"] = 0, []
+        while (at := _NEXT_ROW.match(text, at).end()) < len(text):
+            row, at = decode(text, at)
+            scan["entities"].append(row)
+        return scan
+    except (OSError, ValueError, TypeError, MemoryError):
+        return None
 
 
 def load_session() -> dict | None:

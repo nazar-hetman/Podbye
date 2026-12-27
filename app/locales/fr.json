@@ -2068,5 +2068,9 @@
   " · {age} old": " · inchangé depuis {age}",
   "DRIVES": "DISQUES",
   "{free} free": "{free} libres",
-  "{used} used of {total}": "{used} utilisés sur {total}"
+  "{used} used of {total}": "{used} utilisés sur {total}",
+  "GREW SINCE THE LAST SCAN": "A GROSSI DEPUIS LA DERNIÈRE ANALYSE",
+  "No folder grew by {size} or more.": "Aucun dossier n’a grossi de {size} ou plus.",
+  "new": "nouveau",
+  "Show": "Afficher"
 }

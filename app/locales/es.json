@@ -1809,5 +1809,9 @@
   " · {age} old": " · sin cambios desde hace {age}",
   "DRIVES": "UNIDADES",
   "{free} free": "{free} libres",
-  "{used} used of {total}": "{used} usados de {total}"
+  "{used} used of {total}": "{used} usados de {total}",
+  "GREW SINCE THE LAST SCAN": "HA CRECIDO DESDE EL ÚLTIMO ANÁLISIS",
+  "No folder grew by {size} or more.": "Ninguna carpeta ha crecido {size} o más.",
+  "new": "nueva",
+  "Show": "Mostrar"
 }
