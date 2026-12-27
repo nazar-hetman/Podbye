@@ -3,6 +3,22 @@
 What beta.10 should fix, most important first. "Left over" marks what was noted
 during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
 
+## The way to 1.0
+
+Podbye stays in beta until it has proved itself on other people's PCs.
+
+1. **Beta.10:** finish this plan, then a real all-drives scan and cleanup in the
+   built app.
+2. **Release candidate,** without new features. A cleaned folder shows its new size,
+   the cause of the folders refused as "changed" is known, and either the Windows
+   checks for NTFS, exFAT, FAT, FAT32 and ReFS are done or cleanup is limited to the
+   file systems that were checked.
+3. **1.0:** after a few weeks in which several other people used the candidate without
+   a wrong deletion, a lost History or a crash.
+
+Restoring from History can wait until after 1.0. Signing the app would help new users
+trust it, but 1.0 doesn't depend on it.
+
 ## Planned
 
 1. **Rating badge cut off in Findings. Done.** A list long enough to scroll
