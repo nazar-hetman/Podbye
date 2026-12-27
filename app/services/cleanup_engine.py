@@ -187,6 +187,26 @@ class ApprovedFile:
     file_id: int = 0  # st_ino: the file's identity on that volume (identity plumbing)
 
 
+# NTFS marks a folder's own name entry with this bit, "has an index of names"
+# (FILE_ATTR_I30_INDEX_PRESENT in ntfs-3g). It says only that this is a folder,
+# and is not among the attributes Windows documents. Windows sometimes passes it
+# on for a folder that is closed, and no longer while a program has that open.
+_NTFS_NAME_INDEX = 0x10000000
+
+
+def _own_metadata(info) -> tuple[int, int]:
+    """(size, attributes) of an entry, as far as only a change can change them.
+
+    A folder's own size is that of its list of names on disk. Windows can report
+    it as 0 while a program has the folder open, or just after. What is in the
+    folder is compared entry by entry, so its size says nothing more.
+    """
+    attributes = getattr(info, "st_file_attributes", 0)
+    if stat.S_ISDIR(info.st_mode):
+        return 0, attributes & ~_NTFS_NAME_INDEX
+    return info.st_size, attributes
+
+
 def _scope_walk(path: str, should_stop, entries=None, on_entry=None, *,
                 check_streams=False, files=None, changes=None) -> tuple[bytes | None, str]:
     """(token, reason): the fingerprint of *path*'s subtree, or None and why."""
@@ -216,9 +236,9 @@ def _scope_walk(path: str, should_stop, entries=None, on_entry=None, *,
             change = file_change_time(current) if stat.S_ISREG(info.st_mode) else None
             if changes is not None and change is not None:
                 changes[current] = change
+            size, attributes = _own_metadata(info)
             fields = (current[len(path):], info.st_dev, info.st_ino, info.st_mode, change,
-                      info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink,
-                      getattr(info, "st_file_attributes", 0))
+                      size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink, attributes)
             digest.update(repr(fields).encode("utf-8", "surrogatepass"))
             if on_entry is not None:
                 on_entry()

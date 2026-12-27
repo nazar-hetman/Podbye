@@ -142,9 +142,13 @@ Not picked yet, in suggested order.
   from the Recycle Bin counts again. This also corrects earlier cleanups.
   Test: `tests/test_a_cleaned_folder_keeps_its_new_size.py`.
 - **Left over:** an emptied folder stays in the list as "0 B".
-- **Left over: folders refused as "changed".** One real cleanup left seven cache
-  folders of Steam in place. Their dates were older than the
-  scan and the same check passes now. The reason is unknown.
+- **Folders refused as "changed". Done.** One real cleanup left seven cache folders of
+  Steam in place although nothing in them had changed. The check also compared the
+  folder's own size and an internal NTFS bit (0x10000000, "has an index of names").
+  Windows can report both differently while a program has the folder open, or just
+  after. They are now left out for folders. Every entry inside is still compared.
+  Reproduced on one of the seven; the other six fit the pattern. Which program had
+  them open is unknown. Test: `tests/test_an_open_folder_is_not_a_changed_one.py`.
 - **Left over: Windows qualification.** NTFS, exFAT, FAT, FAT32 and ReFS are
   still "Pending" in `docs/native-qualification.md`. Recycling and restoring were
   tried by hand on NTFS and exFAT only.
