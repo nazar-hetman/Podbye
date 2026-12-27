@@ -69,14 +69,14 @@ def main() -> int:
     os.remove(times)
     if args.record_times and not failed:
         time_tests.save(lines)
-    took = "" if args.selection != "qt" else time_tests.summary(
+    took = [] if args.selection != "qt" else time_tests.summary(
         lines, label, seconds(sum(batches, []), time_tests.load()))
     if os.environ.get("GITHUB_ACTIONS") == "true":
         # As a notice it is on the run's own page too, where no sign-in is needed.
         first, *rest = summary.splitlines()
         summary = "\n".join([f"::notice title=Destructive tests::{first}", *rest])
-        took = took and f"::notice title=Test time::{took}"
-    print(summary, took, sep="\n", flush=True)
+        took = [f"::notice title=Test time::{line}" for line in took]
+    print(summary, *took, sep="\n", flush=True)
     return int(failed)
 
 

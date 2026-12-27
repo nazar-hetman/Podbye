@@ -89,8 +89,10 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
    The jobs share the test files by recorded time (`tools/qt_test_times.json`), not by
    number. `tools/check_test_split.py` fails when the jobs together do not run every
    test exactly once. Each job reports its own destructive tests and its time.
-   Still to do: replace the times, recorded on one PC, by those GitHub measures. There
-   the second job was slower than they predict.
+   Most times are now the ones GitHub measured, adjusted for how fast each machine was.
+   In that run one machine took about 1.7 times as long as the other for the same work,
+   so the jobs took 8 min 8 s and 5 min 26 s. No split can plan for that.
+   GitHub cut the list of times off; later runs publish all of it.
 
 ### New features, after the fixes above
 

@@ -387,10 +387,22 @@ def test_the_recorded_times_are_an_average_per_test(monkeypatch, tmp_path):
     assert time_tests.load()["files"] == {
         "tests/test_a.py": 2.0, "tests/test_b.py": 0.5, here: 7.0}
 
-    text = time_tests.summary(lines, "qt 1 of 2", 9.6)
-    assert text.startswith("Test time (qt 1 of 2): 8 s, by the record 10 s. Measured: {")
-    assert "\n" not in text                # GitHub ends a notice at the line's end
-    assert json.loads(text.split("Measured: ")[1]) == time_tests.record(lines)
+    first, measured = time_tests.summary(lines, "qt 1 of 2", 9.6)
+    assert first == "Test time (qt 1 of 2): 8 s, by the record 10 s."
+    assert json.loads(measured.split("(qt 1 of 2): ")[1]) == time_tests.record(lines)
+
+
+def test_github_shows_all_the_times_a_job_measured(monkeypatch):
+    """It cuts a notice off at 4,096 characters and ends it at the line's end,
+    and shows ten of a step."""
+    monkeypatch.syspath_prepend(os.path.join(ROOT, "tools"))
+    import time_tests
+    files = sorted(time_tests.load()["files"])
+    lines = [json.dumps({"test": f"{f}::test", "seconds": 123.45678}) for f in files]
+    first, *parts = time_tests.summary(lines, "qt 1 of 2", 9.6)
+    assert all(len(p) < 4000 and "\n" not in p for p in parts) and len(parts) + 2 <= 10
+    seen = [json.loads(p.split("(qt 1 of 2): ")[1])["files"] for p in parts]
+    assert [f for part in seen for f in part] == files
 
 
 def test_the_run_says_how_each_destructive_test_ended(tmp_path):

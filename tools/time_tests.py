@@ -8,7 +8,10 @@ recorded them. A file that is not in the record counts as an average one: a
 stale record makes the jobs uneven, it never leaves a test out.
 
 Files can be faster or slower in CI by different amounts, and the destructive
-tests run only there. So each CI job also publishes the times it measured.
+tests run only there. So each CI job also publishes the times it measured. The
+machines differ too, by up to twice the time for the same tests. Before times of
+several jobs go into the record, each job's are divided by how fast its machine
+was: the median of its files' times against the record.
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ import time
 from collections import defaultdict
 
 FILE_VARIABLE = "PODBYE_TEST_TIMES"
+NOTICE_FILES = 45       # at most 85 characters each
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(_HERE)
 RECORD = os.path.join(_HERE, "qt_test_times.json")
@@ -67,12 +71,17 @@ def save(lines) -> None:
         f.write("\n")
 
 
-def summary(lines, label: str, expected: float) -> str:
-    """How long a job took beside what the record says, and what it measured."""
+def summary(lines, label: str, expected: float) -> list[str]:
+    """How long a job took beside what the record says, then what it measured,
+    in lines short enough for GitHub, which cuts a notice off at 4,096 characters."""
     lines = list(lines)
     took = sum(line.get("process", 0) for line in map(json.loads, lines))
-    return (f"Test time ({label}): {took:.0f} s, by the record {expected:.0f} s. Measured: "
-            + json.dumps(record(lines), separators=(",", ":")))
+    measured = record(lines)
+    files = list(measured["files"].items())
+    return [f"Test time ({label}): {took:.0f} s, by the record {expected:.0f} s."] + [
+        f"Measured ({label}): " + json.dumps(
+            {**measured, "files": dict(files[i:i + NOTICE_FILES])}, separators=(",", ":"))
+        for i in range(0, len(files), NOTICE_FILES)]
 
 
 def load() -> dict:
