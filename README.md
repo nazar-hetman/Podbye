@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.9"><strong>Download beta.9</strong></a> ·
+  <a href="https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.10"><strong>Download beta.10</strong></a> ·
   <a href="https://github.com/nazar-hetman/Podbye/issues">Report an issue</a> ·
   <a href="https://github.com/nazar-hetman/Podbye/discussions">Discussions</a>
 </p>
@@ -23,14 +23,14 @@ It runs locally, sends no telemetry and does not require an account or an AI mod
 
 ## Download
 
-**Current public beta: 1.0.0-beta.9 · Windows 10 (1809+) / Windows 11 · x64**
+**Current public beta: 1.0.0-beta.10 · Windows 10 (1809+) / Windows 11 · x64**
 
 | Download | Description |
 | --- | --- |
-| [Windows installer](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.9/PodbyeSetup-1.0.0-beta.9.exe) | Standard installation with Start Menu shortcuts and an uninstaller. |
-| [Portable ZIP](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.9/Podbye-1.0.0-beta.9-windows-x64.zip) | Extract the entire folder and run `Podbye.exe`. |
-| [SHA256SUMS.txt](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.9/SHA256SUMS.txt) | Checksums of every file in the release. |
-| [Release notes](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.9) | What changed, known issues and dependency source archives. |
+| [Windows installer](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.10/PodbyeSetup-1.0.0-beta.10.exe) | Standard installation with Start Menu shortcuts and an uninstaller. |
+| [Portable ZIP](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.10/Podbye-1.0.0-beta.10-windows-x64.zip) | Extract the entire folder and run `Podbye.exe`. |
+| [SHA256SUMS.txt](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.10/SHA256SUMS.txt) | Checksums of every file in the release. |
+| [Release notes](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.10) | What changed, known issues and dependency source archives. |
 
 Podbye is free software under the [GNU GPL, version 3 or later](LICENSE).
 
@@ -39,7 +39,7 @@ Podbye is free software under the [GNU GPL, version 3 or later](LICENSE).
 The Windows builds are unsigned, so SmartScreen may show a warning. Download only from the project's official release page. To check the installer, run this in PowerShell in the folder you downloaded it to:
 
 ```powershell
-(Get-FileHash .\PodbyeSetup-1.0.0-beta.9.exe -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\PodbyeSetup-1.0.0-beta.10.exe -Algorithm SHA256).Hash.ToLower()
 ```
 
 The result must be the same as the line for that file in `SHA256SUMS.txt`. If it is not, do not run the file. If it is, choose **More info → Run anyway** in the SmartScreen window.
@@ -51,6 +51,7 @@ The Qt and PySide source archives attached to the release are provided for depen
 | Feature | What it helps you do |
 | --- | --- |
 | One scan | Scan folders or whole drives. Duplicate comparison and optional AI explanations are stages of the same run, each with its own progress bar. |
+| Home | See the free space of each drive and which folders grew since the last scan of the same place. |
 | Findings with ratings | See what takes up space, by category and size. Each item is rated Safe, Optional, Review or Protected, with the reason. |
 | Ask AI | Ask what one item is and what happens if you remove it, using an AI runtime you run yourself. Nothing is asked automatically unless you turn that on. |
 | Duplicates | **Your files** can be cleaned up: **Keep one copy, select the rest** keeps the newest copy of each. **Copies inside apps and builds** are listed read-only, because programs need them. |
@@ -59,13 +60,13 @@ The Qt and PySide source archives attached to the release are provided for depen
 | Recycle Bin by default | Nothing moves until you confirm. Permanent deletion always has its own confirmation. |
 | Keep and protection | Mark important paths to keep. Kept and protected items are never cleaned up. |
 | History | See each cleanup, with recycled and permanently deleted sizes kept apart. |
-| Startups | Understand startup entries and turn supported user-level entries off or on again. |
+| Startups | Understand startup entries, including apps installed as packages (Microsoft Store or MSIX), and turn supported user-level entries off or on again. Packaged apps are read-only. |
 
 Podbye includes four visual themes (Forest, Amber, Black and Paper) and six interface languages: English, Ukrainian, German, Spanish, French and Polish. Some technical identifiers intentionally remain in English.
 
 ## Screenshots
 
-The animation at the top shows beta.9. The pictures below come from the beta.10 development version and show sample data only: the programs, files and sizes are made up. There are also [Ukrainian screenshots](docs/screenshots/uk).
+The animation at the top shows beta.9. The pictures below show beta.10 with sample data only: the programs, files and sizes are made up. There are also [Ukrainian screenshots](docs/screenshots/uk).
 
 ![Home dashboard with the free space of each drive, the folders that grew since the last scan, storage totals and a completed Adaptive scan](docs/screenshots/en/home.png)
 

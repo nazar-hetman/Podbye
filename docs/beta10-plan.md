@@ -7,8 +7,9 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
 
 Podbye stays in beta until it has proved itself on other people's PCs.
 
-1. **Beta.10:** finish this plan, then a real all-drives scan and cleanup in the
-   built app.
+1. **Beta.10:** everything under "Planned" is built. Still open: a real all-drives
+   scan and cleanup in the built app, which also covers the items marked "needs
+   real-world check".
 2. **Release candidate,** without new features. A cleaned folder shows its new size,
    the cause of the folders refused as "changed" is known, and either the Windows
    checks for NTFS, exFAT, FAT, FAT32 and ReFS are done or cleanup is limited to the
@@ -69,7 +70,8 @@ trust it, but 1.0 doesn't depend on it.
    Startups are new, and so are the four Ukrainian ones. All of them show made-up
    data; the old Home, Analyze and History pictures showed a real session. Home was
    drawn again with the cards from items 9 and 10.
-7. **Work from `wip/after-beta-9`.** Review it and bring it to `dev` as separate
+7. **Work from `wip/after-beta-9`. Done,** except what is listed at the end of
+   "Later". Review it and bring it to `dev` as separate
    commits, each with its tests: a warning when a scan can't be saved, faster
    saving, reasons in the user's language, Podbye's rating in AI prompts, and
    dialogs that fit their text. The branch conflicts with `dev`, so take one topic
@@ -133,6 +135,12 @@ trust it, but 1.0 doesn't depend on it.
     are compared. Reading two all-drives scans takes 0.5 s off the window's thread.
     Still to do: look at it in the built app after a real scan.
     Test: `tests/test_home_shows_what_grew.py`.
+11. **Packaged apps in Startups. Done.** Apps from the Store and other MSIX packages
+    declare their startup task in their manifest, not in the registry or the Startup
+    folder, so Podbye missed all of them. They are now listed with the name, publisher
+    and state Windows shows. Compared with Windows' own list on one PC: all 28 apps are
+    there with the same state, 12 of them packaged. They are read-only for now.
+    Test: `tests/test_packaged_startup_apps.py`.
 
 ## Left over from beta.9
 
