@@ -103,7 +103,7 @@ def test_user_level_sources_are_supported(source):
 
 @pytest.mark.parametrize("source", [
     "run_hklm", "run_hklm_wow", "startup_folder_common", "scheduled_task",
-    "service", "",
+    "packaged_app", "service", "",
 ])
 def test_everything_else_is_read_only(source):
     assert sc.is_supported(source) is False
@@ -116,7 +116,8 @@ def test_an_unsupported_source_is_never_written(reg):
 
 
 @pytest.mark.parametrize("source", [
-    "run_hklm", "run_hklm_wow", "startup_folder_common", "scheduled_task"])
+    "run_hklm", "run_hklm_wow", "startup_folder_common", "scheduled_task",
+    "packaged_app"])
 def test_each_unsupported_source_explains_itself(source):
     assert sc.describe_unsupported(source).strip()
 

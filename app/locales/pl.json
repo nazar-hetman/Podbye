@@ -1821,5 +1821,8 @@
   "GREW SINCE THE LAST SCAN": "UROSŁO OD OSTATNIEJ ANALIZY",
   "No folder grew by {size} or more.": "Żaden folder nie urósł o {size} lub więcej.",
   "new": "nowy",
-  "Show": "Pokaż"
+  "Show": "Pokaż",
+  "App package (Store or MSIX)": "Pakiet aplikacji (Store lub MSIX)",
+  "This belongs to an app package — Podbye does not change those yet.": "To należy do pakietu aplikacji — Podbye jeszcze ich nie zmienia.",
+  "The publisher is what the app package names.": "Wydawca pochodzi z pakietu aplikacji."
 }

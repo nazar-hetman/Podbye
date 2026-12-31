@@ -15,7 +15,7 @@ class StartupEntry:
     publisher: str              # Company name from file version info or inference
 
     # Source
-    source: str                 # "run_hkcu" | "run_hklm" | "run_hklm_wow" | "startup_folder" | "startup_folder_common"
+    source: str                 # "run_hkcu" | "run_hklm" | "run_hklm_wow" | "startup_folder" | "startup_folder_common" | "scheduled_task" | "packaged_app"
     source_label: str           # "Registry (User)" etc.
 
     # Status
@@ -48,6 +48,10 @@ class StartupEntry:
     # must not pass for the one that was looked at.
     unread: str = ""
 
+    # What Windows registers the entry under, where that is not its name: two
+    # packages may show the same name, and only this tells their tasks apart.
+    registration: str = ""
+
     # AI fields
     # "unconfigured" is not a failure: no model is chosen, so nothing was
     # asked. Kept apart from "disabled" (startup AI switched off) and from
@@ -63,7 +67,7 @@ class StartupEntry:
     @property
     def key(self) -> str:
         """Stable dedup key."""
-        return f"{self.source}|{self.name.lower()}"
+        return f"{self.source}|{(self.registration or self.name).lower()}"
 
     @property
     def identity(self) -> tuple:

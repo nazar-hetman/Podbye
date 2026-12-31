@@ -100,6 +100,20 @@ def test_a_scheduled_task_is_sent_to_task_scheduler(qapp):
     assert fired == ["scheduler"]
 
 
+def test_a_packaged_app_is_explained_and_sent_to_task_manager(qapp):
+    from app.screens.startups import StartupInspectorPanel
+    panel = StartupInspectorPanel()
+    fired = []
+    panel.task_manager_requested.connect(lambda: fired.append("manager"))
+
+    panel.set_entry(_entry("packaged_app"))
+    assert not panel._toggle_btn.isVisibleTo(panel), "read-only: no switch"
+    assert "app package" in panel._change_note.text()
+    assert "program file" not in panel._rec_status_lbl.toolTip()
+    panel._tm_btn.click()
+    assert fired == ["manager"]
+
+
 def test_a_run_key_entry_is_still_sent_to_task_manager(qapp):
     from app.screens.startups import StartupInspectorPanel
     panel = StartupInspectorPanel()

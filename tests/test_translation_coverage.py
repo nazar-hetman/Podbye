@@ -43,8 +43,9 @@ def _runtime_tr_keys() -> set[str]:
     # written for.
     from app.services import startup_control
     for source in ("run_hklm", "run_hklm_wow", "startup_folder_common",
-                   "scheduled_task", "service"):
+                   "scheduled_task", "packaged_app", "service"):
         keys.add(startup_control.describe_unsupported(source))
+    keys.add("App package (Store or MSIX)")     # shown through _startup_source_text
     return keys
 
 

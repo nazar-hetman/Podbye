@@ -175,4 +175,6 @@ def describe_unsupported(source: str) -> str:
         return "This is in the shared Startup folder — changing it needs administrator rights."
     if source == "scheduled_task":
         return "This is a scheduled task — Podbye does not change those."
+    if source == "packaged_app":
+        return "This belongs to an app package — Podbye does not change those yet."
     return "Podbye cannot change this kind of startup entry."

@@ -2072,5 +2072,8 @@
   "GREW SINCE THE LAST SCAN": "A GROSSI DEPUIS LA DERNIÈRE ANALYSE",
   "No folder grew by {size} or more.": "Aucun dossier n’a grossi de {size} ou plus.",
   "new": "nouveau",
-  "Show": "Afficher"
+  "Show": "Afficher",
+  "App package (Store or MSIX)": "Paquet d’application (Store ou MSIX)",
+  "This belongs to an app package — Podbye does not change those yet.": "Cela appartient à un paquet d’application — Podbye ne les modifie pas encore.",
+  "The publisher is what the app package names.": "L’éditeur est celui qu’indique le paquet de l’application."
 }

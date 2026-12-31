@@ -1223,9 +1223,11 @@ class StartupInspectorPanel(QFrame):
         self._risk_badge.set_badge(_startup_risk_label(entry.risk),
                                    _RISK_VARIANT.get(entry.risk, "info"))
         self._rec_status_lbl.setText(_verdict_basis(entry))
-        self._rec_status_lbl.setToolTip(tr(
-            "The publisher is what the program file names. Podbye does not check "
-            "its signature."))
+        self._rec_status_lbl.setToolTip(
+            tr("The publisher is what the app package names.")
+            if entry.source == "packaged_app" else
+            tr("The publisher is what the program file names. Podbye does not check "
+               "its signature."))
         self._risk_badge.setToolTip(_risk_help(entry.risk))
         self._bottom_lbl.setText(_bottom_line(entry))
         self._bottom_lbl.setVisible(True)

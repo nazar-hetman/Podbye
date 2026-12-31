@@ -141,7 +141,7 @@ Before cleanup, results more than a day old trigger a confirmation that recommen
 
 Podbye explains startup entries and can disable or re-enable user-level Run entries and Startup-folder shortcuts through Windows StartupApproved state. It preserves the command or shortcut and verifies each write.
 
-System-wide entries and scheduled tasks remain read-only; manage those in Task Manager or Task Scheduler. Changes affect future logins and do not stop a running application.
+System-wide entries, scheduled tasks and apps installed as packages (Microsoft Store or MSIX) remain read-only; manage those in Task Manager or Task Scheduler. Changes affect future logins and do not stop a running application.
 
 ## Documentation
 

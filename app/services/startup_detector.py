@@ -4,6 +4,8 @@ Reads from:
   1. Registry Run keys (HKCU + HKLM + WOW64 variant)
   2. StartupApproved keys for accurate enabled/disabled state
   3. User and common startup folders (.lnk shortcuts)
+  4. Scheduled tasks that run at logon or boot
+  5. Startup tasks of installed app packages (Store and MSIX)
 
 Returns a list of StartupEntry objects, deduplicated and risk-classified.
 """
@@ -1011,10 +1013,49 @@ def _read_scheduled_tasks() -> list[StartupEntry]:
     return entries
 
 
+# ── Packaged apps (Store and MSIX) ────────────────────────────────
+
+def _read_packaged_apps() -> list[StartupEntry]:
+    """Startup tasks declared by installed app packages, for reading only."""
+    from app.services.packaged_startup import read_packaged_tasks
+
+    entries: list[StartupEntry] = []
+    for task in read_packaged_tasks():
+        exe = task.path
+        publisher = task.publisher or _get_publisher(exe)
+        command = exe
+        if exe and task.arguments:
+            command = f'"{exe}" {task.arguments}'
+        # Judged by the program's own file name. The folder repeats the
+        # package's name: Copilot's says "MicrosoftOfficeHub", and "office"
+        # made it an update helper.
+        program = os.path.basename(exe)
+        impact = _classify_impact(task.name, program, publisher, "", task.arguments)
+        risk, reason = _classify_risk(task.name, program, publisher, "", task.arguments)
+        entries.append(StartupEntry(
+            name=task.name,
+            command=command or f"{task.family}!{task.task_id}",
+            path=exe,
+            publisher=publisher,
+            product_name=task.name,
+            source="packaged_app",
+            source_label="App package (Store or MSIX)",
+            registration=f"{task.family}!{task.task_id}",
+            enabled=task.enabled,
+            risk=risk,
+            system_managed=is_system_managed(reason),
+            risk_reason=reason,
+            impact=impact,
+            recommendation=_build_recommendation(risk, impact),
+            target_modified=_target_mtime(exe),
+        ))
+    return entries
+
+
 # ── Public API ────────────────────────────────────────────────────
 
 def detect_startup_entries() -> list[StartupEntry]:
-    """Detect all Windows startup entries from registry and startup folders.
+    """Detect all Windows startup entries, from every source named at the top.
 
     Returns a deduplicated list, ordered: Review → Optional → Protected → Safe,
     with enabled entries before disabled entries within each group.
@@ -1073,6 +1114,12 @@ def detect_startup_entries() -> list[StartupEntry]:
 
     # ── Scheduled tasks (logon / boot triggered) ──────────────────
     for entry in _read_scheduled_tasks():
+        if entry.key not in seen_keys:
+            seen_keys.add(entry.key)
+            all_entries.append(entry)
+
+    # ── Packaged apps ─────────────────────────────────────────────
+    for entry in _read_packaged_apps():
         if entry.key not in seen_keys:
             seen_keys.add(entry.key)
             all_entries.append(entry)

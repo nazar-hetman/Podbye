@@ -2068,5 +2068,8 @@
   "GREW SINCE THE LAST SCAN": "ЗРОСЛО З ОСТАННЬОГО СКАНУВАННЯ",
   "No folder grew by {size} or more.": "Жодна тека не зросла на {size} або більше.",
   "new": "нова",
-  "Show": "Показати"
+  "Show": "Показати",
+  "App package (Store or MSIX)": "Пакет застосунку (Store або MSIX)",
+  "This belongs to an app package — Podbye does not change those yet.": "Це належить до пакета застосунку — Podbye їх поки не змінює.",
+  "The publisher is what the app package names.": "Видавця взято з пакета застосунку."
 }
