@@ -39,7 +39,7 @@ function Close-Podbye($p) {
     $asked = $p.CloseMainWindow()
     if (-not $asked -or -not $p.WaitForExit(60000)) {
         # What it is waiting for: the stack of every thread.
-        py-spy dump --pid $p.Id 2>&1 | ForEach-Object { "$_" } | Out-Host
+        py-spy dump --pid $p.Id 2>&1 | ForEach-Object { "$_" } | Write-Output
         throw "Podbye did not close (the window took the request: $asked)"
     }
 }
