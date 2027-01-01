@@ -37,7 +37,11 @@ function Open-Podbye {
 }
 function Close-Podbye($p) {
     $asked = $p.CloseMainWindow()
-    if (-not $asked -or -not $p.WaitForExit(60000)) { throw "Podbye did not close (the window took the request: $asked)" }
+    if (-not $asked -or -not $p.WaitForExit(60000)) {
+        # What it is waiting for: the stack of every thread.
+        py-spy dump --pid $p.Id 2>&1 | ForEach-Object { "$_" } | Out-Host
+        throw "Podbye did not close (the window took the request: $asked)"
+    }
 }
 
 $release = "https://github.com/nazar-hetman/Podbye/releases/download/$OldTag"
@@ -63,7 +67,8 @@ Write-Output "the open old version was closed by Setup: $($running.HasExited)"
 if (-not $running.HasExited) { Close-Podbye $running; Install (Resolve-Path $NewSetup).Path }
 $installed = (Get-Item "$app\Podbye.exe").VersionInfo.ProductVersion
 Write-Output "installed after the upgrade: $installed"
-Close-Podbye (Open-Podbye)
+1..6 | ForEach-Object { $closing = Open-Podbye; $since = Get-Date; Close-Podbye $closing
+    Write-Output ("closed in {0:N1} s" -f ((Get-Date) - $since).TotalSeconds) }
 Invoke-Data (Split-Path $PSScriptRoot) read "$work\files" "$work\after.json"
 
 $root = (Resolve-Path $NewFolder).Path
