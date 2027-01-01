@@ -346,7 +346,7 @@ def test_what_no_bin_can_take_goes_to_its_own_question_not_to_cleanup(
     """The ordinary cleanup dialog is never the one that deletes for good."""
     asked = []
     monkeypatch.setattr(fd.CategoryDetailView, "_delete_for_good",
-                        lambda _self, items, _context: asked.append(items))
+                        lambda _self, items, _context, _also: asked.append(items))
     big = real_run.item(path="C:/none/big.iso", is_dir=is_dir, size_bytes=5 * GB)
     real_run._run_cleanup([big])
     assert asked == [[big]]

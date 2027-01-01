@@ -54,7 +54,7 @@ from app.models.detail_actions import (
     in_turns_text,
     only_permanently, parts_to_remove, permanent_text, primary_action,
     rebuild_confirmed, refusal_text, together_outlook)
-from app.models import finding_case
+from app.models import finding_case, whole_folder
 from app.models.item_key import answer_key, item_key
 from app.models.ai_answers import DETAILED, answers_of
 from app.models.entity_grouping import (group_entities, group_label,
@@ -1114,7 +1114,7 @@ def _finding_recommendation(entity: dict) -> tuple[str, str, str, str]:
     if is_app:
         return (
             tr("SYSTEM-LEVEL"),
-            tr("Recommendation: remove applications with their own uninstaller (Run uninstaller); recycle only leftover files you recognize."),
+            tr("Recommendation: remove applications with their own uninstaller (Uninstall); recycle only leftover files you recognize."),
             translate_reason(entity) or tr("Application metadata or installer/package signals were detected."),
             accent_review,
         )
@@ -2707,7 +2707,7 @@ class _PreallocDetailPanel(QWidget):
         # A program leaves through its own uninstaller, so where there is one
         # this is the main action. "Deep" promised a leftover sweep this never
         # did: it launches that uninstaller, and the label says exactly that.
-        self._btn_uninstall = QPushButton(tr("Run uninstaller"))
+        self._btn_uninstall = QPushButton(tr("Uninstall…"))
         self._btn_uninstall.setCursor(Qt.PointingHandCursor)
         self._btn_uninstall.clicked.connect(self._on_uninstall)
 
@@ -2930,18 +2930,21 @@ class _PreallocDetailPanel(QWidget):
         """Put the buttons, their order and the text above them in step."""
         entity = self._current_entity or {}
         destructive = self._destructive_action(entity)
-        offered = destructive in ("recycle", "folder")
+        offered = destructive in ("recycle", "folder", "whole")
+        # What the button would take: the row itself, or all that is in it.
+        taken = (whole_folder.at_a_glance(entity) if destructive == "whole"
+                 else self._as_ticked(entity))
         blocked = self._blocked_reason() if destructive else ""
         parts, chosen = (self._parts_scope() if destructive == "parts" else ([], False))
         if destructive == "parts":
             self._bin_outlook = together_outlook(parts)
         elif offered:
-            self._bin_outlook = bin_outlook(self._as_ticked(entity))
+            self._bin_outlook = bin_outlook(taken)
         outlook = self._bin_outlook
         # What no Recycle Bin can take is offered as what it is.
         self._for_good = outlook.refused and only_permanently(
-            parts if destructive == "parts" else [self._as_ticked(entity)]
-            if destructive == "recycle" else [])
+            parts if destructive == "parts" else [taken]
+            if destructive in ("recycle", "whole") else [])
         from app.models.deletion_scope import is_folder_backed
         from app.models.detail_actions import FOLDER_TOO_LARGE
         folder = (destructive == "recycle" and is_folder_backed(entity)
@@ -2960,7 +2963,7 @@ class _PreallocDetailPanel(QWidget):
 
         parts_size = _format_size(sum(deletion_scope_bytes(p) for p in parts))
         label = {
-            PRIMARY_WINDOWS_APPS: tr("Open Installed apps"),
+            PRIMARY_WINDOWS_APPS: tr("Uninstall in Settings…"),
             PRIMARY_OPEN_BIN: tr("Open Recycle Bin"),
             PRIMARY_SHOW_UNINSTALLER: tr("Show its uninstaller"),
             PRIMARY_RECYCLE_PARTS: (
@@ -2981,10 +2984,11 @@ class _PreallocDetailPanel(QWidget):
         self._btn_primary.setEnabled(primary != PRIMARY_RECYCLE_PARTS
                                      or bool(parts) and not blocked and not refused)
 
-        size = deletion_scope_bytes(self._as_ticked(entity))
+        size = deletion_scope_bytes(taken)
         if self._there_now[0] and self._there_now[0] == entity.get("path", ""):
             size = min(size, self._there_now[1])
-        text = (tr("Remove program folder…") if destructive == "folder"
+        text = (tr("Delete whole folder…") if destructive == "whole"
+                else tr("Remove program folder…") if destructive == "folder"
                 else tr("Delete permanently…") if self._for_good
                 else tr("Move to Recycle Bin"))
         self._btn_recycle.setText(
@@ -3029,6 +3033,7 @@ class _PreallocDetailPanel(QWidget):
                      parts: list, nothing_ticked: bool):
         """Show each button that applies, with its own line under it."""
         primary, outlook = self._primary, self._bin_outlook
+        offered = destructive in ("recycle", "folder", "whole")
         off = blocked or (refusal_text(outlook)
                           if outlook.refused and not self._for_good else "")
         in_bin = permanent_text(outlook) if self._for_good else in_turns_text(
@@ -3050,6 +3055,9 @@ class _PreallocDetailPanel(QWidget):
         else:
             does = {
                 PRIMARY_WINDOWS_APPS: tr(
+                    "Opens Windows' own list of installed apps. If the game is not "
+                    "there, uninstall it in its launcher.")
+                if entity.get("entity_type") == "game" else tr(
                     "Opens Windows' own list of installed apps. Podbye "
                     "removes nothing there."),
                 PRIMARY_SHOW_UNINSTALLER: tr(
@@ -3077,6 +3085,9 @@ class _PreallocDetailPanel(QWidget):
         if destructive == "folder":
             does = finding_case.folder_removal_note(entity) + " " + tr(
                 "Only files go to the Recycle Bin, and each is checked first. Folders stay in place.")
+        elif destructive == "whole":
+            does = tr("Removes every project in it. Podbye lists them and asks "
+                      "twice first.") + " " + in_bin
         elif entity.get("_folder_members") and self._checked_files:
             does = tr("Only these files are removed — the folder they are in stays.") + " " + in_bin
         elif finding_case.is_store_data(entity):
@@ -3084,7 +3095,7 @@ class _PreallocDetailPanel(QWidget):
         else:
             does = tr("Tick the files you want to remove.") if nothing_ticked else in_bin
         self._recycle_step.offer(
-            destructive in ("recycle", "folder"), off or does,
+            offered, off or does,
             "review" if off else warn, shrink=bool(off))
 
     def _on_recycle(self):
@@ -3519,7 +3530,8 @@ class _PreallocDetailPanel(QWidget):
         self._consequence_lbl.setVisible(False)
 
     def _destructive_action(self, entity: dict) -> str:
-        """"recycle", "uninstall", "parts", "folder" or "" — what this panel offers.
+        """What this panel offers: "recycle", "uninstall", "parts", "folder",
+        "whole" or "".
 
         The single source for both the button and the wording above the
         contents. They were computed separately for one release and
@@ -3550,9 +3562,12 @@ class _PreallocDetailPanel(QWidget):
         # Windows components included.
         if finding_case.is_program(entity) and _has_uninstaller(entity):
             return "uninstall" if self._uninstall_cb is not None else ""
-        # A folder of several projects is not one thing to delete.
-        if entity.get("entity_type") == "dev_workspace" or self._recycle_cb is None:
+        if self._recycle_cb is None:
             return ""
+        # A folder of several projects is not one thing to tick or recycle. All
+        # of it can go through a question of its own, which names the projects.
+        if entity.get("entity_type") == "dev_workspace":
+            return "whole" if whole_folder.may_go(entity) else ""
         # Copies on different drives, inside programs, or not all accounted
         # for: shown only.
         if inspection_only(entity):
@@ -3737,7 +3752,7 @@ class _PreallocDetailPanel(QWidget):
         # Only what the headline button would do. Offered underneath, removal is
         # a possibility and not something the preview may announce.
         action = self._destructive_action(entity)
-        if (action in ("recycle", "folder")
+        if (action in ("recycle", "folder", "whole")
                 and self._decide_primary(entity) != PRIMARY_RECYCLE
                 or action and self._blocked_reason()):
             action = ""
@@ -5586,8 +5601,8 @@ class CategoryDetailView(QFrame):
                             "remove it."))
         if any(e.get("entity_type") == "dev_workspace" for e in open_to):
             lines.append(tr("Folders that hold several projects have no checkbox. "
-                            "Open one, then a project under “What's inside”, to "
-                            "decide about it."))
+                            "Open one to decide about each project, or to delete "
+                            "the whole folder."))
         return "\n".join(lines)
 
     def _on_model_data_changed(self, top_left, bottom_right, roles):
@@ -6196,13 +6211,44 @@ class CategoryDetailView(QFrame):
         return False
 
     def _show_selected_cleanup(self, entity: dict):
-        if finding_case.goes_alone(entity) and not self._confirm_program_folder(entity):
+        if entity.get("entity_type") == "dev_workspace":
+            removed = self._delete_whole_folder(entity)
+        elif finding_case.goes_alone(entity) and not self._confirm_program_folder(entity):
             return
-        if self._run_cleanup([entity]):
+        else:
+            removed = self._run_cleanup([entity])
+        if removed:
             if item_key(entity) == self._selected_key:
                 self._selected_key = ""
                 self._sync_row_selection()
                 self._clear_detail_sidebar()
+
+    def _delete_whole_folder(self, entity: dict) -> bool:
+        """All of a folder of projects, after two questions: what is inside, here,
+        and the usual one once every file has been checked."""
+        if self._cleanup_blocked_reason():
+            return False
+        context = self._session_context
+        whole = whole_folder.plan(entity, self._whole_scan())
+        if whole is None:
+            return False
+        outlook = bin_outlook(whole.item)
+        if outlook.refused and not only_permanently([whole.item]):
+            QMessageBox.information(
+                self, tr("Nothing was moved"),
+                tr("Nothing was moved.") + "\n\n" + refusal_text(outlook))
+            return False
+        from app.screens.whole_folder_dialog import WholeFolderDialog
+        dialog = WholeFolderDialog(whole, getattr(self._scan_state, "findings", None) or (),
+                                   parent=self)
+        try:
+            agreed = bool(dialog.exec())
+            whole = dialog.whole
+        finally:
+            dialog.deleteLater()
+        if not agreed or self._session_context != context:
+            return False
+        return self._run_cleanup([whole.item], review=True, also=whole.history)
 
     def _confirm_program_folder(self, entity: dict) -> bool:
         """Name the folder, its size and what removing it does not undo."""
@@ -6278,7 +6324,8 @@ class CategoryDetailView(QFrame):
         if row >= 0 and finding_case.can_tick(self._model.get_entity(row)):
             self._model.set_file_selection(row, paths)
 
-    def _run_cleanup(self, items: list[dict], *, review=False) -> bool:
+    def _run_cleanup(self, items: list[dict], *, review=False, also=()) -> bool:
+        """*also* are checked files the scan measured without listing them."""
         if not items or not self._scan_state:
             return False
         # Recycling into a bin that is midway through being emptied races the
@@ -6294,6 +6341,9 @@ class CategoryDetailView(QFrame):
         if any(map(finding_case.goes_alone, items)) and (
                 len(items) > 1 or not finding_case.folder_can_go(items[0])):
             return False        # no button or tick leads here
+        projects = [item for item in items if item.get("entity_type") == "dev_workspace"]
+        if projects and (len(items) > 1 or not finding_case.can_tick(items[0])):
+            return False        # only as a whole, from _delete_whole_folder
         context = self._session_context
         if (context is None or context != self._scan_state.session_context
                 or any(item.get("_session_context") != context for item in items)):
@@ -6328,7 +6378,7 @@ class CategoryDetailView(QFrame):
                 or self._scan_state.session_context != context):
             return False
         if together_outlook(items).refused:
-            return self._delete_for_good(items, context)
+            return self._delete_for_good(items, context, also)
         def _log(msg: str):
             if hasattr(self._scan_state, "log_line"):
                 self._scan_state.log_line.emit(msg)
@@ -6349,6 +6399,7 @@ class CategoryDetailView(QFrame):
                           and not any("cleanup_selected_paths" in item for item in items)),
             capacity_note=(in_turns_text(outlook)
                            if outlook.fit == TOGETHER_TOO_LARGE else ""),
+            also=also,
             parent=self,
         )
         dlg.exec()
@@ -6358,15 +6409,18 @@ class CategoryDetailView(QFrame):
                 self._pick_files(item_key(items[dlg.pick_files]), fit=True)
                 return False
             if dlg.for_good:
-                return self._delete_for_good([items[i] for i in dlg.for_good], context)
+                return self._delete_for_good([items[i] for i in dlg.for_good], context, also)
         return self._show_cleaned(dlg.cleanup_result(), context)
 
-    def _delete_for_good(self, items: list[dict], context) -> bool:
+    def _delete_for_good(self, items: list[dict], context, also=()) -> bool:
         """Ask about, and then delete, what no Recycle Bin can take."""
         from app.screens.permanent_cleanup import PermanentCleanupDialog
+        from app.services.folder_look import Seen
         state = self._scan_state
         dlg = PermanentCleanupDialog.for_findings(
-            items, session_id=context[0], observations=getattr(state, "findings", None),
+            items, session_id=context[0],
+            observations=(Seen(getattr(state, "findings", None), also) if also
+                          else getattr(state, "findings", None)),
             session_is_current=lambda: (state.session_context == context
                                         and not getattr(state, "is_running", False)),
             parent=self, afterwards=getattr(state, "prepare_removal", None))

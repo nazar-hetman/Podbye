@@ -1934,6 +1934,9 @@ class StartupsScreen(QWidget):
 
         if code == sc.UNSUPPORTED:
             message = tr("Podbye cannot change this kind of startup entry.")
+        elif code == sc.BY_POLICY:
+            message = tr("Your organization's policy decides this one, so Podbye did not "
+                         "change it.")
         elif code == sc.DENIED:
             message = tr("Windows refused the change. Refresh or check Task Manager to confirm the current state.")
         else:

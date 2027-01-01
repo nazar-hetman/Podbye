@@ -37,7 +37,7 @@ def primary_action(entity: dict, *, destructive: str, generated: int = 0,
     """The one button the verdict supports, or PRIMARY_NONE.
 
     *destructive* is what the panel is able to offer at all ("recycle",
-    "uninstall", "parts", "folder" or ""). Moving something to the Recycle Bin is the
+    "uninstall", "parts", "folder", "whole" or ""). Moving something to the Recycle Bin is the
     headline only when Podbye itself says it is fine to remove.
 
     Where Podbye has nothing to recommend there is no headline. Opening the
@@ -299,11 +299,20 @@ def only_permanently(items: list) -> bool:
     """True when no Recycle Bin could take any of *items*, now or in turns.
 
     Never for what may not be ticked: a program, something kept or protected,
-    a folder of projects, or copies that are only shown.
+    a folder of projects outside its own button, or copies that are only shown.
     """
     from app.models.finding_case import can_tick
     return bool(items) and all(
         can_tick(item) and bin_outlook(item).fit in ONLY_PERMANENT for item in items)
+
+
+def may_not_fit(item: dict) -> bool:
+    """True when the bin refuses *item* at its full size. bin_outlook() leaves
+    that open for a folder the user keeps something in."""
+    try:
+        return bool(_policy(item["path"]).refuses(deletion_scope_bytes(item)))
+    except Exception:
+        return False
 
 
 def only_permanent_now(items: list, forecast) -> list[int]:

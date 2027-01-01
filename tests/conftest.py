@@ -199,10 +199,10 @@ def _home_does_not_read_this_machines_drives(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _home_does_not_compare_scans(monkeypatch):
-    """Home compares the last two scans, read on a thread as well.
+def _history_does_not_compare_scans(monkeypatch):
+    """History compares a scan with the one before, read on a thread as well.
 
-    tests/test_home_shows_what_grew.py asks for real.
+    tests/test_history_shows_what_grew.py asks for real.
     """
     from app.widgets import growth_card
     monkeypatch.setattr(growth_card, "ask", lambda _session_id: None)

@@ -1,4 +1,4 @@
-"""Home shows which folders grew since the scan before of the same place.
+"""A scan in History shows which folders grew since the scan before of the same place.
 
 Folders are compared with everything in them, because which of the folders
 inside have a row of their own changes from scan to scan. Growth is named once,
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 from app import i18n
 from app.models.finding import _format_size
 from app.models.smart_entity import SmartEntity
-from app.screens.home import HomeScreen
+from app.screens.history import HistoryScreen
 from app.services import scan_growth
 from app.services.scan_growth import Grown, comparable, grown
 from app.state import session_store as store
@@ -171,7 +171,7 @@ def test_a_drive_only_one_scan_had_is_left_out(saved):
     assert [f.path for f in scan_growth.since_the_scan_before("b").folders] == ["C:/x"]
 
 
-# ── The card ─────────────────────────────────────────────────────
+# ── In a scan's detail ─────────────────────────────────────────────────────
 
 def _until(condition, seconds=5.0):
     end = time.monotonic() + seconds
@@ -184,15 +184,18 @@ def _until(condition, seconds=5.0):
 
 
 @pytest.fixture
-def home(qapp, saved, monkeypatch):
+def history(qapp, saved, monkeypatch):
+    """history() opens the screen with the newest scan's detail shown."""
     monkeypatch.setattr(growth_card, "ask", _real_ask)
     screens = []
 
-    def build():
-        screen = HomeScreen()
-        screen.resize(1000, 800)
+    def build(row=0, width=1400):
+        screen = HistoryScreen()
+        screen.resize(width, 900)
         screens.append(screen)
+        screen.refresh()
         screen.show()
+        screen._toggle_sess_detail(row)
         assert _until(lambda: not growth_card._reading)
         QApplication.processEvents()
         return screen
@@ -203,106 +206,108 @@ def home(qapp, saved, monkeypatch):
         screen.deleteLater()
 
 
+def _growth(screen):
+    return screen._sess_detail_widget.growth
+
+
 def _texts(card):
     return [w.full_text() if hasattr(w, "full_text") else w.text()
             for w in card.findChildren(QLabel) if w.isVisible()]
 
 
-def test_the_card_names_the_folders_and_opens_one(home, saved, monkeypatch):
+def test_a_scans_detail_names_the_folders_and_opens_one(history, saved, monkeypatch):
     saved("a", 1000.0, {f"C:/f{n}": 100 for n in range(7)})
     saved("b", 2000.0, {**{f"C:/f{n}": 200 + 100 * n for n in range(7)}, "C:/fresh": 5000})
-    screen = home()
-    card = screen._growth
+    screen = history()
+    card = _growth(screen)
     texts = _texts(card)
-    assert card.isVisible() and "GREW SINCE THE LAST SCAN" in texts
+    assert card.isVisible() and "GREW SINCE THE SCAN BEFORE" in texts
     assert [t for t in texts if t.startswith("+") and "more" not in t] == [
         f"+{_format_size(mb * MB)}" for mb in (5000, 700, 600, 500, 400)]
     assert "fresh" in texts and texts.count("new") == 1 and "+3 more" in texts
     asked = []
     screen.open_folder_requested.connect(lambda session, path: asked.append((session["session_id"], path)))
-    monkeypatch.setattr(screen, "_load_busy", lambda fn: fn())
+    screen.open_session_requested.connect(lambda _s: asked.append("the scan alone"))
+    monkeypatch.setattr("app.widgets.progress.run_busy", lambda _w, _t, fn: fn())
     buttons = [b for b in card.findChildren(QPushButton) if b.isVisible()]
     assert len(buttons) == 5 and buttons[1].accessibleName() == f"Show: f6, +{_format_size(700 * MB)}"
     buttons[1].click()
     assert asked == [("b", "C:/f6")]
 
 
-def test_nothing_grew_is_said_and_without_an_earlier_scan_there_is_no_card(home, saved):
+def test_every_scan_is_compared_with_the_one_before_it(history, saved):
     saved("a", 1000.0, {"C:/x": 100})
-    screen = home()
-    assert not screen._growth.isVisible()
+    saved("b", 2000.0, {"C:/x": 300})
+    saved("c", 3000.0, {"C:/x": 1300})
+    assert f"+{_format_size(1000 * MB)}" in _texts(_growth(history(0)))
+    assert f"+{_format_size(200 * MB)}" in _texts(_growth(history(1)))
+    assert not _growth(history(2)).isVisible(), "nothing before it"
+
+
+def test_nothing_grew_is_said(history, saved):
+    saved("a", 1000.0, {"C:/x": 100})
     saved("b", 2000.0, {"C:/x": 101})
-    screen.refresh()
-    assert _until(screen._growth.isVisible)
-    assert f"No folder grew by {_format_size(50 * MB)} or more." in _texts(screen._growth)
+    assert f"No folder grew by {_format_size(50 * MB)} or more." in _texts(_growth(history()))
 
 
-def test_there_is_no_card_for_a_stopped_or_running_scan(home, saved, monkeypatch):
-    saved("a", 1000.0, {"C:/x": 100})
-    saved("b", 2000.0, {"C:/x": 900})
-    screen = home()
-    assert screen._growth.isVisible()
-    state = ScanState()
-    monkeypatch.setattr(ScanState, "is_running", True)
-    screen._scan_state = state
-    screen.refresh()
-    assert not screen._growth.isVisible()
-    screen._scan_state = None
-    saved("c", 3000.0, {"C:/x": 9000}, status="stopped")
-    screen.refresh()
-    QApplication.processEvents()
-    assert not screen._growth.isVisible()
+def test_the_list_takes_its_room_and_hides_nothing(history, saved):
+    """It arrives after the detail was laid out."""
+    saved("a", 1000.0, {f"C:/f{n}": 100 for n in range(7)})
+    saved("b", 2000.0, {f"C:/f{n}": 900 for n in range(7)})
+    screen = history()
+    detail = screen._sess_detail_widget
+    assert _until(lambda: detail.height() >= detail.minimumSizeHint().height())
+    shown = [b for b in detail.findChildren(QPushButton) if b.isVisible()]
+    assert {"Show", "Open findings", "Re-run analysis"} == {b.text() for b in shown}
+    for button in shown:
+        bottom = button.mapTo(detail, button.rect().bottomLeft()).y()
+        assert button.height() >= button.minimumSizeHint().height() and bottom < detail.height()
 
 
-def test_the_scans_are_read_off_the_windows_thread_and_only_once(home, saved, monkeypatch):
+def test_the_scans_are_read_off_the_windows_thread_and_only_once(history, saved, monkeypatch):
     saved("a", 1000.0, {"C:/x": 100})
     saved("b", 2000.0, {"C:/x": 900})
     threads, real = [], scan_growth.since_the_scan_before
     monkeypatch.setattr(scan_growth, "since_the_scan_before",
                         lambda s: (threads.append(threading.current_thread()), real(s))[1])
-    screen = home()
-    screen.refresh()
-    screen.refresh()
-    assert screen._growth.isVisible()
+    screen = history()
+    for _ in range(4):                          # closed, opened, closed, opened
+        screen._toggle_sess_detail(0)
+    assert _growth(screen).isVisible()
     assert len(threads) == 1 and threads[0] is not threading.main_thread()
 
 
-def test_a_late_answer_for_another_scan_is_not_shown(home, saved):
-    screen = home()
+def test_a_late_answer_for_another_scan_is_not_shown(history, saved):
+    saved("b", 2000.0, {"C:/x": 900})
+    card = _growth(history())
     growth = scan_growth.Growth(1.0, 2.0, [Grown("C:/x", "x", 900 * MB, False)])
-    screen._growth._session = "b"
     growth_card._signaller.answered.emit("a", growth)
-    assert not screen._growth.isVisible()
+    assert not card.isVisible()
     growth_card._signaller.answered.emit("b", growth)
-    assert screen._growth.isVisible()
+    assert card.isVisible()
 
 
-def test_a_failing_comparison_only_costs_the_card(home, saved, monkeypatch):
+def test_a_failing_comparison_only_costs_the_list(history, saved, monkeypatch):
     saved("a", 1000.0, {"C:/x": 100})
     monkeypatch.setattr(scan_growth, "since_the_scan_before", lambda s: 1 / 0)
-    assert not home()._growth.isVisible()
+    screen = history()
+    assert not _growth(screen).isVisible() and screen._sess_detail_widget.isVisible()
 
 
 @pytest.mark.parametrize("language", ["English", "Ukrainian", "German", "Spanish", "French", "Polish"])
-def test_no_text_is_cut_off_in_a_narrow_card(home, saved, language):
+def test_no_text_is_cut_off_in_a_narrow_panel(history, saved, language):
     before = i18n.get_language()
     i18n.set_language(language)
     try:
         saved("a", 1000.0, {"C:/x": 1})
         saved("b", 2000.0, {**{f"C:/{n}": 100 for n in range(6)},
                             "C:/x": 1200, "C:/A folder with a long name " + "y" * 90: 9000})
-        card = home()._growth
-        assert (language == "English") == ("GREW SINCE THE LAST SCAN" in _texts(card))
+        card = _growth(history())
+        assert (language == "English") == ("GREW SINCE THE SCAN BEFORE" in _texts(card))
         assert card.minimumSizeHint().width() <= 480
-        card.setParent(None)
-        card.resize(480, card.sizeHint().height())
-        card.show()
-        QApplication.processEvents()
         for w in card.findChildren(QLabel) + card.findChildren(QPushButton):
             if w.isVisible() and not hasattr(w, "full_text"):
                 assert w.width() >= w.minimumSizeHint().width(), w.text()
-        card.hide()
-        card.deleteLater()
     finally:
         i18n.set_language(before)
 
@@ -333,7 +338,7 @@ def test_findings_opens_on_that_folder(qapp, saved, monkeypatch):
         screen.deleteLater()
 
 
-def test_home_leads_there(qapp, saved, monkeypatch):
+def test_history_leads_there(qapp, saved, monkeypatch):
     from app.main import PodbyeWindow
     from app.screens.settings import SettingsScreen
     for name in ("_auto_test_connection", "_refresh_model_facts", "_test_connection"):
@@ -343,11 +348,11 @@ def test_home_leads_there(qapp, saved, monkeypatch):
     try:
         findings, opened = window._screens["Findings"], []
         monkeypatch.setattr(findings, "open_path", opened.append)
-        window._screens["Home"].open_folder_requested.emit(store.load_session_by_id("a"), "C:/x")
+        window._screens["History"].open_folder_requested.emit(store.load_session_by_id("a"), "C:/x")
         assert opened == ["C:/x"] and window._stack.currentWidget() is findings
         # Whoever keeps the running work instead stays where they are.
         monkeypatch.setattr(window, "_confirm_interrupting_running_work", lambda: False)
-        window._screens["Home"].open_folder_requested.emit(store.load_session_by_id("a"), "C:/y")
+        window._screens["History"].open_folder_requested.emit(store.load_session_by_id("a"), "C:/y")
         assert opened == ["C:/x"]
     finally:
         window._force_quit = True

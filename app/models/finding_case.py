@@ -193,9 +193,9 @@ def leaves_through_windows(entity: dict) -> bool:
     """True when Windows' list of installed apps is where this is removed.
 
     For a program with no uninstaller of its own to run. A portable one that
-    the list does not mention is not removed there; its folder is all there is,
-    and a game's launcher knows the ones that are not listed. An installed one
-    stays with the list even then: the names may differ.
+    the list does not mention is not removed there; its folder is all there is.
+    An installed one stays with the list even then: the names may differ. So
+    does a game, whose launcher is in that list if it is not.
     """
     if is_store_data(entity):
         return True
@@ -203,7 +203,7 @@ def leaves_through_windows(entity: dict) -> bool:
         return False
     listed = bool(entity.get("programs_inside") or entity.get("listed_in_windows"))
     if entity.get("entity_type") == "game":
-        return listed
+        return not entity.get("own_uninstaller")
     if entity.get("entity_type") == "portable_app":
         return listed or _in_program_files(entity.get("path", ""))
     if entity.get("entity_type") == "application":
@@ -414,7 +414,8 @@ def _type_text(entity: dict) -> tuple[str, str]:
                 tr("Keep the source. Only parts that tools generated are worth clearing."))
     if kind == "dev_workspace":
         return (tr("A folder that holds several separate projects."),
-                tr("Podbye never removes it as one piece, so it has no checkbox."))
+                tr("It has no checkbox, because each project is a decision of its own. "
+                   "Delete whole folder removes all of them at once."))
     if kind == "development_environment":
         return (tr("A toolkit that development tools and projects rely on."),
                 tr("Projects that use it stop working without it."))
@@ -560,10 +561,16 @@ def goes_alone(entity: dict) -> bool:
     return is_program(entity) and not is_leftover(entity)
 
 
+# Marks the copy of a folder of projects that whole_folder.plan() made for its
+# own button. No finding of a scan carries it.
+WHOLE_FOLDER = "_whole_folder"
+
+
 def can_tick(entity: dict, kept: bool | None = None) -> bool:
     """True when this may go into a cleanup selection.
 
-    Not what Podbye or the user protects, not a folder of several projects, not
+    Not what Podbye or the user protects, not a folder of several projects
+    unless all of it was asked for (see WHOLE_FOLDER), not
     copies on different drives, and no program, whether or not an uninstaller was found. The tick used to be
     refused only where there was one, so the programs Podbye knew least about
     were the ones that could be recycled in bulk. The exception is a folder with
@@ -575,7 +582,7 @@ def can_tick(entity: dict, kept: bool | None = None) -> bool:
         entity.get("entity_type", ""), normalize_risk(entity.get("risk", "Review")))
     if (entity.get("gone") or action in ("protected", "kept") or kept
             or _is_protected(entity)
-            or entity.get("entity_type") == "dev_workspace"
+            or entity.get("entity_type") == "dev_workspace" and not entity.get(WHOLE_FOLDER)
             or inspection_only(entity) or goes_alone(entity)):
         return False
     return kept is False or not is_kept(entity.get("path", ""))

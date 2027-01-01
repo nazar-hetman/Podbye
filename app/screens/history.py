@@ -105,6 +105,7 @@ from app.services.cleanup_result_classifier import (
 from app.themes.theme_manager import rgba as _rgba
 from app.widgets.panels import apply_tactical_label
 from app.widgets.controls import ElidedLabel, style_container
+from app.widgets.growth_card import GrowthSection
 
 
 # ── Helpers ───────────────────────────────────────────────────────
@@ -720,7 +721,8 @@ class SessionDetail(QFrame):
     """Compact contextual detail for a scan session."""
 
     def __init__(self, record: dict, on_open, on_rerun, parent=None,
-                 live_checked: bool = False, cleanup_records: list | None = None):
+                 live_checked: bool = False, cleanup_records: list | None = None,
+                 on_show_folder=None):
         super().__init__(parent)
         self.setObjectName("PanelAlt")
         p = get_palette()
@@ -790,6 +792,12 @@ class SessionDetail(QFrame):
              for cat, count, size in _category_totals_top(record.get("category_totals", {}))],
             p, tr("No categories recorded"))
 
+        # ── What grew since the scan before of the same place ─────
+        self.growth = GrowthSection(_eyebrow(tr("GREW SINCE THE SCAN BEFORE"), p))
+        if on_show_folder is not None:
+            self.growth.folder_clicked.connect(on_show_folder)
+        layout.addWidget(self.growth)
+
         layout.addSpacing(2)
         bar = _DistBar(safe_pct, review_pct, risk_pct)
         layout.addWidget(bar)
@@ -857,6 +865,7 @@ class SessionDetail(QFrame):
 class HistoryScreen(QWidget):
 
     open_session_requested = Signal(dict)   # full session data dict
+    open_folder_requested = Signal(dict, str)   # the same, and a folder's path in it
     rerun_requested = Signal(str)           # target path
 
     _MAX_VISIBLE_ROWS = 5
@@ -1459,6 +1468,7 @@ class HistoryScreen(QWidget):
                 live_checked=bool(self._scan_state is not None
                                   and self._scan_state.holds_checked_session(sid)),
                 cleanup_records=self._cleanup_records,
+                on_show_folder=lambda path: self._open_findings(sid, path),
             )
             widget.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
             self._sess_detail_widget = self._set_detail_widget(
@@ -1466,6 +1476,9 @@ class HistoryScreen(QWidget):
                 self._sess_detail_widget,
                 widget,
             )
+            widget.growth.filled.connect(self._sync_detail_heights)
+            if record.get("status") == "completed":
+                widget.growth.show_for(sid)
         self._sync_detail_heights()
 
     def _sync_detail_heights(self):
@@ -1499,7 +1512,7 @@ class HistoryScreen(QWidget):
 
     # ── Actions ───────────────────────────────────────────────────
 
-    def _open_findings(self, session_id: str):
+    def _open_findings(self, session_id: str, folder: str = ""):
         from app.state.session_store import load_session_by_id
         from app.widgets.progress import run_busy
         # Off the UI thread: a completed drive scan is a multi-hundred-MB
@@ -1509,5 +1522,8 @@ class HistoryScreen(QWidget):
         if not data:
             QMessageBox.warning(self, tr("Not found"), tr("Full session data is unavailable."))
             return
-        self.open_session_requested.emit(data)
+        if folder:
+            self.open_folder_requested.emit(data, folder)
+        else:
+            self.open_session_requested.emit(data)
 

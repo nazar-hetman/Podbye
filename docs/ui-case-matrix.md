@@ -24,7 +24,7 @@ and both panels stop growing at 680 px.
 1. **Real cause of the mess: the panel had no notion of a case.** Text and
    buttons were picked in several places, by category, by type and by words found
    in a label. One item now has one case, and the case decides everything.
-2. **"Run uninstaller" appears only where Windows lists an uninstaller that
+2. **"Uninstall…" appears only where Windows lists an uninstaller that
    belongs to that folder.** Podbye used to miss most of them.
 3. **A group explains and removes its own parts.** One total, one button.
 4. **An unknown folder has no headline button**, because Podbye has nothing to
@@ -42,16 +42,16 @@ always in the small row and never anywhere else.
 
 | Case | Real examples | The line under the name | Leading button | Also offered |
 |---|---|---|---|---|
-| Program with its own uninstaller | VLC, VS Code, Ollama, MEmu, Miniconda | Installed software. If you don't need it, run its uninstaller. | **Run uninstaller** | – |
-| Folder holding several programs | Steam, NVIDIA Corporation (4 each) | Looks like installed software. If you don't need it, remove it through Installed apps. | **Open Installed apps** | – |
-| Program without a findable uninstaller | gstreamer, Fortinet, Tailscale, Microsoft SDKs | Same | **Open Installed apps** | – |
-| Program outside the install folders that Windows lists only by name | FFmpeg in C:/ffmpeg | Same | **Open Installed apps** | Remove program folder…, asks first |
+| Program with its own uninstaller | VLC, VS Code, Ollama, MEmu, Miniconda | Installed software. If you don't need it, run its uninstaller. | **Uninstall…** | – |
+| Folder holding several programs | Steam, NVIDIA Corporation (4 each) | Looks like installed software. If you don't need it, remove it through Installed apps. | **Uninstall in Settings…** | – |
+| Program without a findable uninstaller | gstreamer, Fortinet, Tailscale, Microsoft SDKs | Same | **Uninstall in Settings…** | – |
+| Program outside the install folders that Windows lists only by name | FFmpeg in C:/ffmpeg | Same | **Uninstall in Settings…** | Remove program folder…, asks first |
 | Program with an uninstaller Windows does not list | PyCharm | …run the uninstaller in its folder. | **Show its uninstaller** (opens the folder, runs nothing) | – |
 | Program Windows does not list, no uninstaller | Discord | …but no registered uninstaller was found. Look in Windows Settings > Apps, then in its folder. | none | Remove program folder…, asks first |
 | Portable program | C:/AMD | No registered uninstaller found. … look in Windows Settings > Apps, then in its folder. | none | Remove program folder…, asks first |
-| Game Windows does not list | tests only | An installed game. … uninstall it in its launcher. | none | – |
+| Game Windows does not list | tests only | An installed game. … uninstall it in its launcher. | **Uninstall in Settings…** | – |
 | Leftovers of a removed program | MiniTool Partition Wizard 12, a small client program | No program is left in this folder. Look inside, then remove it if you don't need what is there. | none | Recycle, outlined; has a checkbox |
-| Store app's data | Teams, Clipchamp | Belongs to an installed app. … uninstall it through Installed apps. | **Open Installed apps** | Recycle, outlined (it only resets the app) |
+| Store app's data | Teams, Clipchamp | Belongs to an installed app. … uninstall it through Installed apps. | **Uninstall in Settings…** | Recycle, outlined (it only resets the app) |
 | Windows component | Windows Defender, WindowsPowerShell, Edge and Copilot | Leave this alone. Windows or other programs may need it. | none | – |
 | Cache group, some parts Safe | Google, Forge, Microsoft | Several things from one place. The parts marked Safe can go. | **Move N safe parts to Recycle Bin** | Tick parts to choose others |
 | Group with nothing Safe | NVIDIA update cache, Code, Temp | …None is marked Safe, so look at each one first. | Move parts, **disabled until you tick one** | – |
@@ -60,7 +60,7 @@ always in the small row and never anywhere else.
 | App data, browser profile | lmstudio, Chrome Data | A program keeps your settings or data here. Keep it while you use that program. | none | Recycle, outlined |
 | Personal files | an .mp4 | These look like your own files. Keep them unless you have another copy. | none | Recycle, outlined |
 | Dev project | A large app project, LLaMA-Factory | Your project. Keep it, and clear only the parts tools made. | **Review N generated parts**, when they are listed | Recycle, outlined |
-| Dev workspace | A folder of several projects | Several projects in one folder. Open one under “What's inside” to decide about it. | none | Every finding inside opens |
+| Dev workspace | A folder of several projects | Several projects in one folder. Open one under “What's inside” to decide about it, or delete the whole folder. | none | **Delete whole folder…**, asks twice. Every finding inside opens |
 | Protected | C:/Windows, pagefile.sys, Installer cache | Leave this alone. … | none | – |
 | Kept | Crash Dumps, marked Keep | You chose to keep this, so Podbye leaves it alone. | none | Remove from Keep |
 | No longer on disk | 1,104 saved items | This is already gone. Nothing to do. | none | Copy path |
@@ -98,7 +98,7 @@ and opens a question of its own: how many, how much, why, "This can't be undone"
 with Cancel as the default. For what Podbye advises keeping (rated Review, your
 own files, databases) it says so with the reason, and the button works only after
 "I understand this can't be recovered" is ticked. That is never offered for protected or kept items,
-programs, workspaces, duplicates shown for inspection only, or when the bin's
+programs, duplicates shown for inspection only, or when the bin's
 settings cannot be read. Several items that are too large only together are never
 deleted for good: Podbye moves them one by one and leaves on disk what would push
 the first ones out of the bin, and says so before and after. Quick Cleanup does
@@ -177,8 +177,8 @@ found: "In Windows' app list with its uninstaller, as “MEmu”."
   selected" stands beside it. An older version was dropped because a closed
   group could not show this.
 - **Ticking a group opens it**, so you always see what you selected.
-- **No box means it cannot be removed here:** protected, kept, workspaces, and
-  every program. A line above the list says so.
+- **No box means it cannot be selected:** protected, kept, workspaces, and
+  every program. A workspace has its own button for all of it. A line above the list says so.
 - Clicking the rest of the row still only opens the item. "Selected" now means
   ticked, nothing else, and the top button says *Move selected to Recycle Bin*.
 
@@ -196,8 +196,8 @@ PowerShell and Razer are listed under names their folders do not carry.
 
 | Program | In C: | Checkbox | On the panel |
 |---|---|---|---|
-| Has an uninstaller | 52 | no | Run uninstaller |
-| In Program Files, or Windows lists it where installers put things | 37 | no | Open Installed apps |
+| Has an uninstaller | 52 | no | Uninstall… |
+| In Program Files, or Windows lists it where installers put things | 37 | no | Uninstall in Settings… |
 | Uninstaller only in its own folder (PyCharm, Webots) | 2 | no | Show its uninstaller |
 | No other way out (Discord, C:/ffmpeg, C:/AMD) | 9 | no | Remove program folder…, asks first |
 | Confirmed leftover | 5 | yes | Move to Recycle Bin, never pre-selected |
@@ -304,7 +304,7 @@ row highlight.
 | The copy to keep is gone, others remain | Says so, nothing offered until another scan |
 | A copy on an unplugged drive | Stays in the list, marked as not connected |
 | Protected item with files | Files listed without checkboxes; the toolbar button follows the same rule as the panel |
-| Uninstaller | "Verified" and Run uninstaller only while Windows lists it for this very folder. The list is read again at the click |
+| Uninstaller | "Verified" and Uninstall… only while Windows lists it for this very folder. The list is read again at the click |
 | Publisher left as "TODO: …" | Unknown publisher |
 | Startup shortcut with arguments | The arguments count in the verdict, and a changed one is a new entry: old answers are dropped and the switch checks again |
 

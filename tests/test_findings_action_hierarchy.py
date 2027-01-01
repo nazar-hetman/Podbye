@@ -97,7 +97,7 @@ def test_the_button_texts_say_what_they_do(panel):
     assert panel._btn_recycle.text() == "Move to Recycle Bin"
     # Renamed from "Deep Uninstall": it launches the program's own
     # uninstaller and sweeps no leftovers, so the label says only that.
-    assert panel._btn_uninstall.text() == "Run uninstaller"
+    assert panel._btn_uninstall.text() == "Uninstall…"
     assert panel._btn_keep.text() == "Keep · never clean up"
 
 

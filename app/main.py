@@ -315,7 +315,6 @@ class PodbyeWindow(QMainWindow):
         home.start_new_requested.connect(self._on_start_new_requested)
         home.stop_requested.connect(self._on_stop_from_home)
         home.open_findings_requested.connect(self._on_open_findings_requested)
-        home.open_folder_requested.connect(self._on_open_folder_requested)
 
         quick_cleanup.navigate_to.connect(self._navigate)
         findings.navigate_to_analyze.connect(lambda: self._navigate("Analyze"))
@@ -334,6 +333,7 @@ class PodbyeWindow(QMainWindow):
 
         history_screen = self._screens["History"]
         history_screen.open_session_requested.connect(self._on_open_findings_requested)
+        history_screen.open_folder_requested.connect(self._on_open_folder_requested)
         history_screen.rerun_requested.connect(self._on_rerun_from_history)
 
         settings.settings_saved.connect(self._on_settings_saved)

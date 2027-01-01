@@ -32,6 +32,7 @@ from app.themes.theme_manager import get_palette
 from app.services.cleanup_engine import (
     SCOPE_REASONS, CleanupWorker, ScopeCaptureWorker, capture_cleanup_scope_inline,
     count_verification_failures)
+from app.services.folder_look import Seen
 from app.services.keep_list import is_kept
 from app.services.cleanup_result_classifier import assess_cleanup_counts, listed_apart_text
 
@@ -216,12 +217,13 @@ class CleanupConfirmDialog(QDialog):
         scan_state: optional ScanState reference for post-cleanup entity removal.
         session_id: optional session ID for cleanup-record persistence.
         log_fn: optional callable(str) for operator-feed logging.
+        also: checked files the scan measured without listing them (.git).
         parent: parent widget.
     """
 
     def __init__(self, items: list, scan_state=None, session_id: str = "",
                  log_fn=None, auto_confirm: bool = False, parent=None,
-                 session_context=None, capacity_note: str = ""):
+                 session_context=None, capacity_note: str = "", also=()):
         super().__init__(parent)
         self._auto_confirm = auto_confirm
         self._capacity_note = capacity_note
@@ -233,6 +235,8 @@ class CleanupConfirmDialog(QDialog):
         self._items = items = deepcopy(items)
         self._scan_state = scan_state
         self._observations = getattr(scan_state, "findings", None)
+        if also and self._observations is not None:
+            self._observations = Seen(self._observations, also)
         self._session_context = (session_context if session_context is not None
                                  else getattr(scan_state, "session_context", None))
         self._session_id = session_id or (self._session_context[0] if self._session_context else "")
@@ -1091,10 +1095,11 @@ class CleanupConfirmDialog(QDialog):
         """
         from app.models.deletion_scope import is_folder_backed
         from app.models.detail_actions import only_permanent_now
-        from app.models.finding_case import can_tick
+        from app.models.finding_case import WHOLE_FOLDER, can_tick
         roomy = next((i for i, item in enumerate(self._items)
                       if os.path.abspath(item.get("path") or ".") in forecast.room
-                      and is_folder_backed(item) and can_tick(item)), None)
+                      and is_folder_backed(item) and can_tick(item)
+                      and not item.get(WHOLE_FOLDER)), None)     # all of it was asked for
         note = ""
         if roomy is not None:
             self._way_on = [roomy]

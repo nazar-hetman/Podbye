@@ -52,6 +52,8 @@ def keep_advice(entity: dict, path: str = "") -> str:
     risk = normalize_risk(entity.get("risk", "Review"))
     if kind == "duplicate_group" and risk != "Review":
         return ""
+    if entity.get(finding_case.WHOLE_FOLDER):
+        return tr("It holds source code, which no tool can make again.")
     if risk == "Review" or kind in _PERSONAL | _PROGRAM_DATA:
         return finding_case.type_reason(kind)
     ext = os.path.splitext(path)[1].lower()
@@ -139,7 +141,8 @@ def _advice(entity: dict, lead: str, refused: bool) -> tuple[str, bool]:
                   "none. Scan again to see all of them."), False
     if lead == PRIMARY_UNINSTALL:
         return tr("Installed software. If you don't need it, run its uninstaller."), True
-    if lead == PRIMARY_WINDOWS_APPS:
+    if lead == PRIMARY_WINDOWS_APPS and not (kind == "game" and not (
+            entity.get("listed_in_windows") or entity.get("programs_inside"))):
         if finding_case.is_store_data(entity):
             return tr("Belongs to an installed app. If you don't need the app, "
                       "uninstall it through Installed apps."), False
@@ -169,9 +172,9 @@ def _advice(entity: dict, lead: str, refused: bool) -> tuple[str, bool]:
     if kind == "dev_workspace":
         if excluded_paths(entity):
             return tr("Several projects in one folder. Open one under “What's "
-                      "inside” to decide about it."), False
+                      "inside” to decide about it, or delete the whole folder."), False
         return tr("Several projects in one folder. This scan listed none of them "
-                  "separately, so look at them in Explorer."), False
+                  "separately, so look at them in Explorer first."), False
     if lead == PRIMARY_RECYCLE_PARTS:
         if entity.get("parts_review"):
             return tr("Tick what you no longer need. Your source files are not listed."), True

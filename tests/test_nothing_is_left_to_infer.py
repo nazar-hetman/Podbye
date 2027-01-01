@@ -388,8 +388,11 @@ def test_no_action_means_no_action_language(qapp, name, overrides):
     entity.update(overrides)
     world = [entity, _nested("E:/p/a", int(8.6 * GB), "a")]
     p = _panel_for(entity, world)
+    # A folder of projects has one action, and its text speaks of that: the
+    # button takes all of it, projects included (test_delete_whole_folder).
+    only = "whole" if name == "dev_workspace" else ""
     try:
-        assert p._destructive_action(entity) == ""
+        assert p._destructive_action(entity) == only
         assert p._action_header(p._destructive_action(entity)) == ""
         assert p._removal_split(_walk([("x", 1)])) is None
     finally:

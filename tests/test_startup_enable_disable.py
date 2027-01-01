@@ -96,14 +96,14 @@ def reg(monkeypatch):
 
 # ── what may be changed at all ────────────────────────────────────
 
-@pytest.mark.parametrize("source", ["run_hkcu", "startup_folder"])
+@pytest.mark.parametrize("source", ["run_hkcu", "startup_folder", "packaged_app"])
 def test_user_level_sources_are_supported(source):
     assert sc.is_supported(source) is True
 
 
 @pytest.mark.parametrize("source", [
     "run_hklm", "run_hklm_wow", "startup_folder_common", "scheduled_task",
-    "packaged_app", "service", "",
+    "service", "",
 ])
 def test_everything_else_is_read_only(source):
     assert sc.is_supported(source) is False
@@ -116,8 +116,7 @@ def test_an_unsupported_source_is_never_written(reg):
 
 
 @pytest.mark.parametrize("source", [
-    "run_hklm", "run_hklm_wow", "startup_folder_common", "scheduled_task",
-    "packaged_app"])
+    "run_hklm", "run_hklm_wow", "startup_folder_common", "scheduled_task"])
 def test_each_unsupported_source_explains_itself(source):
     assert sc.describe_unsupported(source).strip()
 

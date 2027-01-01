@@ -165,10 +165,12 @@ def test_an_entity_with_nothing_nested_is_unchanged(view):
 
 # ── a folder of projects is not one thing to delete ───────────────
 
-def test_a_workspace_is_not_offered_for_removal(view):
+def test_a_workspace_is_offered_for_removal_only_as_a_whole(view):
     v = view(_workspace_set(), WORKSPACE)
+    panel = v._detail_widget
 
-    assert not v._detail_widget._btn_recycle.isVisibleTo(v)
+    assert not panel._check_btn.isVisibleTo(v)
+    assert panel._btn_recycle.text().startswith("Delete whole folder…")
 
 
 def test_it_says_why_instead_of_just_missing(view):

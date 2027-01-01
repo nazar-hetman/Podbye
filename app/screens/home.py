@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QEvent, Qt, Signal, QTimer
 
-from app.widgets import drive_space, growth_card
+from app.widgets import drive_space
 from app.widgets.panels import Panel, apply_tactical_label
 from app.widgets.pills import Badge
 from app.state.session_store import (
@@ -177,7 +177,6 @@ class HomeScreen(QWidget):
     start_new_requested = Signal()
     stop_requested = Signal()
     open_findings_requested = Signal(dict)
-    open_folder_requested = Signal(dict, str)     # the saved scan, the folder's path
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -268,16 +267,17 @@ class HomeScreen(QWidget):
 
         self._content_layout.addLayout(header)
 
-        # What the drives hold now. Kept through the rebuilds below, so it
+        # ─── What Podbye has done and found so far (rebuilt on navigate) ───
+        self._summary_container = QVBoxLayout()
+        self._summary_container.setSpacing(12)
+        self._content_layout.addLayout(self._summary_container)
+
+        # What the drives hold now. Kept through the rebuilds around it, so it
         # does not blink while they are read again.
         self._drives = drive_space.DriveSpacePanel()
         self._content_layout.addWidget(self._drives)
 
-        self._growth = growth_card.GrowthCard()
-        self._growth.folder_clicked.connect(self._on_open_grown_folder)
-        self._content_layout.addWidget(self._growth)
-
-        # ─── Dynamic area (rebuilt on navigate) ───
+        # ─── The analysis itself (rebuilt on navigate) ───
         self._dynamic_container = QVBoxLayout()
         self._dynamic_container.setSpacing(12)
         self._content_layout.addLayout(self._dynamic_container)
@@ -313,13 +313,8 @@ class HomeScreen(QWidget):
     # ─── Dynamic content rebuild ─────────────────────────────
 
     def _clear_dynamic(self):
-        while self._dynamic_container.count():
-            item = self._dynamic_container.takeAt(0)
-            w = item.widget()
-            if w:
-                self._drop(w)
-            elif item.layout():
-                self._clear_layout(item.layout())
+        self._clear_layout(self._summary_container)
+        self._clear_layout(self._dynamic_container)
 
     def _clear_layout(self, layout):
         while layout.count():
@@ -360,14 +355,11 @@ class HomeScreen(QWidget):
             if previous:
                 self._build_previous_analysis_panel(previous)
             self._update_header_live()
-            self._growth.show_for("")
             return
 
         # Counts as Findings will show them, for a scan it re-judges on opening.
         session = self._with_live_ai(
             with_current_classification(load_session_summary(), last_run=True))
-
-        self._growth.show_for(session.get("session_id", "") if session else "")
 
         if session:
             status = session.get("status", "completed")
@@ -483,7 +475,7 @@ class HomeScreen(QWidget):
 
         lay.addLayout(row)
         panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._dynamic_container.addWidget(panel)
+        self._summary_container.addWidget(panel)
 
     # ─── Header helpers ──────────────────────────────────────
 
@@ -668,7 +660,7 @@ class HomeScreen(QWidget):
         ac.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cards_row.addWidget(ac, stretch=1)
 
-        self._dynamic_container.addLayout(cards_row)
+        self._summary_container.addLayout(cards_row)
 
     # ─── Completed analysis panel ────────────────────────────
 
@@ -1085,11 +1077,6 @@ class HomeScreen(QWidget):
         full = self._load_busy(load_session)
         if full:
             self.open_findings_requested.emit(full)
-
-    def _on_open_grown_folder(self, path: str):
-        full = self._load_busy(load_session)
-        if full:
-            self.open_folder_requested.emit(full, path)
 
     def _open_history_session(self, session_id: str):
         session = self._load_busy(lambda: load_session_by_id(session_id))

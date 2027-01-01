@@ -193,7 +193,7 @@ def test_without_an_uninstaller_windows_list_is_the_fallback(qapp):
     w = _detail_widget(qapp)
     w._windows_apps_cb = lambda: None
     w.populate(_app_entity(""))
-    assert w._btn_primary.text() == "Open Installed apps"
+    assert w._btn_primary.text() == "Uninstall in Settings…"
     assert w._btn_primary.isVisibleTo(w)
     assert not w._btn_recycle.isVisibleTo(w)
     w.deleteLater()

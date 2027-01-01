@@ -229,7 +229,7 @@ def test_no_uninstaller_is_said_and_the_way_out_is_named(panel, path, kind, know
     said = panel._rec_text_lbl.text() + " " + panel._rec_evidence_lbl.text()
     assert "uninstaller" in said and "registered" in said
     assert "Windows Settings > Apps" in said
-    assert panel._btn_primary.text() == "Open Installed apps" or "remove the folder" in said
+    assert panel._btn_primary.text() == "Uninstall in Settings…" or "remove the folder" in said
     assert panel._btn_open.isEnabled() and not panel._btn_open.isHidden()
 
 
@@ -373,10 +373,12 @@ def test_cleanup_refuses_an_installed_program_however_it_got_there(qapp):
 def test_an_unlisted_game_is_sent_to_its_launcher(panel):  # noqa: F811
     panel._windows_apps_cb = lambda: None
     panel.populate(_program("D:/Epic/Game", "game"))
-    assert panel._btn_primary.isHidden(), "Windows' list does not have it"
+    # It has no checkbox, so it needs a way on. Its launcher is in Windows' list.
+    assert panel._btn_primary.text() == "Uninstall in Settings…"
     assert "uninstall it in its launcher" in panel._bottom_lbl.text()
+    assert panel._check_btn.isHidden() and panel._btn_recycle.isHidden()
     panel.populate(_program("D:/steamapps/common/Game", "game", listed_in_windows=True))
-    assert panel._btn_primary.text() == "Open Installed apps"
+    assert panel._btn_primary.text() == "Uninstall in Settings…"
 
 
 # ── each line belongs to one button ───────────────────────────────

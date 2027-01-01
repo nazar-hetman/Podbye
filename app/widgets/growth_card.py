@@ -1,7 +1,7 @@
-"""Which folders grew since the scan before, as a card on Home.
+"""Which folders grew since the scan before, as a part of a scan's detail in History.
 
 Two saved scans are read for it, on a thread. Until the answer is there, and
-when there is no earlier scan of the same place, the card is not shown.
+when there is no earlier scan of the same place, it is not shown.
 """
 from __future__ import annotations
 
@@ -9,13 +9,12 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from app.i18n import tr
 from app.models.finding import _format_size
 from app.services.scan_growth import LEAST, Growth
 from app.widgets.controls import ElidedLabel
-from app.widgets.panels import Panel, apply_tactical_label
 
 SHOWN = 5
 _MONO = "font-family: 'JetBrains Mono';"
@@ -48,7 +47,7 @@ def _read(session_id: str) -> None:
     from app.services import scan_growth
     try:
         found = scan_growth.since_the_scan_before(session_id)
-    except Exception:           # Home does without the card
+    except Exception:           # History does without it
         found = None
     if found is not None:
         _known.clear()
@@ -65,19 +64,16 @@ def _when(started: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(started))
 
 
-class GrowthCard(Panel):
+class GrowthSection(QWidget):
     folder_clicked = Signal(str)        # its path
+    filled = Signal()                   # it is there now, and takes room
 
-    def __init__(self, parent=None):
+    def __init__(self, title: QLabel, parent=None):
         super().__init__(parent)
-        lay = self.with_layout(vertical=True, margins=(14, 12, 14, 12), spacing=8)
-        top = QHBoxLayout()
-        title = QLabel(tr("GREW SINCE THE LAST SCAN"))
-        title.setObjectName("SectionHeader")
-        apply_tactical_label(title, font_size=9, letter_spacing=2)
-        top.addWidget(title)
-        top.addStretch()
-        lay.addLayout(top)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.setSpacing(4)
+        lay.addWidget(title)
         self._dates = QLabel()
         self._dates.setObjectName("Muted")
         self._dates.setStyleSheet("font-size: 10px;")
@@ -86,7 +82,7 @@ class GrowthCard(Panel):
         lay.addWidget(self._rows)
         self._note = QLabel()
         self._note.setObjectName("Muted")
-        self._note.setStyleSheet("font-size: 11px;")
+        self._note.setStyleSheet("font-size: 10px;")
         self._note.setWordWrap(True)
         lay.addWidget(self._note)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -115,22 +111,25 @@ class GrowthCard(Panel):
         for line, folder in enumerate(growth.folders[:SHOWN]):
             grew = f"+{_format_size(folder.bytes)}"
             name = ElidedLabel(folder.name, mode=Qt.ElideMiddle)
+            name.setStyleSheet(f"{_MONO} font-size: 10px;")
             name.setToolTip(folder.path)
             grid.addWidget(name, line, 0)
             new = QLabel(tr("new") if folder.new else "")
             new.setObjectName("Muted")
+            new.setStyleSheet("font-size: 10px;")
             grid.addWidget(new, line, 1)
             size = QLabel(grew)
-            size.setStyleSheet(f"{_MONO} font-size: 12px; font-weight: bold;")
+            size.setStyleSheet(f"{_MONO} font-size: 10px; font-weight: bold;")
             grid.addWidget(size, line, 2, Qt.AlignRight)
             show = QPushButton(tr("Show"))
             show.setCursor(Qt.PointingHandCursor)
-            show.setStyleSheet("padding: 2px 12px; font-size: 11px; min-height: 18px;")
+            show.setObjectName("Subtle")
+            show.setStyleSheet("padding: 1px 10px; font-size: 10px; min-height: 16px;")
             show.setAccessibleName(f"{tr('Show')}: {folder.name}, {grew}")
             show.clicked.connect(lambda _=False, path=folder.path: self.folder_clicked.emit(path))
             grid.addWidget(show, line, 3)
         self.layout().replaceWidget(self._rows, rows)
-        self._rows.hide()               # see HomeScreen._drop
+        self._rows.hide()               # or it paints until it is deleted
         self._rows.deleteLater()
         self._rows = rows
         rows.setVisible(bool(growth.folders))
@@ -140,3 +139,4 @@ class GrowthCard(Panel):
             if not growth.folders else tr("+{n} more", n=more) if more > 0 else "")
         self._note.setVisible(bool(self._note.text()))
         self.show()
+        self.filled.emit()

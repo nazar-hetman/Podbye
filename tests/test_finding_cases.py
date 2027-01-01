@@ -189,7 +189,7 @@ def test_a_program_without_an_uninstaller_leads_to_windows_list(view, monkeypatc
     opened = []
     monkeypatch.setattr(fd.os, "startfile", opened.append, raising=False)
     panel = _open(view, _app())
-    assert panel._btn_primary.text() == "Open Installed apps"
+    assert panel._btn_primary.text() == "Uninstall in Settings…"
     assert panel._btn_recycle.isHidden(), "recycling the folder is not uninstalling"
     panel._btn_primary.click()
     assert opened == ["ms-settings:appsfeatures"] and view.cleaned == []

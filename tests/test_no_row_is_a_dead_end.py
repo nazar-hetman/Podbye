@@ -137,9 +137,10 @@ def test_a_file_that_is_gone_says_so_wherever_it_is_listed(opened, view):  # noq
     assert panel._current_entity["gone"] == "missing"
 
 
-def test_the_folder_itself_offers_no_removal_and_says_what_else_it_holds(opened):
+def test_the_folder_offers_only_all_of_it_and_says_what_else_it_holds(opened):
     panel = opened()
-    assert panel._btn_recycle.isHidden() and panel._btn_primary.isHidden()
+    assert panel._btn_recycle.text().startswith("Delete whole folder…")
+    assert panel._check_btn.isHidden() and panel._btn_primary.isHidden()
     assert "What's inside" in panel._bottom_lbl.text()
     assert panel._consequence_lbl.text().startswith("300 MB more is in files")
     assert "0 B more" not in opened(size_bytes=0)._consequence_lbl.text()

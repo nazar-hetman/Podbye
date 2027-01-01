@@ -6,7 +6,7 @@ its AppxManifest.xml, and Windows keeps whether the task is on under
     HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\
     CurrentVersion\AppModel\SystemAppData\<PackageFamilyName>\<TaskId>\State
 
-Only reading: this module has no way to change a task.
+Only reading: this module has no way to change a task. startup_control does that.
 """
 from __future__ import annotations
 
@@ -19,11 +19,11 @@ from typing import NamedTuple
 _APPMODEL = (r"Software\Classes\Local Settings\Software\Microsoft\Windows"
              r"\CurrentVersion\AppModel")
 _PACKAGES = _APPMODEL + r"\Repository\Packages"
-_STATES = _APPMODEL + r"\SystemAppData"
+TASK_STATES = _APPMODEL + r"\SystemAppData"
 
 # Windows.ApplicationModel.StartupTaskState: 0 off, 1 turned off by the user,
 # 2 on, 3 off by policy, 4 on by policy.
-_ON = {0: False, 1: False, 2: True, 3: False, 4: True}
+TASK_ON = {0: False, 1: False, 2: True, 3: False, 4: True}
 
 _ERROR_INSUFFICIENT_BUFFER = 122
 
@@ -128,16 +128,20 @@ def _registered_packages() -> dict[str, str]:
     return found
 
 
+def task_key(family: str, task_id: str) -> str:
+    """Where Windows keeps whether this task is on, under HKCU."""
+    return f"{TASK_STATES}\\{family}\\{task_id}"
+
+
 def _state(family: str, task_id: str) -> bool | None:
     """On or off as Windows has it, None when nothing is recorded."""
     winreg = _winreg()
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                            f"{_STATES}\\{family}\\{task_id}") as key:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, task_key(family, task_id)) as key:
             value, _ = winreg.QueryValueEx(key, "State")
     except OSError:
         return None
-    return _ON.get(value)
+    return TASK_ON.get(value)
 
 
 def _family_of(full_name: str) -> str:

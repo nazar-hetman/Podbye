@@ -51,16 +51,16 @@ The Qt and PySide source archives attached to the release are provided for depen
 | Feature | What it helps you do |
 | --- | --- |
 | One scan | Scan folders or whole drives. Duplicate comparison and optional AI explanations are stages of the same run, each with its own progress bar. |
-| Home | See the free space of each drive and which folders grew since the last scan of the same place. |
-| Findings with ratings | See what takes up space, by category and size. Each item is rated Safe, Optional, Review or Protected, with the reason. |
+| Home | See what you have cleaned up so far, the result of the last scan and the free space of each drive. |
+| Findings with ratings | See what takes up space, by category and size. Each item is rated Safe, Optional, Review or Protected, with the reason. What has no checkbox still has an action: a program opens its uninstaller or Windows Settings, and a folder of several projects can be deleted as a whole after two questions. |
 | Ask AI | Ask what one item is and what happens if you remove it, using an AI runtime you run yourself. Nothing is asked automatically unless you turn that on. |
 | Duplicates | **Your files** can be cleaned up: **Keep one copy, select the rest** keeps the newest copy of each. **Copies inside apps and builds** are listed read-only, because programs need them. |
 | Selecting | **Choose files…** picks individual files in a folder, **Select what fits** stays within the Recycle Bin's limit, and **Select by risk…** works in disposable categories such as caches, logs and archives. |
 | Quick Cleanup | Review common cleanup targets without starting a full storage analysis. |
 | Recycle Bin by default | Nothing moves until you confirm. Permanent deletion always has its own confirmation. |
 | Keep and protection | Mark important paths to keep. Kept and protected items are never cleaned up. |
-| History | See each cleanup, with recycled and permanently deleted sizes kept apart. |
-| Startups | Understand startup entries, including apps installed as packages (Microsoft Store or MSIX), and turn supported user-level entries off or on again. Packaged apps are read-only. |
+| History | See each cleanup, with recycled and permanently deleted sizes kept apart, and which folders grew between two scans of the same place. |
+| Startups | Understand startup entries, including apps installed as packages (Microsoft Store or MSIX), and turn packaged apps and supported user-level entries off or on again. |
 
 Podbye includes four visual themes (Forest, Amber, Black and Paper) and six interface languages: English, Ukrainian, German, Spanish, French and Polish. Some technical identifiers intentionally remain in English.
 
@@ -68,7 +68,7 @@ Podbye includes four visual themes (Forest, Amber, Black and Paper) and six inte
 
 The animation at the top shows beta.9. The pictures below show beta.10 with sample data only: the programs, files and sizes are made up. There are also [Ukrainian screenshots](docs/screenshots/uk).
 
-![Home dashboard with the free space of each drive, the folders that grew since the last scan, storage totals and a completed Adaptive scan](docs/screenshots/en/home.png)
+![Home dashboard with the all-time cleanup total, storage totals, the free space of each drive and a completed Adaptive scan](docs/screenshots/en/home.png)
 
 ![Findings with a rating for every item and the parts of the selected one](docs/screenshots/en/findings.png)
 
@@ -83,7 +83,7 @@ The animation at the top shows beta.9. The pictures below show beta.10 with samp
 
 ## What to expect from the beta
 
-- **Memory:** scanning several large drives at once can use about 6–7 GB of RAM. On a PC with 8–16 GB, scan one drive at a time.
+- **Memory:** scanning several large drives at once can use about 4.5 GB of RAM (measured with 5.1 million files and folders). On a PC with 8–16 GB, scan one drive at a time.
 - **Large categories:** a category with thousands of items can take a few seconds to open the first time.
 
 Podbye is under active development. Classification is a recommendation, not a guarantee that a file is unnecessary. Review selected paths and the proposed cleanup method before confirming any removal.
@@ -140,9 +140,9 @@ Before cleanup, results more than a day old trigger a confirmation that recommen
 
 ## Startup items
 
-Podbye explains startup entries and can disable or re-enable user-level Run entries and Startup-folder shortcuts through Windows StartupApproved state. It preserves the command or shortcut and verifies each write.
+Podbye explains startup entries and can disable or re-enable user-level Run entries and Startup-folder shortcuts through Windows StartupApproved state. Apps installed as packages (Microsoft Store or MSIX) are switched the way Windows Settings > Apps > Startup does it, unless a policy decides. Podbye preserves the command or shortcut and verifies each write.
 
-System-wide entries, scheduled tasks and apps installed as packages (Microsoft Store or MSIX) remain read-only; manage those in Task Manager or Task Scheduler. Changes affect future logins and do not stop a running application.
+System-wide entries and scheduled tasks remain read-only; manage those in Task Manager or Task Scheduler. Changes affect future logins and do not stop a running application.
 
 ## Documentation
 

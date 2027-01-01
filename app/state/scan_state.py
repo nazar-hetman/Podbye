@@ -13,7 +13,7 @@ import os
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
@@ -252,6 +252,16 @@ class _Cleaned:
         return False
 
 
+def _store_of(key: str) -> str:
+    """The .git folder a normalised *key* is in, or "". A scan measures one and
+    lists none of its files (see scanner._VCS_DIRS)."""
+    for name in ("/.git/", "/.hg/", "/.svn/"):
+        at = key.find(name)
+        if at >= 0:
+            return key[:at + len(name) - 1]
+    return ""
+
+
 class _Receipt(NamedTuple):
     """A cleaned file of which only the path and the size are known."""
 
@@ -270,6 +280,7 @@ class Removal:
     removed: list                # findings that are gone
     left: list                   # those that stay
     by_path: dict                # the ones a partly cleaned bucket still holds
+    stores: dict = field(default_factory=dict)  # .git folders some files went from
 
 
 class ScanState(QObject):
@@ -623,11 +634,12 @@ class ScanState(QObject):
         # Nearly every finding lies somewhere else. The start that the paths on
         # a drive have in common tells, without taking the finding's path apart.
         starts: dict[str, str] = {}
-        for path in cleaned.names | needed:
+        stores = {_store_of(path) for path in cleaned.names} - {""}
+        for path in cleaned.names | needed | stores:
             known = starts.get(path[:2])
             starts[path[:2]] = path if known is None else os.path.commonprefix((known, path))
         wanted = [(start, len(start)) for start in starts.values()]
-        removed, left, by_path, kept_from = [], [], {}, 0
+        removed, left, by_path, kept_from, found = [], [], {}, 0, {}
         for i in range(length if wanted else 0):
             path = source[i].path
             for start, n in wanted:
@@ -641,8 +653,10 @@ class ScanState(QObject):
                 kept_from = i + 1
             elif needed and (key := _norm_key(path)) in needed:
                 by_path[key] = source[i]
+            elif stores and (key := _norm_key(path)) in stores:
+                found[key] = source[i]
         left = left + source[kept_from:length] if removed else source
-        return Removal(source, length, cleaned, removed, left, by_path)
+        return Removal(source, length, cleaned, removed, left, by_path, found)
 
     def remove_entities_by_path(self, paths: set, bytes_by_path: dict | None = None, *,
                                 prepared: Removal | None = None) -> int:
@@ -677,6 +691,21 @@ class ScanState(QObject):
             # A large scan is reopened without its files. What the cleanup
             # recorded about each stands in for them.
             gone = [_Receipt(path, size) for path, size in moved_bytes.items() if path in norm]
+        elif prepared.stores:
+            # Files in .git have no finding. Their folder's measure holds them.
+            unlisted = []
+            for path, size in moved_bytes.items():
+                store = prepared.stores.get(_store_of(path))
+                if store is None or not store.undescended_files:
+                    continue
+                size = min(size, store.undescended_bytes)
+                store.undescended_bytes -= size
+                store.undescended_files -= 1
+                self._total_size = max(0, self._total_size - size)
+                self._cat_sizes[store.category] = max(
+                    0, self._cat_sizes.get(store.category, 0) - size)
+                unlisted.append(_Receipt(path, size))
+            gone = removed_findings + unlisted
         # Each folder with a row -> what was removed below it.
         below: dict[str, list] = {normalized(e.path): [] for e in self._entities}
         for f in gone:

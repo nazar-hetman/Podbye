@@ -94,7 +94,7 @@ class Pc:
         return folder
 
     def set_state(self, family, task_id, state):
-        self.registry.keys[f"{ps._STATES}\\{family}\\{task_id}"] = {"State": state}
+        self.registry.keys[f"{ps.TASK_STATES}\\{family}\\{task_id}"] = {"State": state}
 
 
 @pytest.fixture
@@ -266,15 +266,6 @@ def test_the_whole_list_includes_packaged_apps(pc, monkeypatch):
     monkeypatch.setattr(sd, "_read_scheduled_tasks", lambda: [])
     pc.install(CODEX, _app())
     assert [e.name for e in sd.detect_startup_entries()] == ["ChatGPT"]
-
-
-def test_it_is_read_only(pc, monkeypatch):
-    pc.install(CODEX, _app())
-    entry = _one(pc)
-    monkeypatch.setattr(sc, "_winreg", lambda: pytest.fail("the registry was opened"))
-    assert not sc.is_supported(entry.source)
-    assert sc.set_enabled(entry, False)[0] == sc.UNSUPPORTED
-    assert "app package" in sc.describe_unsupported(entry.source)
 
 
 def test_the_reader_has_no_way_to_write():

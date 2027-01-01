@@ -334,12 +334,18 @@ def expand_targets(root: str, excluded: list) -> list:
     # this scope was computed against, and the safe answer is to take nothing
     # rather than to take a parent whose contents we can no longer account for.
     for excluded_path in keep:
-        if not os.path.exists(excluded_path):
+        if not os.path.lexists(excluded_path):      # a broken link is still there
             return []
 
+    above = set()                     # every folder with an exclusion below it
+    for excluded_path in keep:
+        parent = excluded_path.rpartition("/")[0]
+        while parent and parent not in above:
+            above.add(parent)
+            parent = parent.rpartition("/")[0]
+
     def below(norm_path: str) -> bool:
-        child_prefix = norm_path + "/"
-        return any(k.startswith(child_prefix) for k in keep)
+        return norm_path in above
 
     def is_reparse(path: str) -> bool:
         """A junction, symlink or mount point.

@@ -35,14 +35,15 @@ trust it, but 1.0 doesn't depend on it.
    their ratings are brought up to date. The app never replaces that rule and
    can't show the difference.
    Test: `tests/test_saved_scan_migration.py`.
-3. **Memory on all-drives scans. First step done, needs real-world check.**
+3. **Memory on all-drives scans. First step done.**
    Texts that many files share are held once, and the second list of all paths
    is dropped when the walk ends. Measured with 1.3 million made-up files: 1,126
    bytes a file before and 810 now, and 1,473 before and 1,035 now at the peak,
    while the files are grouped. For 5.4 million files that means a peak of about
    5.2 GB instead of 7.4 GB (worked out, not measured). The results are
    identical.
-   Still to do: measure it in the built app on a real all-drives scan. Every scan now
+   Measured in the built app on 1 January 2027: a peak of 4.49 GB for 5.1 million files
+   and folders on all drives. The estimate for that many was 4.9 GB. Every scan
    writes its peak memory, in total and by stage, to the diagnostics log in
    `%LOCALAPPDATA%\Podbye\diagnostics`, under `=== SCAN`. The two newest logs with
    only that are kept. Test: `tests/test_a_scan_logs_its_peak_memory.py`.
@@ -69,7 +70,7 @@ trust it, but 1.0 doesn't depend on it.
 6. **README pictures. Done.** Home, Findings, Analyze, History, Quick Cleanup and
    Startups are new, and so are the four Ukrainian ones. All of them show made-up
    data; the old Home, Analyze and History pictures showed a real session. Home was
-   drawn again with the cards from items 9 and 10.
+   drawn again with the layout from item 12.
 7. **Work from `wip/after-beta-9`. Done,** except what is listed at the end of
    "Later". Review it and bring it to `dev` as separate
    commits, each with its tests: a warning when a scan can't be saved, faster
@@ -118,7 +119,7 @@ trust it, but 1.0 doesn't depend on it.
 
 ### New features, after the fixes above
 
-9. **Drive space on Home. Done, needs real-world check.** A card at the top shows
+9. **Drive space on Home. Done, needs real-world check.** A card shows
    free and used space for each drive, and marks one with less than a tenth free. It
    is read when Home opens, when the user returns to Podbye and when the Recycle Bin
    was emptied. Each drive is asked on a thread of its own, so one that hangs delays
@@ -127,20 +128,36 @@ trust it, but 1.0 doesn't depend on it.
    Still to do: try it in the built app. Network drives, card readers and BitLocker
    were only tested with imitated answers from Windows.
    Test: `tests/test_home_shows_drive_space.py`.
-10. **What grew since the last scan. Done, needs real-world check.** A card on Home
-    names up to five folders that grew by 50 MB or more between the last scan and the
-    one before of the same place, and opens each in Findings. A folder counts with
+10. **What grew since the last scan. Done, needs real-world check.** A scan's details
+    in History (on Home until item 12) name up to five folders that grew by 50 MB or more between the last scan and the
+    one before of the same place, and open each in Findings. A folder counts with
     everything in it, and growth is named once, at the innermost folder that explains
     it. If "All drives" had other drives the time before, only the ones in both scans
     are compared. Reading two all-drives scans takes 0.5 s off the window's thread.
     Still to do: look at it in the built app after a real scan.
-    Test: `tests/test_home_shows_what_grew.py`.
+    Test: `tests/test_history_shows_what_grew.py`.
 11. **Packaged apps in Startups. Done.** Apps from the Store and other MSIX packages
     declare their startup task in their manifest, not in the registry or the Startup
     folder, so Podbye missed all of them. They are now listed with the name, publisher
     and state Windows shows. Compared with Windows' own list on one PC: all 28 apps are
-    there with the same state, 12 of them packaged. They are read-only for now.
-    Test: `tests/test_packaged_startup_apps.py`.
+    there with the same state, 12 of them packaged. They can be switched off and on as in Windows Settings > Apps >
+    Startup: Podbye writes the same values and reads them back. What a policy decides is
+    left alone.
+    Tests: `tests/test_packaged_startup_apps.py` and
+    `tests/test_packaged_startup_switch.py`.
+12. **Home in a new order. Done.** The all-time total and the scan's figures come first,
+    then the drives, then the analysis with "Open Findings".
+    Test: `tests/test_home_cards_align.py`.
+13. **An action for what has no checkbox. Done, needs real-world check.** A program opens
+    its uninstaller or its entry in Windows Settings. A folder of several projects has
+    "Delete whole folder": the first question lists the projects with their sizes and says
+    when the Recycle Bin can't hold them, the second is the usual one. Protected and kept
+    items stay, and so do links, items named like a Windows folder, and paths too long to
+    open: the cleanup engine refuses a folder that holds any of them, so they are left out
+    and listed first. Version history (`.git`) goes with its project unless it changed
+    after the scan. Checked without deleting on seven real folders of up to 419 GB.
+    Recycling leaves the empty folders, as it does everywhere in Podbye.
+    Test: `tests/test_delete_whole_folder.py`.
 
 ## Left over from beta.9
 
@@ -155,6 +172,9 @@ Not picked yet, in suggested order.
   from the Recycle Bin counts again. This also corrects earlier cleanups.
   Test: `tests/test_a_cleaned_folder_keeps_its_new_size.py`.
 - **Left over:** an emptied folder stays in the list as "0 B".
+- **Left over:** some files with extended attributes, such as drivers, count as "changed"
+  right after a scan, so they can't be cleaned up. Windows gives their attributes
+  differently in a folder listing (0x20) and for the file itself (0x40020).
 - **Folders refused as "changed". Done.** One real cleanup left seven cache folders of
   Steam in place although nothing in them had changed. The check also compared the
   folder's own size and an internal NTFS bit (0x10000000, "has an index of names").

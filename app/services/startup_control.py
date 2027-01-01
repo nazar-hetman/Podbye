@@ -11,6 +11,10 @@ it is, and re-enabling is the same write with a different first byte. That is
 the whole reason this mechanism was chosen over deleting and restoring the
 entry: there is nothing to lose if Podbye is uninstalled halfway through.
 
+An app package (Store or MSIX) has no such value. Windows keeps the state of its
+startup task in the package's own key, and Settings > Apps > Startup changes it
+there. Podbye writes what Settings was seen to write, see _write_task.
+
 Deliberately user-level only. HKLM Run, the shared Startup folder, scheduled
 tasks and services all need elevation, and a cleanup tool that quietly asks for
 administrator rights to switch off a tray icon has overreached. Those sources
@@ -21,7 +25,9 @@ test asserts exactly that, and it stays true.
 """
 from __future__ import annotations
 
-import os
+import time
+
+from app.services.packaged_startup import TASK_ON, task_key
 
 # What the first byte means. The detector reads these; writes have to agree
 # with it or Podbye would disagree with itself about what it just did.
@@ -59,10 +65,17 @@ _SUPPORTED = {
     "startup_folder": ("StartupFolder", True),
 }
 
+PACKAGED = "packaged_app"
+
+# Windows.ApplicationModel.StartupTaskState
+_OFF_BY_USER, _ON_BY_USER = 1, 2
+_BY_POLICY = (3, 4)
+
 OK = "ok"
 UNSUPPORTED = "unsupported"     # not a user-level source; never attempted
 DENIED = "denied"               # Windows refused the write
 FAILED = "failed"               # written, but the read-back disagreed
+BY_POLICY = "by_policy"         # an administrator decided; never overridden
 
 
 def _winreg():
@@ -73,7 +86,7 @@ def _winreg():
 
 def is_supported(source: str) -> bool:
     """True for the sources this module may change - user-level, no elevation."""
-    return source in _SUPPORTED
+    return source in _SUPPORTED or source == PACKAGED
 
 
 def _value_name(entry) -> str:
@@ -112,6 +125,13 @@ def read_state(entry):
     if not is_supported(entry.source):
         return None
     winreg = _winreg()
+    if entry.source == PACKAGED:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _task_path(entry),
+                                0, winreg.KEY_READ) as key:
+                return TASK_ON.get(winreg.QueryValueEx(key, "State")[0])
+        except OSError:
+            return None
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _approved_path(entry),
                             0, winreg.KEY_READ) as key:
@@ -127,6 +147,38 @@ def read_state(entry):
     return None
 
 
+def _task_path(entry) -> str:
+    family, _, task_id = (entry.registration or "").partition("!")
+    if not family or not task_id:
+        raise FileNotFoundError(entry.registration)
+    return task_key(family, task_id)
+
+
+def _write_task(winreg, path: str, enabled: bool) -> str:
+    """Write what Settings > Apps > Startup writes. Returns a result code.
+
+    Watched on Windows 11: on is State 2 and UserEnabledStartupOnce 1, off is
+    State 1 and the time in LastDisabledTime. The key is opened, not created:
+    Windows makes it with the package, so one that is missing is no task.
+    """
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0,
+                        winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+        state = winreg.QueryValueEx(key, "State")[0]
+        if state in _BY_POLICY:
+            return BY_POLICY
+        if state not in TASK_ON:
+            return FAILED               # a state this version does not know
+        if TASK_ON[state] == enabled:
+            return OK
+        if enabled:
+            winreg.SetValueEx(key, "UserEnabledStartupOnce", 0, winreg.REG_DWORD, 1)
+        else:
+            winreg.SetValueEx(key, "LastDisabledTime", 0, winreg.REG_QWORD, int(time.time()))
+        winreg.SetValueEx(key, "State", 0, winreg.REG_DWORD,
+                          _ON_BY_USER if enabled else _OFF_BY_USER)
+    return OK
+
+
 def set_enabled(entry, enabled: bool) -> tuple[str, str]:
     """Switch *entry* on or off. Returns (result code, detail).
 
@@ -138,6 +190,16 @@ def set_enabled(entry, enabled: bool) -> tuple[str, str]:
         return UNSUPPORTED, entry.source
 
     winreg = _winreg()
+    if entry.source == PACKAGED:
+        name = entry.registration
+        try:
+            code = _write_task(winreg, _task_path(entry), enabled)
+        except PermissionError as exc:
+            return DENIED, str(exc)
+        except OSError as exc:
+            return FAILED, str(exc)
+        return (code, name) if code != OK else _confirmed(entry, enabled, name)
+
     path = _approved_path(entry)
     name = _value_name(entry)
     try:
@@ -156,7 +218,10 @@ def set_enabled(entry, enabled: bool) -> tuple[str, str]:
         return DENIED, str(exc)
     except OSError as exc:
         return FAILED, str(exc)
+    return _confirmed(entry, enabled, name)
 
+
+def _confirmed(entry, enabled: bool, name: str) -> tuple[str, str]:
     # Read back through the same path the detector uses. A write that reports
     # success and leaves the old state is the one outcome the UI must never
     # present as done.
@@ -175,6 +240,4 @@ def describe_unsupported(source: str) -> str:
         return "This is in the shared Startup folder — changing it needs administrator rights."
     if source == "scheduled_task":
         return "This is a scheduled task — Podbye does not change those."
-    if source == "packaged_app":
-        return "This belongs to an app package — Podbye does not change those yet."
     return "Podbye cannot change this kind of startup entry."
