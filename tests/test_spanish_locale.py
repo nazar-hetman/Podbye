@@ -31,7 +31,7 @@ def test_spanish_uses_analysis_cleanup_and_findings_terms():
         assert tr("Start Analysis") == "Iniciar análisis"
         assert tr("FINDINGS") == "RESULTADOS"
         assert tr("Start scan") == "Iniciar análisis"
-        assert tr("Images") == "Images"
+        assert tr("Images") == "Imágenes"
     finally:
         set_language(previous)
 

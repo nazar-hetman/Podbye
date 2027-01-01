@@ -11,7 +11,7 @@ import json
 import pytest
 from PySide6.QtWidgets import QLabel
 
-from app.i18n import available_languages, get_language, set_language
+from app.i18n import available_languages, get_language, set_language, tr
 
 
 _NAV = ("Home", "Quick Cleanup", "Analyze", "Findings", "Startups", "History", "Settings")
@@ -61,8 +61,7 @@ def test_rendered_navigation_uses_the_active_ui_language(qapp, language):
 def test_a_historical_session_relocalizes_canonical_values(qapp, language, scope, mode, outcome):
     """An English-created stopped session reads as the current UI language.
 
-    ``Images`` deliberately remains English: it is a PODBYE taxonomy ID, not
-    translated historical prose.
+    The category is stored as ``Images`` and shown by its translated name.
     """
     from app.screens.history import SessionDetail
 
@@ -85,7 +84,7 @@ def test_a_historical_session_relocalizes_canonical_values(qapp, language, scope
         assert scope in rendered
         assert mode in rendered
         assert outcome in rendered
-        assert "Images" in rendered
+        assert tr("Images") in rendered
         assert "All drives" not in rendered
     finally:
         panel.deleteLater()

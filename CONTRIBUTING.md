@@ -30,9 +30,10 @@ and [BUILD.md](BUILD.md) for more detail.
 ## Localization
 
 Translate from the English semantic source and inspect call sites when a term is
-ambiguous. Keep canonical category names, paths, URLs, model identifiers,
-program/publisher names, diagnostic output, and other raw external data
-unchanged. Localize application-defined values when presenting them, without
+ambiguous. Keep paths, URLs, model identifiers, program/publisher names,
+diagnostic output, and other raw external data unchanged. A text with a number
+in it may need more than one form: file them beside the text as `.__one` and, for
+Ukrainian and Polish, `.__few`. Localize application-defined values when presenting them, without
 changing their persisted canonical form. Check text at the minimum supported
 window width.
 

@@ -95,7 +95,7 @@ def test_ukrainian_is_complete():
         f"{len(missing)} untranslated Ukrainian strings, e.g. {missing[:5]}")
 
 
-@pytest.mark.parametrize("code", ["de", "es", "pl"])
+@pytest.mark.parametrize("code", ["de", "es", "fr", "pl"])
 def test_language_in_the_picker_is_complete(code):
     """German, Spanish and Polish are offered beside Ukrainian, so they are
     held to the same line: every string tr() is asked for, literal or not."""
@@ -144,21 +144,10 @@ def test_placeholders_survive_translation(code):
     for key, value in table.items():
         want = set(re.findall(r"\{(\w+)", key))
         got = set(re.findall(r"\{(\w+)", value))
-        if want != got:
+        # "the smallest item" needs no number.
+        if want != got and not (key.endswith(".__one") and want - got <= {"n", "count"}):
             bad.append(f"{key[:40]!r}: expected {sorted(want)}, got {sorted(got)}")
     assert not bad, f"{code}: placeholder mismatch —\n  " + "\n  ".join(bad[:5])
-
-
-def test_french_covers_the_core_ui():
-    """French is partial by design (prose falls back to English), but the
-    everyday UI must be translated."""
-    core = [
-        "Home", "Analyze", "Findings", "Settings", "History", "Startups",
-        "Start scan", "Stop scan", "Ask AI", "Move to Recycle Bin",
-        "Safe", "Review", "Protected", "Cancel", "Close", "Apply",
-    ]
-    missing = [k for k in core if not _table("fr").get(k)]
-    assert not missing, f"French core UI untranslated: {missing}"
 
 
 def test_no_new_untranslatable_ui_strings():
@@ -210,6 +199,15 @@ def test_no_new_untranslatable_ui_strings():
 # labels 0/40 in BOTH languages) while the audit still reported "100%".
 
 
+def _file_labels() -> set[str]:
+    """The third value of every answer categorize() can give."""
+    tree = ast.parse((APP / "models" / "finding.py").read_text(encoding="utf-8"))
+    return {node.value.elts[2].value for node in ast.walk(tree)
+            if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple)
+            and len(node.value.elts) == 4 and isinstance(node.value.elts[2], ast.Constant)
+            and node.value.elts[2].value}
+
+
 def _dynamic_tables() -> dict[str, set[str]]:
     import app.screens.quick_cleanup as qc
     import app.screens.settings as st
@@ -223,6 +221,9 @@ def _dynamic_tables() -> dict[str, set[str]]:
     import app.services.quick_cleanup_detector as qc_detector
     from app.models.entity_grouping import _CONTAINER_LABELS
     from app.services import cleanup_result_classifier as results
+    from app.models import stored_text
+    from app.models.findings_table_model import FindingsFilterProxy
+    from app.screens.analyze import _GROUPING_STAGES
 
     tables = {
         # Why the Recycle Bin did not take something, and the texts used when
@@ -252,6 +253,19 @@ def _dynamic_tables() -> dict[str, set[str]]:
         "file kinds": set(_KIND_BY_EXT.values()) | {OTHER_KIND},
         # Where an app keeps its data, on a group header and on any row
         # under AppData. Reached as tr(location_label(path)).
+        "sort options": {label for _key, label in FindingsFilterProxy.SORT_KEYS},
+        "grouping stages": {*_GROUPING_STAGES.values(), "Grouping storage…"},
+        "drive kinds": {"Fixed", "Removable", "Network", "CD-ROM", "RAM disk", "Unknown"},
+        "display units": {"items", "entities", "files"},
+        # The type of one file in Findings, All files.
+        "file labels": _file_labels(),
+        # What a scan stored as finished English text.
+        "names podbye gives": {
+            *stored_text.NAMES, *stored_text.KINDS,
+            *(name for names in stored_text.NAMES_BY_TYPE.values() for name in names)},
+        "stored reasons": set(stored_text.REASONS),
+        "cleanup errors": {*stored_text.ERRORS, *stored_text.SKIP_REASONS},
+        "scan log": set(stored_text.LOG),
         "app data locations": {label for _marker, label in _CONTAINER_LABELS},
     }
     subs = getattr(st, "_SECTION_SUBS", None)

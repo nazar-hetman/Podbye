@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QFrame, QVBoxLayout, QLabel, QPlainTextEdit
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QTextCursor
 from app.i18n import tr
+from app.models.stored_text import log_text
 
 # Maximum lines retained in the feed before old ones are discarded
 _MAX_LINES = 1000
@@ -70,7 +71,7 @@ class OperatorFeed(QFrame):
 
     def add_line(self, text: str, dim: bool = False):
         """Queue a line for display. Lines are flushed in batches."""
-        self._buffer.append(text)
+        self._buffer.append(log_text(text))
         if not self._flush_timer.isActive():
             self._flush_timer.start()
 
@@ -80,6 +81,7 @@ class OperatorFeed(QFrame):
         One that is no longer there, because the feed has been cleared or is
         full, is said again.
         """
+        old, new = log_text(old), log_text(new)
         for i in range(len(self._buffer) - 1, -1, -1):
             if self._buffer[i] == old:
                 self._buffer[i] = new
@@ -101,7 +103,7 @@ class OperatorFeed(QFrame):
 
     def load_lines(self, lines: list[str]):
         """Bulk-load lines (e.g. restoring from history)."""
-        self._buffer.extend(lines)
+        self._buffer.extend(map(log_text, lines))
         self._flush()
 
     def clear(self):

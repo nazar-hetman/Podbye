@@ -212,6 +212,21 @@ def _set_determinate(bar: QProgressBar, value: int, color: str = None):
 _ELAPSED_COL_WIDTH = 260
 
 
+# What the grouping is doing, by the name its worker gives the step.
+_GROUPING_STAGES = {
+    "started":          "Detecting applications…",
+    "known_dirs":       "Detecting known directories…",
+    "applications":     "Detecting applications…",
+    "browser_profiles": "Grouping browser profiles…",
+    "cache_folders":    "Grouping cache and temp folders…",
+    "protected_paths":  "Grouping system files…",
+    "content_grouping": "Grouping media folders…",
+    "grouping":         "Grouping remaining folders…",
+    "unknown_sweep":    "Sweeping remaining folders…",
+    "complete":         "Grouping complete",
+}
+
+
 class AnalyzeScreen(QWidget):
     
     # Signal emitted when user clicks a category row in Partial Findings
@@ -1439,19 +1454,7 @@ class AnalyzeScreen(QWidget):
 
         total_files = self._scan_state.total_count if self._scan_state else 0
 
-        _phase_labels = {
-            "started":          "Detecting applications…",
-            "known_dirs":       "Detecting known directories…",
-            "applications":     "Detecting applications…",
-            "browser_profiles": "Grouping browser profiles…",
-            "cache_folders":    "Grouping cache and temp folders…",
-            "protected_paths":  "Grouping system files…",
-            "content_grouping": "Grouping media folders…",
-            "grouping":         "Grouping remaining folders…",
-            "unknown_sweep":    "Sweeping remaining folders…",
-            "complete":         "Grouping complete",
-        }
-        stage_text = _phase_labels.get(phase, "Grouping storage…")
+        stage_text = tr(_GROUPING_STAGES.get(phase, "Grouping storage…"))
 
         if phase == "complete":
             self._grouping_complete = True

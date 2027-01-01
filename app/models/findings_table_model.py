@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QStyledItemDelegate, QStyle
 from app.models.deletion_scope import as_whole, shown_bytes
 from app.models.item_key import item_key
 from app.models.reasons import display_age
+from app.models.stored_text import shown_name
 from app.models.risk import normalize_risk, risk_sort_index, risk_colors as _risk_colors
 from app.themes.theme_manager import get_palette
 from app.i18n import tr, get_language
@@ -560,7 +561,13 @@ class FindingsFilterProxy(QSortFilterProxyModel):
 
     @staticmethod
     def _name_words(name: str) -> list:
-        return [w for w in re.split(r"[^a-z0-9]+", (name or "").lower()) if w]
+        return [w for w in re.split(r"[\W_]+", (name or "").lower()) if w]
+
+    @staticmethod
+    def _searched_name(entity: dict) -> str:
+        """The name on the screen, and the stored one when that is different."""
+        stored, shown = entity.get("name", "") or "", shown_name(entity)
+        return (stored if stored == shown else f"{shown}\n{stored}").lower()
 
     def _narrowest_tier(self) -> int:
         """One pass over the source to see how far the query has to reach.
@@ -580,7 +587,7 @@ class FindingsFilterProxy(QSortFilterProxyModel):
             entity = model.get_entity(row)
             if not entity:
                 continue
-            name = entity.get("name", "").lower()
+            name = self._searched_name(entity)
             if any(word.startswith(query) for word in self._name_words(name)):
                 return self._TIER_WORD
             if query in name:
@@ -641,13 +648,14 @@ class FindingsFilterProxy(QSortFilterProxyModel):
         in "npm" followed by a path beginning "c:/" matched "npmc".
         """
         query = self._search_text
-        name = entity.get("name", "").lower()
+        name = self._searched_name(entity)
         if self._search_tier == self._TIER_WORD:
             return any(word.startswith(query) for word in self._name_words(name))
         if self._search_tier == self._TIER_NAME:
             return query in name
 
-        parts = [entity.get("path", ""), entity.get("category", "")]
+        category = entity.get("category", "")
+        parts = [entity.get("path", ""), category, tr(category) if category else ""]
         for loc in entity.get("duplicate_locations", []) or []:
             parts.append(loc.get("path", "") if isinstance(loc, dict)
                          else str(loc))
