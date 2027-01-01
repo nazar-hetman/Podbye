@@ -66,13 +66,21 @@ def directory_chain(directory, info, parent_chain=None):
         return None
 
 
+# One bit, two meanings. Listing a folder, Windows sets it for a cloud file that
+# is fetched when opened (FILE_ATTRIBUTE_RECALL_ON_OPEN). Asked about the file
+# itself, it sets it for some files with extended attributes (FILE_ATTRIBUTE_EA):
+# over half of the files in System32, and drivers. The scan reads listings and
+# cleanup reads files, so a stamp that included the bit never matched there.
+EXTENDED_ATTRIBUTES_BIT = 0x40000
+
+
 def file_stamp(info, parent, change, file_id=None):
     file_id = info.st_ino if file_id is None else file_id
     if not parent or not file_id or not stat.S_ISREG(info.st_mode):
         return b""
     fields = (file_id, getattr(info, "st_birthtime_ns", info.st_ctime_ns),
               change, info.st_size, info.st_mtime_ns,
-              getattr(info, "st_file_attributes", 0))
+              getattr(info, "st_file_attributes", 0) & ~EXTENDED_ATTRIBUTES_BIT)
     return hashlib.sha256(parent + repr(fields).encode("ascii")).digest()
 
 

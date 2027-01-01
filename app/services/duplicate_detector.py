@@ -39,6 +39,7 @@ from app.models.finding import _format_size
 from app.models.smart_entity import SmartEntity
 from app.services.drives import slow_kind, volume_root
 from app.services.duplicate_log import ComparisonLog
+from app.services.cleanup_identity import EXTENDED_ATTRIBUTES_BIT
 from app.services.scanner import _CLOUD_PLACEHOLDER_MASK
 
 _CHUNK = 1 << 20           # small enough that Pause and Stop feel immediate
@@ -507,7 +508,8 @@ class DuplicateDetector(QThread):
             return None
         # Changed since the scan, or moved to the cloud: reading that one
         # would download it.
-        if info.st_size != size or info.st_file_attributes & _CLOUD_PLACEHOLDER_MASK:
+        if info.st_size != size or (
+                info.st_file_attributes & _CLOUD_PLACEHOLDER_MASK & ~EXTENDED_ATTRIBUTES_BIT):
             return None
         links = (info.st_dev, info.st_ino) if info.st_nlink > 1 and info.st_ino else None
         return _File(path, size, info.st_mtime, drive, links,
