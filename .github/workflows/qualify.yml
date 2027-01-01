@@ -30,6 +30,7 @@ concurrency:
 jobs:
   file-systems:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -39,7 +40,19 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Clean up on each file system
         shell: pwsh
-        run: tools/qualify_volumes.ps1 -Out qualification
+        run: |
+          tools/qualify_volumes.ps1 -Out qualification *>&1 | Tee-Object output.txt
+          exit $LASTEXITCODE
+      # The result without opening the log: one note on the run's page.
+      - name: Say what came out
+        if: always()
+        shell: pwsh
+        run: |
+          $lines = @(Get-Content output.txt -Encoding utf8 | Where-Object { $_.Trim() })
+          for ($i = 0; $i -lt [math]::Min($lines.Count, 240); $i += 30) {
+            $part = $lines[$i..([math]::Min($i + 29, $lines.Count - 1))] -join "`n"
+            "::notice title=result $($i / 30 + 1)::" + $part.Replace("%", "%25").Replace("`n", "%0A")
+          }
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -48,6 +61,7 @@ jobs:
 
   upgrade:
     runs-on: windows-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +87,17 @@ jobs:
           if ($LASTEXITCODE) { throw "installer compile failed" }
       - name: Upgrade from ${{ matrix.old }}
         shell: pwsh
-        run: >
-          tools/upgrade_check.ps1 -OldTag ${{ matrix.old }} -OldSource (Resolve-Path old-version)
-          -NewSetup (Get-Item installer\Output\*.exe).FullName -NewFolder dist\Podbye
+        run: |
+          tools/upgrade_check.ps1 -OldTag ${{ matrix.old }} -OldSource (Resolve-Path old-version).Path `
+            -NewSetup (Get-Item installer\Output\*.exe).FullName -NewFolder dist\Podbye *>&1 | Tee-Object output.txt
+          exit $LASTEXITCODE
+      # The result without opening the log: one note on the run's page.
+      - name: Say what came out
+        if: always()
+        shell: pwsh
+        run: |
+          $lines = @(Get-Content output.txt -Encoding utf8 | Where-Object { $_.Trim() })
+          for ($i = 0; $i -lt [math]::Min($lines.Count, 240); $i += 30) {
+            $part = $lines[$i..([math]::Min($i + 29, $lines.Count - 1))] -join "`n"
+            "::notice title=result $($i / 30 + 1)::" + $part.Replace("%", "%25").Replace("`n", "%0A")
+          }

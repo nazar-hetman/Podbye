@@ -11,6 +11,7 @@ param(
     [string[]]$FileSystems = @("NTFS", "exFAT", "FAT32", "FAT", "ReFS")
 )
 $ErrorActionPreference = "Stop"
+trap { Write-Output "FAILED: $_ at line $($_.InvocationInfo.ScriptLineNumber)"; exit 1 }
 $sizes = @{ NTFS = 2048; exFAT = 2048; FAT32 = 2048; FAT = 1024; ReFS = 5120 }
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -47,12 +48,12 @@ try {
             catch { $problem = $_.Exception.Message }
         }
         if ($problem) {
-            Write-Host "`n=== ${fs}: this Windows could not make the disk`n$problem"
+            Write-Output "`n=== ${fs}: this Windows could not make the disk`n$problem"
             @{ filesystem = $fs; error = "not made: $problem"; checks = @() } |
                 ConvertTo-Json | Set-Content (Join-Path $Out "$fs.json") -Encoding utf8
             continue
         }
-        Write-Host "`n=== $fs on ${letter}:"
+        Write-Output "`n=== $fs on ${letter}:"
         & $Python (Join-Path $PSScriptRoot "qualify_volume.py") "${letter}:\" $fs --json (Join-Path $Out "$fs.json")
         if ($LASTEXITCODE) { $failed++ }
     }
@@ -63,6 +64,6 @@ finally {
         Remove-Item $disk.FullName -Force
     }
     Remove-Item $work -Recurse -Force
-    Write-Host "`nAll test disks removed."
+    Write-Output "`nAll test disks removed."
 }
 exit $failed

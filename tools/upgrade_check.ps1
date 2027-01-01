@@ -7,6 +7,7 @@
 # account's Podbye settings, saved scans and History.
 param([string]$OldTag, [string]$OldSource, [string]$NewSetup, [string]$NewFolder, [string]$Python = "python")
 $ErrorActionPreference = "Stop"
+trap { Write-Output "FAILED: $_ at line $($_.InvocationInfo.ScriptLineNumber)"; exit 1 }
 if ($env:GITHUB_ACTIONS -ne "true") { throw "This replaces Podbye's data. It runs on GitHub's machines only." }
 
 $version = $OldTag.TrimStart("v")
@@ -17,7 +18,7 @@ $env:QT_QPA_PLATFORM = "offscreen"; $env:PYTHONUTF8 = "1"
 
 function Invoke-Data([string]$Source) {
     $env:PYTHONPATH = $Source
-    & $Python -P $data @args
+    & $Python -P $data @args 2>&1 | ForEach-Object { "$_" } | Write-Output
     if ($LASTEXITCODE) { throw "upgrade_data.py $($args[0]) failed ($LASTEXITCODE)" }
 }
 function Install([string]$Setup) {
@@ -57,10 +58,10 @@ Invoke-Data $OldSource read "$work\files" "$work\before.json"
 $running = Open-Podbye
 Install (Resolve-Path $NewSetup).Path
 $running.Refresh()
-Write-Host "the open old version was closed by Setup: $($running.HasExited)"
+Write-Output "the open old version was closed by Setup: $($running.HasExited)"
 if (-not $running.HasExited) { Close-Podbye $running; Install (Resolve-Path $NewSetup).Path }
 $installed = (Get-Item "$app\Podbye.exe").VersionInfo.ProductVersion
-Write-Host "installed after the upgrade: $installed"
+Write-Output "installed after the upgrade: $installed"
 Close-Podbye (Open-Podbye)
 Invoke-Data (Split-Path $PSScriptRoot) read "$work\files" "$work\after.json"
 
@@ -71,8 +72,8 @@ $found = Get-ChildItem $app -Recurse -File | ForEach-Object { $_.FullName.Substr
 $different = @($wanted | Where-Object {
     -not (Test-Path "$app\$_") -or (Get-FileHash "$app\$_").Hash -ne (Get-FileHash "$root\$_").Hash })
 $left = @($found | Where-Object { $_ -notin $wanted })
-Write-Host "files of the new version missing or different: $($different.Count) $($different -join ', ')"
-Write-Host "files left over from ${version}: $($left.Count) $($left -join ', ')"
+Write-Output "files of the new version missing or different: $($different.Count) $($different -join ', ')"
+Write-Output "files left over from ${version}: $($left.Count) $($left -join ', ')"
 
 & $Python $data compare "$work\before.json" "$work\after.json"
 $lost = $LASTEXITCODE
@@ -80,5 +81,5 @@ $lost = $LASTEXITCODE
 Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
 Start-Sleep 3
 $kept = Test-Path "$env:APPDATA\Podbye\config.json"
-Write-Host "an unattended uninstall keeps the data: $kept"
+Write-Output "an unattended uninstall keeps the data: $kept"
 if ($lost -or $different.Count -or $left.Count -or -not $kept) { exit 1 }

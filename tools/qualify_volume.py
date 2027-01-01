@@ -13,6 +13,7 @@ The disk's own Recycle Bin settings are set for the checks and removed after.
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import json
 import os
 import shutil
@@ -349,6 +350,8 @@ def main():
     root = args.root[:2] + "\\"
     refuse_other_disks(root, args.filesystem)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    # A step that never ends says where it stands, and the disks are still removed.
+    faulthandler.dump_traceback_later(420, exit=True, file=sys.stdout)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     # Never the user's settings, Keep list or History.
     profile = tempfile.mkdtemp(prefix="podbye-qualify-")
