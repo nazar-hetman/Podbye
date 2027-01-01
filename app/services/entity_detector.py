@@ -2326,6 +2326,69 @@ def _pass_self(ctx: "_DetectionContext"):
         ctx.log(f"[smart]   → protected {found} of Podbye's own folder(s)")
 
 
+# VS Code's own folder in the profile, and what its row is called. Every
+# extension in it carries a package.json, so it was read as a folder of some
+# thirty projects, each of them a project to keep or delete, and the
+# node_modules an extension runs on were rated Safe.
+_EDITOR_DATA = {
+    ".vscode": "VS Code (extensions and settings)",
+    ".vscode-insiders": "VS Code Insiders (extensions and settings)",
+}
+
+
+def editor_data_name(path: str) -> str:
+    """The name of VS Code's folder in a user profile, or "". The .vscode folder
+    in a project holds that project's settings and is not meant."""
+    parent, _, leaf = path.replace("\\", "/").lower().rstrip("/").rpartition("/")
+    return _EDITOR_DATA.get(leaf, "") if _is_user_home_dir(parent) else ""
+
+
+def _pass_editor_data(ctx: "_DetectionContext"):
+    """VS Code's extensions and settings are one item: application data."""
+    ctx.confidence = 0.9
+    for f in ctx.all_dirs:
+        name = editor_data_name(f.path)
+        norm = f.path.replace("\\", "/").lower().rstrip("/")
+        if not name or norm in ctx.claimed_paths:
+            continue
+        ent = _build_entity(ctx, f.path, name, "application_data",
+                            ctx.sample(norm), "Application support data path")
+        ctx.emit_entity(ent, ctx.claim(norm))
+
+
+def fold_saved_editor_data(entities: list) -> int:
+    """_pass_editor_data for a scan saved before it existed, in place.
+
+    The row's own bytes and what was charged to the rows inside add up to the
+    whole folder. Returns how many rows went into it.
+    """
+    def norm(path):
+        return path.replace("\\", "/").lower().rstrip("/")
+
+    folded = 0
+    for row in list(entities):
+        name = editor_data_name(row.path)
+        if not name or row.entity_type == "duplicate_group" or row.removable_file_paths:
+            continue
+        root = norm(row.path)
+        inside = {id(e) for e in entities if e is not row
+                  and e.entity_type != "duplicate_group"
+                  and (norm(e.path) + "/").startswith(root + "/")}
+        if not inside and row.entity_type == "application_data":
+            continue
+        row.entity_type, row.name, row.risk = "application_data", name, "Review"
+        row.size_bytes += row.contained_bytes
+        row.file_count += row.contained_files
+        row.folder_count += sum(e.folder_count + 1 for e in entities
+                                if id(e) in inside and not e.removable_file_paths)
+        row.contained_bytes = row.contained_files = 0
+        row.contained_paths = []
+        row.refresh_metrics()
+        entities[:] = [e for e in entities if id(e) not in inside]
+        folded += len(inside)
+    return folded
+
+
 def _norm_self_data_dirs() -> tuple[str, ...]:
     from app.services.self_paths import data_dirs
     return data_dirs()
@@ -5310,6 +5373,9 @@ def detect_entities(
         extra_pats = tuple(
             p.lower().strip() for p in extra_monolith_patterns if p.strip()
         )
+
+    # Whole, before anything in it can be named for itself.
+    _pass_editor_data(ctx)
 
     # PHASE 1 -- discovery (claim known monolith roots first).
     _phase1_discovery(ctx, extra_pats)

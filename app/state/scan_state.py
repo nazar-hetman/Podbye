@@ -2219,8 +2219,10 @@ class ScanState(QObject):
         # without a rescan. The session file is not rewritten; older results
         # keep their version and the cleanup gate still refuses them.
         from app.services.entity_detector import (
-            CLASSIFIER_VERSION, migrate_saved_verdicts, separate_saved_rows)
+            CLASSIFIER_VERSION, fold_saved_editor_data, migrate_saved_verdicts,
+            separate_saved_rows)
         separate_saved_rows(self._entities)
+        fold_saved_editor_data(self._entities)
         if self._classifier_version != CLASSIFIER_VERSION:
             changed = migrate_saved_verdicts(
                 self._classifier_version, self._entities, self._findings)

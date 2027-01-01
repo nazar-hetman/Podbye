@@ -158,6 +158,12 @@ trust it, but 1.0 doesn't depend on it.
     after the scan. Checked without deleting on seven real folders of up to 419 GB.
     Recycling leaves the empty folders, as it does everywhere in Podbye.
     Test: `tests/test_delete_whole_folder.py`.
+14. **VS Code's folder is one item. Done.** `.vscode` in the user's profile was read as a
+    folder of projects, because every extension has a `package.json`. It is application
+    data now, extensions included, without "Delete whole folder". The `node_modules` in
+    the extensions are no longer rated Safe, and copies of extension files are only shown.
+    Scans saved before are put right when they are opened.
+    Test: `tests/test_vs_code_data_is_one_item.py`.
 
 ## Left over from beta.9
 

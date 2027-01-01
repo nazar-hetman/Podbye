@@ -34,7 +34,8 @@ _PROGRAM_FOLDERS = frozenset({
     "node_modules", "site-packages", "dist-packages", "venv", ".venv", "virtualenv",
     "build", "bin", "obj", "dist", "_internal", "runtime", "runtimes",
 })
-_PROGRAM_PLACES = ("/library/lib/", "/torch/lib/")
+_PROGRAM_PLACES = ("/library/lib/", "/torch/lib/",
+                   "/.vscode/extensions/", "/.vscode-insiders/extensions/")
 # Parts of programs wherever they lie. Not .exe: that may be a saved installer.
 _LIBRARIES = frozenset({
     ".dll", ".pyd", ".so", ".dylib", ".sys", ".lib", ".node", ".ocx", ".drv", ".a",
