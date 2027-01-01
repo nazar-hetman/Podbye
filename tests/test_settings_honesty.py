@@ -14,7 +14,7 @@ Three neighbouring faults are covered here too, all the same shape — the scree
 stating something the code does not back up:
 
   * paths in About that no code has ever created (reports, cache/hashes.db) and
-    a logs folder that is always empty because logging is console-only;
+    a logs folder that no code ever wrote to;
   * "small • local model" printed for every LM Studio model, which reports no
     size at all, so a 70B model was labelled small;
   * sliders that only persisted on mouse release, so a value set with the
@@ -171,8 +171,13 @@ def test_the_session_store_is_listed_because_it_is_the_big_one(screen):
     assert "sessions" in screen._storage_size_lbls
 
 
-def test_no_button_offers_to_open_a_logs_folder_that_stays_empty():
-    """Logging is console-only, so the button created an empty folder."""
+def test_the_diagnostics_button_opens_the_folder_crashes_are_written_to(screen, monkeypatch):
+    """The old "Open logs folder" opened one that nothing was ever written to."""
+    from app import diagnostics
+    opened = []
+    monkeypatch.setattr(screen, "_reveal_path", opened.append)
+    screen._btn_diagnostics.click()
+    assert opened == [str(diagnostics.diagnostics_dir())]
     assert not hasattr(SettingsScreen, "_open_logs_folder")
 
 

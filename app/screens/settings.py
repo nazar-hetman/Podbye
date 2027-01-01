@@ -17,7 +17,7 @@ from app.widgets.controls import (ElidedLabel, TacticalCheckBox,
                                   TacticalComboBox, style_container)
 from app.themes.theme_manager import THEME_NAMES, THEME_KEYS, get_palette, theme_signaller
 from app.i18n import (available_languages, display_name, explanation_languages,
-                      tr)
+                      tr, tr_count)
 from app.services.ollama_client import LOCAL_ENDPOINT
 from app.services.model_download import ModelDownload
 
@@ -747,8 +747,8 @@ class SettingsScreen(QWidget):
         if count is None:
             self._library_count_lbl.setText(tr("No server connected"))
             return
-        noun = tr("model") if count == 1 else tr("models")
-        self._library_count_lbl.setText(f"{count} {noun} {tr('available')}")
+        self._library_count_lbl.setText(
+            tr_count("{n} models available", count, singular="{n} model available", n=count))
 
     def _update_model_meta(self):
         idx = self._model_combo.currentIndex()
@@ -2083,21 +2083,31 @@ class SettingsScreen(QWidget):
         # Diagnostics
         diag_panel = Panel(alt=True)
         dg_lay = diag_panel.with_layout(vertical=True, margins=(14, 12, 14, 12), spacing=10)
-        # Not diagnostics: there is nothing here that reports on a fault. The
-        # panel holds one maintenance action and the product metadata under it,
-        # so it says so. "Open logs folder" was the only diagnostic it ever had
-        # and it was removed when it turned out Podbye logs to the console.
+        # The crash logs, one maintenance action and the product metadata.
         dg_lay.addLayout(_panel_title(tr("Maintenance"), tr("reset & product info")))
         self._register_styled_panel(diag_panel)
+
+        # app/diagnostics.py makes this folder at every start, before the window.
+        from app.diagnostics import diagnostics_dir
+        self._btn_diagnostics = QPushButton(tr("Open diagnostics folder"))
+        self._btn_diagnostics.setObjectName("Ghost")
+        self._btn_diagnostics.setCursor(Qt.PointingHandCursor)
+        self._btn_diagnostics.setStyleSheet(self._utility_btn_qss())
+        self._btn_diagnostics.setToolTip(str(diagnostics_dir()))
+        self._btn_diagnostics.clicked.connect(
+            lambda: self._reveal_path(str(diagnostics_dir())))
+        dg_lay.addLayout(_setting_row(
+            tr("Crash logs"),
+            tr("If Podbye crashed, the newest file here says where. It stays on this "
+               "computer. Read it before you attach it to a report."),
+            self._btn_diagnostics))
+        dg_lay.addWidget(_divider())
 
         btn_row = QWidget()
         br_lay = QHBoxLayout(btn_row)
         br_lay.setContentsMargins(0, 0, 0, 0)
         br_lay.setSpacing(8)
 
-        # "Open logs folder" used to live here. Podbye configures logging to the
-        # console only, so the button created an empty directory and opened it —
-        # a support action that could never produce anything to send.
         # Quiet at rest, dangerous on contact. #Danger paints a filled red
         # button, which made the loudest thing on this page an action nobody
         # comes here to perform — and Analyze's Stop button shares that name,

@@ -62,7 +62,7 @@ The Qt and PySide source archives attached to the release are provided for depen
 | History | See each cleanup, with recycled sizes, permanently deleted sizes and removed programs kept apart, and which folders grew between two scans of the same place. |
 | Startups | Understand startup entries, including apps installed as packages (Microsoft Store or MSIX), and turn packaged apps and supported user-level entries off or on again. |
 
-Podbye includes four visual themes (Forest, Amber, Black and Paper) and six interface languages: English, Ukrainian, German, Spanish, French and Polish. Some technical identifiers intentionally remain in English.
+Podbye includes four visual themes (Forest, Amber, Black and Paper) and six interface languages: English, Ukrainian, German, Spanish, French and Polish. Paths, model names and a few diagnostic lines stay as they are.
 
 ## Screenshots
 
@@ -90,7 +90,11 @@ Podbye is under active development. Classification is a recommendation, not a gu
 
 If something cannot be classified with enough confidence, Podbye leaves it for review. Unusual application layouts, custom sync locations and other unfamiliar data may still be classified incorrectly or remain unrecognized.
 
-Feedback on incorrect classifications, confusing workflows and unexpected behavior is particularly useful. Please use [GitHub Issues](https://github.com/nazar-hetman/Podbye/issues/new/choose) for bug reports and feature requests. Include your Podbye version, steps to reproduce and a screenshot if helpful. Remove personal paths and sensitive information before posting. For general discussion, use [GitHub Discussions](https://github.com/nazar-hetman/Podbye/discussions).
+Feedback on incorrect classifications, confusing workflows and unexpected behavior is particularly useful. Please use [GitHub Issues](https://github.com/nazar-hetman/Podbye/issues/new/choose) for bug reports and feature requests. Include your Podbye version, steps to reproduce and a screenshot if helpful. Remove personal paths and sensitive information before posting.
+
+If Podbye crashed, add its log: **Settings → About → Open diagnostics folder**, or `%LOCALAPPDATA%\Podbye\diagnostics` if Podbye no longer opens. The newest file says where it stopped. Logs stay on your computer and hold no scan results, but an error can name the file it was about, so read the log before you post it.
+
+For general discussion, use [GitHub Discussions](https://github.com/nazar-hetman/Podbye/discussions).
 
 ## Installation and updates
 

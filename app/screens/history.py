@@ -1113,7 +1113,7 @@ class HistoryScreen(QWidget):
         if total <= self._MAX_VISIBLE_ROWS:
             return None
         lbl = QLabel(tr("{total} {noun} · scroll the list for older ones.",
-                        total=total, noun=tr(noun)))
+                        total=total, noun=tr_count(noun, total)))
         lbl.setObjectName("Muted")
         lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 9px;")
         return lbl
@@ -1143,8 +1143,12 @@ class HistoryScreen(QWidget):
         title = QLabel(tr("HISTORY"))
         apply_tactical_label(title, font_size=15, letter_spacing=4)
         topbar.addWidget(title)
-        topbar.addStretch()
-        topbar.addWidget(self._summary_label())
+        topbar.addSpacing(24)
+        # The stretch belongs to the label: beside a spacer, a label that wraps
+        # got a third of the free width and folded into four lines.
+        summary = self._summary_label()
+        summary.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        topbar.addWidget(summary, stretch=1)
         root.addLayout(topbar)
 
         # ── Dual workspaces — equal weight ────────────────────────
