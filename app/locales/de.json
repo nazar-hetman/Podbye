@@ -736,7 +736,7 @@
   "{count:,} filesystem items · {size}": "{count:,} Dateisystemelemente · {size}",
   "{drives} · {count} fixed drives · {used} used of {total}": "{drives} · {count} interne Laufwerke · {used} von {total} verwendet",
   "{drive} · {kind} · {free} free of {total}": "{drive} · {kind} · {free} frei von {total}",
-  "{entities} entities · {raw:,} raw items · {size}": "{entities} Ergebnisse · {raw:,} Rohdaten-Elemente · {size}",
+  "{entities} entities · {raw:,} raw items · {size}": "{entities} Ergebnisse · {raw:,} Elemente · {size}",
   "{kind} · in {folder}": "{kind} · in {folder}",
   "{label} — {n} item(s) · {size}": "{label} – {n} Elemente · {size}",
   "{n:,} files currently in use": "{n:,} Dateien derzeit in Verwendung",

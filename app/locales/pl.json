@@ -796,7 +796,7 @@
   "{count} active": "aktywne: {count}",
   "{count} pending": "oczekujące: {count}",
   "{count} unavailable": "niedostępne: {count}",
-  "{entities} entities · {raw:,} raw items · {size}": "wyniki: {entities} · surowe elementy: {raw:,} · {size}",
+  "{entities} entities · {raw:,} raw items · {size}": "wyniki: {entities} · elementy: {raw:,} · {size}",
   "{label} — {n} item(s) · {size}": "{label} — elementy: {n} · {size}",
   "{locked:,} in use · {failed:,} need attention": "używane: {locked:,} · wymagają uwagi: {failed:,}",
   "{n:,} could not be cleaned": "nie udało się wyczyścić: {n:,}",

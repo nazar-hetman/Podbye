@@ -396,7 +396,9 @@ class HomeScreen(QWidget):
         l.setObjectName("Muted")
         l.setStyleSheet("font-size: 10px;")
         l.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
-        l.setMinimumWidth(78)
+        # Wider where the words are longer: "elementów wyczyszczono".
+        l.ensurePolished()
+        l.setMinimumWidth(max(78, l.sizeHint().width()))
         col.addWidget(l)
         return col
 
@@ -467,11 +469,12 @@ class HomeScreen(QWidget):
         split = QLabel(said)
         split.setObjectName("Muted")
         split.setStyleSheet("font-size: 10px;")
+        # On one line it was wider than a small window leaves beside the counts.
+        split.setWordWrap(True)
         split.setToolTip(tr("Recycled files still use disk space until the Recycle Bin is "
                             "emptied. Podbye does not re-measure the drive after a cleanup."))
         hero.addWidget(split)
-        row.addLayout(hero)
-        row.addStretch()
+        row.addLayout(hero, stretch=1)
 
         for value, label in [
             (f"{scans:,}",            tr("scans")),

@@ -25,6 +25,8 @@ and both are exempt — the rule is that text is never silently cut.
 import time
 
 import pytest
+from unittest.mock import patch
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
@@ -145,13 +147,23 @@ def _build_screens() -> list[tuple[str, QWidget]]:
     store = SettingsStore()
     screens: list[tuple[str, QWidget]] = []
 
+    # A few months of use. An empty Home and an idle Analyze hold no long line.
     home = HomeScreen()
     home.set_scan_state(_scan_state())
-    home.refresh()
+    with patch("app.state.session_store.cleanup_totals", lambda *_a: dict(
+            recycled_bytes=48 * 1024 ** 3, permanent_bytes=12 * 1024 ** 3,
+            program_bytes=3 * 1024 ** 3, cleaned_bytes=63 * 1024 ** 3, programs=2,
+            cleanups=113, cleaned_items=146_238)), patch(
+            "app.screens.home.load_summary", lambda: dict(
+                analyze_sessions=126, total_scanned_bytes=33 * 1024 ** 4)):
+        home.refresh()
     screens.append(("Home", home))
 
     analyze = AnalyzeScreen()
-    analyze.set_scan_state(_scan_state())
+    analyze_state = _scan_state()
+    analyze_state._scanned_count = 1_180_952
+    analyze.set_scan_state(analyze_state)
+    analyze._update_partial_table()
     screens.append(("Analyze", analyze))
 
     st = _scan_state()
@@ -276,6 +288,17 @@ def _clipped(root: QWidget) -> list[str]:
     return bad
 
 
+def _wider_than_its_view(root: QWidget) -> list[str]:
+    """A page that cannot scroll sideways loses whatever does not fit."""
+    return [f"CLIP-PAGE {_describe(area, root)}: the page needs {area.widget().width()}px, "
+            f"has {area.viewport().width()}px"
+            for area in root.findChildren(QScrollArea)
+            if area.isVisibleTo(root) and area.widget() is not None
+            and area.widget().isVisibleTo(root)
+            and area.horizontalScrollBarPolicy() == Qt.ScrollBarAlwaysOff
+            and area.widget().width() > area.viewport().width() + 1]
+
+
 def _clipped_headers(root: QWidget) -> list[str]:
     bad: list[str] = []
     for view in root.findChildren(QAbstractItemView):
@@ -322,7 +345,8 @@ def test_no_screen_cuts_its_own_text_off(app, language):
             screen.resize(196 if name == "Sidebar" else width, height)
             _settle(screen, app)
             problems += [f"{name} at {width}x{height}: {p}"
-                         for p in _clipped(screen) + _clipped_headers(screen)]
+                         for p in _clipped(screen) + _clipped_headers(screen)
+                         + _wider_than_its_view(screen)]
     _destroy(built, app)
     assert not problems, (
         f"{language}: text is cut off —\n  " + "\n  ".join(problems))

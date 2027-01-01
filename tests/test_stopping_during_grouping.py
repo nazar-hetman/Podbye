@@ -357,7 +357,7 @@ def test_the_partial_findings_table_fills_in(dressed):
             dressed.processEvents()
 
         assert s._pf_table.rowCount() > 0
-        assert "Partial" in s._pf_sub.text(), s._pf_sub.text()
+        assert "Partial" in s._pf_sub.full_text(), s._pf_sub.full_text()
     finally:
         s.deleteLater()
         dressed.processEvents()

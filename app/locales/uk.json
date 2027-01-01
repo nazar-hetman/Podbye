@@ -1202,7 +1202,7 @@
   "{days}d ago": "{days}д тому",
   "{drives} · {count} fixed drives · {used} used of {total}": "{drives} · дисків: {count} · зайнято {used} з {total}",
   "{drive} · {kind} · {free} free of {total}": "{drive} · {kind} · вільно {free} з {total}",
-  "{entities} entities · {raw:,} raw items · {size}": "згрупованих результатів: {entities} · елементів файлової системи: {raw:,} · {size}",
+  "{entities} entities · {raw:,} raw items · {size}": "знахідок: {entities} · елементів: {raw:,} · {size}",
   "{contents} ({size})": "{contents} ({size})",
   "{model} installed.": "{model} встановлено.",
   "{model} is already installed.": "{model} уже встановлено.",

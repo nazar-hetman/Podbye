@@ -275,7 +275,7 @@
   "{drive} · {kind} · {free} free of {total}": "{drive} · {kind} · {free} libres de {total}",
   "{stage} · {count} · {results:,} grouped results": "{stage} · {count} · {results:,} resultados agrupados",
   "// Scanning — categories after entity detection": "// Analizando: las categorías aparecerán tras detectar los elementos",
-  "{entities} entities · {raw:,} raw items · {size}": "{entities} resultados agrupados · {raw:,} elementos sin agrupar · {size}",
+  "{entities} entities · {raw:,} raw items · {size}": "{entities} resultados · {raw:,} elementos · {size}",
   "{label} — {n} item(s) · {size}": "{label} — {n} elementos · {size}",
   "⚠  {n} protected item(s) will be skipped — system-critical paths are never deleted.": "⚠ Se omitirán {n} elementos protegidos: las rutas críticas del sistema nunca se eliminan.",
   "{n} item(s) you are keeping were left out of this cleanup.": "Se excluyeron {n} elementos ignorados de esta limpieza.",
