@@ -192,6 +192,18 @@ ERRORS = (
 # and its timings ("[smart] pass 3", "[perf]") stay as they are, for reports.
 
 LOG = (
+    "[scan] complete: {n} entities · findings explanations disabled",
+    "[scan] duplicates: {n} entities",
+    "[scan] starting recursive walk: {n} roots ({folders})",
+    "[scan] starting recursive walk: {folder}",
+    "[scan] symlinks/junctions: skipped (not followed)",
+    "[scan] cross-volume descent: off (staying on the selected drive(s))",
+    "[scan] cross-volume descent: on",
+    "[scan] {n} items · {time}s · {rate}/s",
+    "[dedup] {n} files share a size with another",
+    "[cloud] detected {app} sync root at {folder}",
+    "[cloud] {n} entities in cloud-synced paths",
+    "[cleanup] skipped: {name}: {reason}",
     "[scan] target: all fixed drives ({letters})",
     "[scan] target selected: {folder}",
     "[scan] no fixed drives detected — pick a folder instead",

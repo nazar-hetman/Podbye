@@ -1673,8 +1673,9 @@ class CleanupWorker(QThread):
                     )
             else:
                 if permanent:
+                    # A file with another name keeps its space until that one goes too.
                     size = sum(info.st_size for info in entries.values()
-                               if stat.S_ISREG(info.st_mode))
+                               if stat.S_ISREG(info.st_mode) and info.st_nlink < 2)
                 _record_success(result, path, size, permanent=permanent)
 
         if self._cancel or result.session_changed or result.unverified:

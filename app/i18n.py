@@ -246,11 +246,26 @@ _QT_DETAILS_KEYS = {
     "Hide Details…": "Hide Details…",
 }
 
+# The menu on a right click in a text field or a text that can be selected.
+_QT_MENU_CONTEXTS = frozenset({"QLineEdit", "QWidgetTextControl"})
+_QT_MENU_KEYS = {
+    "&Undo": "Undo",
+    "&Redo": "Redo",
+    "Cu&t": "Cut",
+    "&Copy": "Copy",
+    "&Paste": "Paste",
+    "Delete": "Delete",
+    "Select All": "Select All",
+    "Copy &Link Location": "Copy link address",
+}
+
 
 def qt_button_text(source: str) -> str | None:
-    """The active language's text for one of Qt's standard buttons, or None
+    """The active language's text for one of Qt's standard buttons or menu
+    commands, or None
     to let Qt keep its own (English, or no translation available)."""
-    key = QT_BUTTON_KEYS.get(source) or _QT_DETAILS_KEYS.get(source)
+    key = (QT_BUTTON_KEYS.get(source) or _QT_DETAILS_KEYS.get(source)
+           or _QT_MENU_KEYS.get(source))
     if not key or LANGUAGES.get(_lang, "en") == "en":
         return None
     text = tr(key)
@@ -272,7 +287,8 @@ def install_qt_button_translator(app) -> None:
         def translate(self, context, source, disambiguation=None, n=-1):
             # None, not "": Qt treats an empty string as the translation.
             if (context == "QPlatformTheme"
-                    or (context == "QMessageBox" and source in _QT_DETAILS_KEYS)):
+                    or (context == "QMessageBox" and source in _QT_DETAILS_KEYS)
+                    or (context in _QT_MENU_CONTEXTS and source in _QT_MENU_KEYS)):
                 return qt_button_text(source)
             return None
 

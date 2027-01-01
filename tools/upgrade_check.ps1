@@ -18,7 +18,7 @@ $env:QT_QPA_PLATFORM = "offscreen"; $env:PYTHONUTF8 = "1"
 
 function Invoke-Data([string]$Source) {
     $env:PYTHONPATH = $Source
-    & $Python -P $data @args 2>&1 | ForEach-Object { "$_" } | Write-Output
+    & $Python -X faulthandler -P $data @args 2>&1 | ForEach-Object { "$_" } | Write-Output
     if ($LASTEXITCODE) { throw "upgrade_data.py $($args[0]) failed ($LASTEXITCODE)" }
 }
 function Install([string]$Setup) {
@@ -36,7 +36,8 @@ function Open-Podbye {
     $p
 }
 function Close-Podbye($p) {
-    if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(15000)) { throw "Podbye did not close" }
+    $asked = $p.CloseMainWindow()
+    if (-not $asked -or -not $p.WaitForExit(60000)) { throw "Podbye did not close (the window took the request: $asked)" }
 }
 
 $release = "https://github.com/nazar-hetman/Podbye/releases/download/$OldTag"

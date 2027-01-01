@@ -8,6 +8,7 @@ that is smaller than 8 GB, and only inside one folder it makes there.
 
 Each check prints what was promised, what happened, and ok or DIFFERENT. A
 DIFFERENT line is a finding about that file system, not a crash of this script.
+"known" is a limit that Podbye's confirmation names for that file system.
 The disk's own Recycle Bin settings are set for the checks and removed after.
 """
 from __future__ import annotations
@@ -46,11 +47,13 @@ class Checks:
     def __init__(self):
         self.rows = []
 
-    def add(self, name, promised, happened, ok=None):
+    def add(self, name, promised, happened, ok=None, known=False):
+        """*known*: a limit Podbye tells the user about before they confirm."""
         ok = promised == happened if ok is None else ok
+        known = known and not ok
         self.rows.append({"check": name, "promised": str(promised),
-                          "happened": str(happened), "ok": bool(ok)})
-        print(f"  {'ok       ' if ok else 'DIFFERENT'} {name}: promised {promised}, happened {happened}",
+                          "happened": str(happened), "ok": bool(ok), "known": known})
+        print(f"  {'ok       ' if ok else 'known    ' if known else 'DIFFERENT'} {name}: promised {promised}, happened {happened}",
               flush=True)
 
 
@@ -108,6 +111,20 @@ def for_good(result, *, between=None):
     return results[0]
 
 
+def settled(root):
+    """Free bytes once earlier deletions are counted. ReFS returns their space
+    seconds later, which would be credited to the next check."""
+    if volume(root)[1] == "REFS":
+        since, last = time.time(), free(root)
+        for _ in range(60):
+            time.sleep(1)
+            if (now := free(root)) != last:
+                since, last = time.time(), now
+            elif time.time() - since > 12:
+                break
+    return free(root)
+
+
 def gained(root, before, expected):
     """Bytes the disk got back, and the seconds it took. ReFS returns them late."""
     started = time.time()
@@ -144,6 +161,9 @@ def about(freed, promised, slack=MB):
 def run(root, checks):
     from app.services import recycle_bin
     from app.services.duplicate_detector import DuplicateDetector
+
+    # No time of last change: an edit that restores the file's date is invisible.
+    quiet = recycle_bin.quiet_edit_note([root]) != ""
 
     base = os.path.join(root, "Podbye — тест")
     policy = Policy(root)
@@ -192,7 +212,7 @@ def run(root, checks):
                 for name in names if name.startswith("$R")]
     checks.add("the recycled bytes are the original ones", True,
                len(recycled) == 1 and open(recycled[0], "rb").read() == original)
-    before = free(root)
+    before = settled(root)
     empty()
     space, took = gained(root, before, 20 * MB)
     checks.add("emptying the bin gives the promised space", "20 MB", f"{space / MB:.1f} MB in {took:.0f} s",
@@ -242,7 +262,8 @@ def run(root, checks):
                 else:
                     _, result = clean([path], found, between=lambda: change(path, keep_time))
                 checks.add(f"a file {label}, is left alone", True,
-                           os.path.exists(path) and not result.succeeded)
+                           os.path.exists(path) and not result.succeeded,
+                           known=quiet and change is edited and keep_time)
 
     here = folder("held open")
     path = write(os.path.join(here, "a.bin"), MB)
@@ -268,7 +289,7 @@ def run(root, checks):
                ("bin_disabled", 4, [target]),
                (result.skipped_not_recyclable.get(target), sum(len(n) for _, _, n in os.walk(target)),
                 list(result.permanent_candidates)))
-    before = free(root)
+    before = settled(root)
     final = for_good(result)
     checks.add("after that approval the folder is deleted", (False, 20 * MB),
                (os.path.exists(target), final.total_bytes_freed))
@@ -287,7 +308,8 @@ def run(root, checks):
             _, result = clean([path], scan(here))
             final = for_good(result, between=lambda: change(path, keep_time))
             checks.add(f"a file {label} after approval is not deleted for good", True,
-                       os.path.exists(path) and not final.succeeded)
+                       os.path.exists(path) and not final.succeeded,
+                       known=quiet and change is edited and keep_time)
 
     policy.set(max_mb=10)
     here = folder("too large")
@@ -308,10 +330,11 @@ def run(root, checks):
         print("  (this file system has no second names for a file)")
     else:
         _, result = clean([path], scan(here))
-        before = free(root)
+        before = settled(root)
         final = for_good(result)
-        checks.add("deleting one of a file's two names promises no space",
-                   f"{(free(root) - before) / MB:.0f} MB", f"{final.total_bytes_freed / MB:.0f} MB")
+        space = settled(root) - before
+        checks.add("deleting one of a file's two names frees and reports nothing", ("0 MB", "0 MB"),
+                   (f"{abs(space) / MB:.0f} MB", f"{final.total_bytes_freed / MB:.0f} MB"))
     policy.set()
 
     # ── duplicates ──
@@ -382,7 +405,11 @@ def main():
         with open(args.json, "w", encoding="utf-8") as handle:
             json.dump({"filesystem": args.filesystem, "windows": sys.getwindowsversion().build,
                        "error": error, "checks": checks.rows}, handle, ensure_ascii=False, indent=1)
-    return 1 if error else 0
+    different = [row["check"] for row in checks.rows if not row["ok"] and not row["known"]]
+    print(f"{args.filesystem} summary: {sum(row['ok'] for row in checks.rows)} ok, "
+          f"{sum(row['known'] for row in checks.rows)} known limits, {len(different)} different"
+          + (f", stopped by {error}" if error else ""))
+    return 1 if error or different else 0
 
 
 if __name__ == "__main__":

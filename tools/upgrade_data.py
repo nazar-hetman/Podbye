@@ -14,7 +14,7 @@ import os
 import sys
 import time
 
-SETTINGS = {"theme": "amber", "ui_language": "Ukrainian", "close_behavior": "background",
+SETTINGS = {"theme": "amber", "ui_language": "Ukrainian", "close_behavior": "quit",
             "duplicate_drives": "all", "ai_tone": "Technical", "ai_timeout": 240,
             "ai_endpoint_mode": "server", "ai_server_endpoint": "http://192.168.1.20:11434",
             "confirm_risky_cleanup": False}
@@ -43,8 +43,10 @@ def fill(folder):
     for name in ("Kept project", "Photos ф"):
         keep_list.keep(os.path.join(folder, name))
     from app.main import PodbyeWindow
+    windows = []        # kept: an old version can crash when a window goes while its threads run
     for number in range(2):
         window = PodbyeWindow()
+        windows.append(window)
         window._screens["Analyze"].set_target(folder)
         until = time.time() + 120
         while len(session_store.load_history()) <= number or window._scan_state.is_analysis_active:

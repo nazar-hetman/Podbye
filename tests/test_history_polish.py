@@ -258,10 +258,9 @@ def _fit_faults(widget):
 
 
 def test_ukrainian_history_localizes_known_stored_values_and_preserves_paths(qapp, monkeypatch):
-    """Targets, modes, and category ids are persisted in English.
+    """Targets, modes and category names are persisted in English.
 
-    Scope and mode are product vocabulary, so they render in the selected UI
-    language. A filesystem path is user data and must remain exactly stored.
+    They are product vocabulary, so they render in the selected UI language. A filesystem path is user data and must remain exactly stored.
     """
     previous_font = qapp.font()
     load_fonts()
@@ -293,7 +292,7 @@ def test_ukrainian_history_localizes_known_stored_values_and_preserves_paths(qap
         assert "Усі диски" in text and "All drives" not in text
         assert "Адаптивний аналіз" in text
         assert "Зупинено (частково)" in text
-        assert "Images" in text and "Зображення" not in text
+        assert "Зображення" in text and "Images" not in text
         assert "на перевірку: 838 · захищених: 52 · необов’язкових: 59" in text
         assert "Повторити аналіз" in text
         assert "сканувань:" not in text and "аналізів:" in text

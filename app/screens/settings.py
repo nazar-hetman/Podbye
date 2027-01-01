@@ -2098,8 +2098,8 @@ class SettingsScreen(QWidget):
             lambda: self._reveal_path(str(diagnostics_dir())))
         dg_lay.addLayout(_setting_row(
             tr("Crash logs"),
-            tr("If Podbye crashed, the newest file here says where. It stays on this "
-               "computer. Read it before you attach it to a report."),
+            tr("If Podbye crashed, the newest file here that isn't empty says where. It stays on "
+               "this computer. Read it before you attach it to a report."),
             self._btn_diagnostics))
         dg_lay.addWidget(_divider())
 
@@ -2182,16 +2182,12 @@ class SettingsScreen(QWidget):
             self._config_path_lbl = path_lbl
         path_lbl.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 11px;")
         path_lbl.setToolTip(path or tr("unavailable"))
-        # 380px broke "C:\Users\<name>\AppData\Roaming\Podbye\sessions"
-        # across two lines, splitting one value at whatever character happened
-        # to land on the boundary. A real path needs ~552px, so the cap is set
-        # above that: one line wherever the window allows, wrapping only when
-        # the window is genuinely too narrow to hold it.
-        # A minimum, not a maximum. A word-wrapping QLabel reports a narrow
-        # size hint and the container sizes to it, so a cap alone left the
-        # label at 484px and the path still broke over two lines. The app's
-        # window minimum is 1100px, which leaves ~609px for this column, so
-        # 560 fits at every size the window can actually be.
+        # An ElidedLabel asks for no width of its own, so the column got that of
+        # the button under it and showed "C:\\Us….json" in an empty panel. The
+        # path's own width, up to what the smallest window has room for.
+        path_lbl.ensurePolished()
+        path_lbl.setMinimumWidth(min(
+            440, path_lbl.fontMetrics().horizontalAdvance(path_lbl.toolTip()) + 8))
         path_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         col.addWidget(path_lbl)
 

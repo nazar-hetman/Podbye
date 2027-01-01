@@ -92,7 +92,7 @@ If something cannot be classified with enough confidence, Podbye leaves it for r
 
 Feedback on incorrect classifications, confusing workflows and unexpected behavior is particularly useful. Please use [GitHub Issues](https://github.com/nazar-hetman/Podbye/issues/new/choose) for bug reports and feature requests. Include your Podbye version, steps to reproduce and a screenshot if helpful. Remove personal paths and sensitive information before posting.
 
-If Podbye crashed, add its log: **Settings → About → Open diagnostics folder**, or `%LOCALAPPDATA%\Podbye\diagnostics` if Podbye no longer opens. The newest file says where it stopped. Logs stay on your computer and hold no scan results, but an error can name the file it was about, so read the log before you post it.
+If Podbye crashed, add its log: **Settings → About → Open diagnostics folder**, or `%LOCALAPPDATA%\Podbye\diagnostics` if Podbye no longer opens. The newest file that is not empty says where it stopped. Logs stay on your computer and hold no scan results, but an error can name the file it was about, so read the log before you post it.
 
 For general discussion, use [GitHub Discussions](https://github.com/nazar-hetman/Podbye/discussions).
 

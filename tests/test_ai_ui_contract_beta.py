@@ -166,12 +166,29 @@ def test_message_box_buttons_follow_the_language(qapp):
         i18n.set_language(previous)
 
 
+def test_the_right_click_menu_of_a_text_field_follows_the_language(qapp):
+    from PySide6.QtWidgets import QLineEdit
+    from app import i18n
+    i18n.install_qt_button_translator(qapp)
+    previous = i18n.get_language()
+    try:
+        i18n.set_language("Ukrainian")
+        field = QLineEdit("text")
+        menu = field.createStandardContextMenu()
+        words = [action.text().partition("\t")[0].replace("&", "")
+                 for action in menu.actions() if not action.isSeparator()]
+        assert words == ["Скасувати", "Повторити", "Вирізати", "Копіювати", "Вставити",
+                         "Видалити", "Виділити все"]
+    finally:
+        i18n.set_language(previous)
+
+
 def test_qt_button_words_are_in_every_locale():
     import json
     import pathlib
-    from app.i18n import QT_BUTTON_KEYS
+    from app.i18n import _QT_MENU_KEYS, QT_BUTTON_KEYS
     locales = pathlib.Path(__file__).resolve().parents[1] / "app" / "locales"
-    for code in ("uk", "de", "fr", "pl"):
+    for code in ("uk", "de", "es", "fr", "pl"):
         table = json.loads((locales / f"{code}.json").read_text(encoding="utf-8"))
-        missing = [k for k in QT_BUTTON_KEYS.values() if not table.get(k)]
+        missing = [k for k in (*QT_BUTTON_KEYS.values(), *_QT_MENU_KEYS.values()) if not table.get(k)]
         assert not missing, f"{code}: {missing}"
