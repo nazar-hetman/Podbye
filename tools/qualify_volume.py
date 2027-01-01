@@ -108,8 +108,16 @@ def for_good(result, *, between=None):
     return results[0]
 
 
+def gained(root, before, expected):
+    """Bytes the disk got back, and the seconds it took. ReFS returns them late."""
+    started = time.time()
+    while free(root) - before < expected - MB and time.time() - started < 90:
+        time.sleep(1)
+    return free(root) - before, time.time() - started
+
+
 def free(root):
-    """Free bytes, once the volume has settled: NTFS and ReFS return space late."""
+    """Free bytes, once the volume has settled."""
     last = -1
     for _ in range(40):
         now = shutil.disk_usage(root).free
@@ -186,8 +194,9 @@ def run(root, checks):
                len(recycled) == 1 and open(recycled[0], "rb").read() == original)
     before = free(root)
     empty()
-    checks.add("emptying the bin gives the promised space", "20 MB", f"{(free(root) - before) / MB:.1f} MB",
-               about(free(root) - before, 20 * MB))
+    space, took = gained(root, before, 20 * MB)
+    checks.add("emptying the bin gives the promised space", "20 MB", f"{space / MB:.1f} MB in {took:.0f} s",
+               about(space, 20 * MB))
 
     # ── a folder ──
     here = folder("folder")
@@ -265,9 +274,9 @@ def run(root, checks):
                (os.path.exists(target), final.total_bytes_freed))
     if final.errors_by_path:
         print("   ", final.errors_by_path)
-    gained = free(root) - before
-    checks.add("the disk gains the promised space at once", "20 MB", f"{gained / MB:.1f} MB",
-               about(gained, 20 * MB))
+    space, took = gained(root, before, 20 * MB)
+    checks.add("the disk gains the promised space", "20 MB", f"{space / MB:.1f} MB in {took:.0f} s",
+               about(space, 20 * MB))
     checks.add("nothing of it went to the bin", 0, in_bin()[1])
     for what, change in (("replaced", replaced), ("edited", edited)):
         for keep_time in (False, True):

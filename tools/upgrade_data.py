@@ -100,7 +100,8 @@ def compare(before, after):
         if new["settings"].get(key) != value:
             lost.append(f"setting {key}: {value!r} became {new['settings'].get(key)!r}")
     for key, value in SETTINGS.items():
-        if old["settings"].get(key) != value:
+        # beta.8 had no choice of drives for the comparison yet.
+        if key in old["settings"] and old["settings"][key] != value:
             lost.append(f"the check itself: {key} was not set")
     if len(old["settings"]["kept_paths"]) != 2 or len(old["scans"]) != 2 \
             or len(old["cleanups"]) != 1 or not all(scan["results"] for scan in old["scans"]):

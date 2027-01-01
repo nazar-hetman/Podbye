@@ -23,6 +23,7 @@ from app.models.finding import _format_size
 from app.services import bin_emptier
 from app.services.cleanup_engine import (
     INLINE_SCOPE_BUDGET_S, CleanupWorker, ScopeCapture, capture_cleanup_scope)
+from app.services.recycle_bin import quiet_edit_note
 from app.themes.theme_manager import get_palette
 from app.widgets.controls import TacticalCheckBox
 from app.widgets.detail import style_button
@@ -259,12 +260,19 @@ class PermanentCleanupDialog(QDialog):
         self._warning.setText(tr("This can't be undone.") + (
             "\n" + tr("{n} selected item(s) are left out: they changed since the scan "
                       "or may not be deleted.", n=left_out) if left_out else ""))
+        linked = sum(t.linked for t in self._targets.values())
+        notes = [tr("{n} of these files also exist under another name, so deleting them here "
+                    "frees no space.", n=f"{linked:,}")] if linked else []
+        notes += filter(None, [quiet_edit_note(self._targets)])
+        self._warning.setText("\n".join([self._warning.text(), *notes]))
         self._warning.setStyleSheet(f"color: {get_palette().get('risk', '#d68a78')};")
         self._paths.setPlainText("\n".join(map(os.path.normpath, self._targets)))
         if self._sides.remaining:
             self._show_both_sides()
         if advice := permanent_policy.advice(self._targets, self._items, self._sides.personal):
             self._advise_against(advice)
+        elif notes:
+            self._make_room()
         self._allow_delete()
 
     def _show_both_sides(self):
