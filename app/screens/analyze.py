@@ -487,7 +487,7 @@ class AnalyzeScreen(QWidget):
         self._sub.setStyleSheet("font-size: 12px;")
         title_col.addWidget(self._sub)
         # Drive capacity / type readout for the selected target (psutil-backed).
-        self._drive_lbl = QLabel("")
+        self._drive_lbl = ElidedLabel("")
         self._drive_lbl.setObjectName("Muted")
         self._drive_lbl.setStyleSheet("font-size: 11px;")
         self._drive_lbl.setVisible(False)
@@ -922,6 +922,14 @@ class AnalyzeScreen(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._layout_pipeline()
+        self._fit_header()
+
+    def _fit_header(self):
+        """Room for Pause in a small window: the mode cannot be changed until
+        the comparison ends, so its box gives way. All of them together pushed
+        the screen past the window's edge, and Stop with it."""
+        if hasattr(self, "_btn_pause"):
+            self._mode_combo.setVisible(self._btn_pause.isHidden() or self.width() >= 1100)
 
     def _on_mode_changed(self, _index):
         self._rebuild_chips()
@@ -1144,7 +1152,7 @@ class AnalyzeScreen(QWidget):
     def _update_drive_readout(self):
         """Show the target drive's type and capacity (psutil-backed, optional)."""
         if not self._selected_folder:
-            self._drive_lbl.clear()
+            self._drive_lbl.setText("")
             self._drive_lbl.setVisible(False)
             return
         from app.services import drives
@@ -1178,6 +1186,7 @@ class AnalyzeScreen(QWidget):
         """Pause while duplicates are compared, and a Stop that ends it."""
         busy = bool(self.duplicate_activity()) and not self._dup_worker.is_off
         self._btn_pause.setVisible(busy)
+        self._fit_header()
         if not busy:
             return
         worker = self._dup_worker

@@ -6940,8 +6940,9 @@ class CategoryDetailView(QFrame):
         else:
             self._list_count_lbl.setText(
                 tr("// {n:,} visible", n=shown) if shown == visible
-                else tr("// {shown:,} rows · {total:,} items",
-                        shown=shown, total=visible))
+                else tr_count("// {shown:,} rows · {total:,} items", shown,
+                              singular="// {shown:,} row · {total:,} items",
+                              shown=shown, total=visible))
 
         self._apps_header.setVisible(bool(theirs))
         self._apps_header.show_group(theirs, self._apps_open, self._ROW_RENDER_CAP)

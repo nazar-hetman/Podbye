@@ -320,6 +320,7 @@
   "{n} items in this app": "{n} elementos en esta aplicación",
   "// {n:,} visible": "// {n:,} visibles",
   "// {shown:,} rows · {total:,} items": "// {shown:,} filas · {total:,} elementos",
+  "// {shown:,} rows · {total:,} items.__one": "// {shown:,} fila · {total:,} elementos",
   "{count:,} items ({size}) were found before it stopped.": "Se encontraron {count:,} elementos ({size}) antes de que se detuviera.",
   "{count:,} items were found before it stopped.": "Se encontraron {count:,} elementos antes de que se detuviera.",
   "Cleanup finished": "Limpieza terminada",

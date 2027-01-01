@@ -678,6 +678,7 @@
   "// 0 visible": "// 0 sichtbar",
   "// {n:,} visible": "// {n:,} sichtbar",
   "// {shown:,} rows · {total:,} items": "// {shown:,} Zeilen · {total:,} Elemente",
+  "// {shown:,} rows · {total:,} items.__one": "// {shown:,} Zeile · {total:,} Elemente",
   "// {n} copies": "// {n} Kopien",
   "// {n} entities · {size}": "// {n} Ergebnisse · {size}",
   "// {size} across {n:,} items": "// {size} in {n:,} Elementen",
