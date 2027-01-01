@@ -382,6 +382,8 @@ class SmartEntity:
     # without administrator rights), "machine" (HKLM), or "" when unknown,
     # which is every scan saved before beta.9; unknown runs elevated as before.
     uninstall_scope: str = ""
+    # When the program was seen to be uninstalled. This is what it left.
+    uninstalled_at: float = 0.0
     
     # Cloud sync
     cloud_sync_provider: str = ""        # "OneDrive" | "Dropbox" | "Google Drive" | "" (none)
@@ -601,6 +603,7 @@ class SmartEntity:
             "app_publisher": self.app_publisher,
             "uninstall_string": self.uninstall_string,
             "uninstall_scope": self.uninstall_scope,
+            "uninstalled_at": self.uninstalled_at,
             # Age / duplicate fields
             "modified": self.modified,
             "accessed": self.accessed,

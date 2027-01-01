@@ -171,6 +171,39 @@ trust it, but 1.0 doesn't depend on it.
     and Home totals count each row's own bytes as before, so nothing is counted twice.
     Test: `tests/test_a_folder_of_projects_shows_its_full_size.py`.
 
+16. **Uninstallers Windows does not list. Done, needs real-world check.** PyCharm has a
+    working `bin/Uninstall.exe` and no entry in Windows' list, so Podbye only showed the
+    file. It now runs one it recognises by what it is, after one question: Inno Setup with
+    its log, an uninstaller made by NSIS, an MSI package that Windows has installed, or a
+    file signed by the same publisher as the program. Anything else is still only shown.
+    The question names folders and files that look like the user's own.
+    Test: `tests/test_a_recognised_uninstaller_can_run.py`.
+
+17. **After an uninstall. Done, needs real-world check.** When Podbye's window is activated,
+    and for a while after it has opened an uninstaller, it compares Windows' list and the
+    program's folder with the scan. A program that is gone leaves Findings, what it freed is
+    in History and in the all-time total as "program removed", and what it left is a finding
+    of its own. An update, a cancelled uninstaller, an unplugged drive or a list that cannot
+    be read change nothing. Older scans show it too, and it is counted once.
+    Test: `tests/test_a_program_that_was_uninstalled.py`.
+
+18. **Duplicates. Done.** Every copy has its own "Show in Explorer" and "Copy path". The
+    list shows and sorts by what would be freed, with the size of all copies named beside
+    it. Copies that are only shown give the size of all copies.
+    Test: `tests/test_copies_have_their_own_buttons.py`.
+
+19. **"Actions ↓" only when needed. Done.** It is there while the action buttons are below
+    the visible part of the panel.
+
+20. **A Python environment is one item. Done.** Parts of conda environments and venvs were
+    rows of their own: 2,283 `__pycache__` folders marked Safe and `site-packages` as
+    Unknown. They belong to the environment now and have no checkbox or button, in scans
+    saved earlier too. Test: `tests/test_a_python_environment_is_one_item.py`.
+
+21. **A card for each drive. Done.** The cards on Home wrap, up to four in a row, and say
+    when a drive is USB, a network drive or a memory card.
+    Test: `tests/test_home_shows_drive_space.py`.
+
 ## Left over from beta.9
 
 Not picked yet, in suggested order.

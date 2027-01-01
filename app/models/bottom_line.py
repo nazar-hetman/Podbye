@@ -22,6 +22,7 @@ from app.models.detail_actions import (
 from app.models.deletion_scope import excluded_paths
 from app.models.duplicate_copies import (
     in_programs, incomplete, inspection_only, spans_volumes)
+from app.models.python_env import is_part_row
 from app.models.risk import normalize_risk
 from app.services.ai_answer import KEEP, PARTS, REMOVE, UNINSTALL
 from app.services.still_there import KEEPER_GONE, LAST_COPY, OFFLINE
@@ -139,6 +140,9 @@ def _advice(entity: dict, lead: str, refused: bool) -> tuple[str, bool]:
     if incomplete(entity):
         return tr("Some copies of this file are missing from the list, so Podbye removes "
                   "none. Scan again to see all of them."), False
+    if is_part_row(entity):
+        return tr("Part of a Python environment. Leave it: the environment does not "
+                  "work without it."), False
     if lead == PRIMARY_UNINSTALL:
         return tr("Installed software. If you don't need it, run its uninstaller."), True
     if lead == PRIMARY_WINDOWS_APPS and not (kind == "game" and not (
@@ -151,6 +155,9 @@ def _advice(entity: dict, lead: str, refused: bool) -> tuple[str, bool]:
     if lead == PRIMARY_SHOW_UNINSTALLER:
         return tr("Looks like installed software. If you don't need it, run the "
                   "uninstaller in its folder."), False
+    if finding_case.is_leftover(entity) and entity.get("uninstalled_at"):
+        return tr("Left behind by a program you uninstalled. Look inside, then remove "
+                  "it if you don't need what is there."), True
     if finding_case.is_leftover(entity):
         return tr("No program is left in this folder. Look inside, then remove it "
                   "if you don't need what is there."), True

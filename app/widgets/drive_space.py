@@ -1,9 +1,9 @@
-"""Free and used space of each drive, as a card on Home.
+"""Free and used space of each drive, each in a card of its own on Home.
 
 The drives are asked off the UI thread: one that has gone to sleep, that is
 failing or that is a network drive out of reach can take long to answer. Until
-it does the card keeps what it showed before; a drive that never answered, or
-has nothing to tell, is not on it.
+it does its card keeps what it showed before; a drive that never answered, or
+has nothing to tell, has none.
 """
 from __future__ import annotations
 
@@ -21,6 +21,9 @@ from app.widgets.panels import Panel, apply_tactical_label
 
 # Windows marks a drive the same way, at the same point.
 LOW_SPACE = 0.10
+# What is worth saying about a drive. An internal one goes without.
+_KIND = {"usb": "USB", "network": "Network", "card": "Memory card",
+         "removable": "Removable", "optical": "Disc"}
 _MONO = "font-family: 'JetBrains Mono';"
 
 
@@ -99,17 +102,20 @@ class _UsedBar(QWidget):
         painter.end()
 
 
-class _DriveCell(QWidget):
+class _DriveCell(Panel):
     def __init__(self):
         super().__init__()
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(5)
+        lay = self.with_layout(vertical=True, margins=(14, 11, 14, 11), spacing=5)
         top = QHBoxLayout()
         top.setSpacing(8)
         self._name = QLabel()
         self._name.setStyleSheet(f"{_MONO} font-size: 13px; font-weight: bold;")
-        top.addWidget(self._name, 1)
+        top.addWidget(self._name)
+        self._kind = QLabel()
+        self._kind.setObjectName("Muted")
+        self._kind.setStyleSheet("font-size: 10px;")
+        top.addWidget(self._kind)
+        top.addStretch(1)
         self._free = QLabel()
         top.addWidget(self._free)
         lay.addLayout(top)
@@ -127,11 +133,14 @@ class _DriveCell(QWidget):
         free = tr("{free} free", free=_format_size(drive.free))
         used = tr("{used} used of {total}", used=_format_size(drive.used),
                   total=_format_size(drive.total))
+        kind = tr(_KIND[drive.place]) if drive.place in _KIND else ""
         self._name.setText(name)
+        self._kind.setText(kind)
+        self._kind.setVisible(bool(kind))
         self._free.setText(free)
         self._used.setText(used)
         self._bar.set_used(drive.used / drive.total, self._low)
-        self.setAccessibleName(f"{name} {free}, {used}")
+        self.setAccessibleName(" ".join(filter(None, (name, kind, f"{free}, {used}"))))
         self.restyle()
 
     def restyle(self):
@@ -140,16 +149,17 @@ class _DriveCell(QWidget):
 
 
 class _DriveGrid(QWidget):
-    """As many drives side by side as fit without cutting a number."""
+    """As many cards side by side as fit without cutting a number."""
 
-    GAP = 24
+    GAP = 12
+    WIDEST = 4          # more in a row are too narrow to compare at a glance
 
     def __init__(self):
         super().__init__()
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 0, 0, 0)
         self._grid.setHorizontalSpacing(self.GAP)
-        self._grid.setVerticalSpacing(12)
+        self._grid.setVerticalSpacing(self.GAP)
         self._cells: list[_DriveCell] = []
         self._columns = 0
 
@@ -177,7 +187,10 @@ class _DriveGrid(QWidget):
         if not self._cells:
             return
         fits = (self.width() + self.GAP) // (self._cell_width() + self.GAP)
-        columns = max(1, min(fits, len(self._cells)))
+        columns = max(1, min(fits, len(self._cells), self.WIDEST))
+        # Five as 3 + 2, not 4 + 1: a card alone in the last row looks left over.
+        while columns > 2 and len(self._cells) % columns == 1:
+            columns -= 1
         if columns == self._columns:
             return
         for index, cell in enumerate(self._cells):
@@ -198,10 +211,12 @@ class _DriveGrid(QWidget):
         return hint
 
 
-class DriveSpacePanel(Panel):
+class DriveSpacePanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        lay = self.with_layout(vertical=True, margins=(14, 12, 14, 12), spacing=8)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
         title = QLabel(tr("DRIVES"))
         title.setObjectName("SectionHeader")
         apply_tactical_label(title, font_size=9, letter_spacing=2)

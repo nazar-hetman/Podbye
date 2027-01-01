@@ -454,9 +454,13 @@ class HomeScreen(QWidget):
         # Recycled bytes are still on the drive until the bin is emptied, and
         # Podbye never re-measures free space, so the split is stated rather
         # than one figure that reads as space already won back.
-        split = QLabel(tr("{recycled} recycled · {deleted} permanently deleted",
-                          recycled=_format_size(totals["recycled_bytes"]),
-                          deleted=_format_size(totals["permanent_bytes"])))
+        said = tr("{recycled} recycled · {deleted} permanently deleted",
+                  recycled=_format_size(totals["recycled_bytes"]),
+                  deleted=_format_size(totals["permanent_bytes"]))
+        if totals["programs"]:
+            said += " · " + tr("{size} with removed programs",
+                               size=_format_size(totals["program_bytes"]))
+        split = QLabel(said)
         split.setObjectName("Muted")
         split.setStyleSheet("font-size: 10px;")
         split.setToolTip(tr("Recycled files still use disk space until the Recycle Bin is "

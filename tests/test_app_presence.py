@@ -234,12 +234,19 @@ def test_reset_cache_actually_clears_the_evidence(monkeypatch):
     ap.reset_cache()
 
 
-def test_deep_uninstall_clears_the_presence_cache():
+def test_deep_uninstall_clears_the_presence_cache(monkeypatch):
     """Without this, a re-scan after uninstalling still reports the app as
     installed and tells the user to KEEP the leftovers they just removed."""
     import inspect
     from app.screens.findings_dashboard import CategoryDetailView
-    src = inspect.getsource(CategoryDetailView._handle_deep_uninstall)
-    assert "invalidate_installed_programs_cache" in src
-    assert "reset_cache" in src, (
+    from app.services import app_presence, entity_detector, uninstall_lookup
+    from app.state.program_watch import forget_programs
+    assert "forget_programs()" in inspect.getsource(CategoryDetailView._start_uninstaller)
+    monkeypatch.setattr(app_presence, "_CACHE", {"registry": {"acme"}})
+    monkeypatch.setattr(uninstall_lookup, "_ENTRIES", ["stale"])
+    monkeypatch.setattr(entity_detector, "_INSTALLED_PROGRAMS_CACHE", {"stale": {}})
+    forget_programs()
+    assert app_presence._CACHE is None, (
         "registry cache is refreshed but app_presence evidence is not")
+    assert uninstall_lookup._ENTRIES is None
+    assert entity_detector._INSTALLED_PROGRAMS_CACHE is None

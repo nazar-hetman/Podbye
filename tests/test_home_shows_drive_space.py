@@ -20,13 +20,14 @@ GB = 1 << 30
 _real_ask = drive_space.ask
 
 
-def drive(mount, total, free, kind="Fixed"):
-    return DriveInfo(mountpoint=mount, device=mount, fstype="NTFS", kind=kind,
+def drive(mount, total, free, kind="Fixed", place=""):
+    return DriveInfo(mountpoint=mount, device=mount, fstype="NTFS", kind=kind, place=place,
                      total=total * GB, used=(total - free) * GB, free=free * GB)
 
 
 DRIVES = [drive("C:\\", 500, 200), drive("D:\\", 1000, 40)]
-MANY = [drive("C:\\", 1000, 222), drive("D:\\", 999, 333), drive("E:\\", 888, 444),
+MANY = [drive("C:\\", 1000, 222), drive("D:\\", 999, 333, place="usb"),
+        drive("E:\\", 888, 444, place="network"),
         drive("F:\\", 777, 66)]
 
 
@@ -319,6 +320,53 @@ def test_a_drive_plugged_in_joins_the_same_column(qapp):
         card.deleteLater()
 
 
+EIGHT = [drive("C:\\", 476, 118), drive("D:\\", 931, 60), drive("E:\\", 1863, 700),
+         drive("F:\\", 7452, 2210, place="usb"), drive("G:\\", 119, 64, "Removable", "card"),
+         drive("H:\\", 931, 402), drive("N:\\", 14900, 5120, "Network", "network"),
+         drive("S:\\", 3725, 88, "Network", "network")]
+
+
+@pytest.mark.parametrize("count,wide,middle", [
+    (1, [1], [1]), (2, [2], [2]), (3, [3], [2, 1]), (5, [3, 2], [2, 2, 1]),
+    (8, [4, 4], [2, 2, 2, 2])])
+def test_each_drive_has_a_card_and_the_cards_wrap(qapp, count, wide, middle):
+    panel = drive_space.DriveSpacePanel()
+    try:
+        panel.set_drives(EIGHT[:count])
+        cells = panel._grid._cells
+        one = panel._grid._cell_width()
+        for width, rows in ((1400, wide), (one * 2 + 40, middle)):
+            panel.resize(width, panel.heightForWidth(width) if panel.hasHeightForWidth() else 600)
+            panel.show()
+            for _ in range(3):
+                qapp.processEvents()
+            by_row = {}
+            for cell in cells:
+                by_row.setdefault(cell.y(), []).append(cell)
+            assert [len(by_row[y]) for y in sorted(by_row)] == rows
+            assert len({c.width() for c in cells}) <= 2, "the same width, but for rounding"
+            assert all(not a.geometry().intersects(b.geometry())
+                       for a in cells for b in cells if a is not b)
+        assert all(cell.objectName() == "Panel" for cell in cells)
+    finally:
+        panel.hide()
+        panel.deleteLater()
+
+
+def test_a_card_says_when_the_drive_is_not_in_the_pc(home):
+    home._drives.set_drives(EIGHT)
+    said = {c._name.text(): c._kind.text() for c in _cells(home) if not c._kind.isHidden()}
+    assert said == {"F:": "USB", "G:": "Memory card", "N:": "Network", "S:": "Network"}
+    assert _cells(home)[3].accessibleName().startswith("F: USB ")
+
+
+def test_a_usb_disk_that_calls_itself_fixed_is_told_apart(windows, monkeypatch):
+    windows(3, (900 * GB, 300 * GB))
+    monkeypatch.setattr(drives, "slow_kind", lambda _root: "usb")
+    found = drives.space_of("X:\\")
+    assert (found.kind, found.place) == ("Fixed", "usb")
+
+
 @pytest.mark.parametrize("free,low", [(49, True), (50, False), (0, True), (500, False)])
 def test_a_drive_is_low_below_a_tenth(free, low):
     assert drive_space.is_low(drive("C:\\", 500, free)) is low
@@ -363,12 +411,13 @@ def test_nothing_is_cut_off_at_any_width(qapp, language):
             cells = card._grid._cells
             for cell in cells:
                 assert cell.mapTo(card, cell.rect().bottomRight()).y() <= card.height()
-                for label in (cell._name, cell._free, cell._used):
+                for label in (cell._name, cell._kind, cell._free, cell._used):
                     assert label.width() >= label.sizeHint().width(), (width, label.text())
                     assert label.height() >= label.fontMetrics().height()
             used = max(c.mapTo(card, c.rect().topRight()).x() for c in cells)
             assert used >= width - 20               # no empty columns beside them
-        assert columns[0] == columns[-1] == 4 and columns[3] == 1
+        # Two by two where the words leave room for three.
+        assert columns[0] == columns[-1] in (2, 4) and columns[3] == 1
         assert columns[:4] == sorted(columns[:4], reverse=True)
         if language != "English":
             words = {w for label in card.findChildren(QLabel) for w in label.text().split()}

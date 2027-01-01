@@ -40,6 +40,8 @@ def cleaned_since(session_id: str, saved_at: float) -> dict[str, int]:
         at = (record.get("created_at_ns") or 0) / 1e9 or record.get("timestamp") or 0
         if record.get("session_id") != session_id or at <= saved_at:
             continue
+        if record.get("mode") == "uninstall":
+            continue            # see uninstalled_since()
         outcomes = load_cleanup_detail(record).get("outcomes")
         if not isinstance(outcomes, dict):
             continue
@@ -53,3 +55,48 @@ def cleaned_since(session_id: str, saved_at: float) -> dict[str, int]:
             if not is_back(path, size, at):
                 taken[path] = size
     return taken
+
+
+def not_under(folders: list[str], paths: dict[str, int]) -> dict[str, int]:
+    """*paths* without those at or below one of *folders*."""
+    def norm(path):
+        return path.replace("\\", "/").rstrip("/").lower()
+    starts = tuple(norm(folder) + "/" for folder in folders)
+    return {path: size for path, size in paths.items()
+            if not (norm(path) + "/").startswith(starts)} if starts else paths
+
+
+def uninstalled_since(saved_at: float) -> list[dict]:
+    """Programs seen to be uninstalled after *saved_at*, oldest first, as
+    ``{"path", "at", "left"}`` with what is in the folder now.
+
+    From every scan, not only the one on screen then: a program is gone from
+    older results too, and must not be counted again when those are opened. One
+    that has been installed again is left out.
+    """
+    from app.services.program_check import Left, measure
+    from app.services.uninstall_lookup import find_uninstaller, read_now
+    from app.state.session_store import load_cleanup_records
+    rows = {}
+    for record in load_cleanup_records():
+        at = (record.get("created_at_ns") or 0) / 1e9 or record.get("timestamp") or 0
+        if record.get("mode") != "uninstall" or not saved_at or at <= saved_at:
+            continue
+        for item in record.get("items") or ():
+            path = item.get("path") if isinstance(item, dict) else ""
+            if isinstance(path, str) and path:
+                rows.setdefault(path.replace("\\", "/").rstrip("/").lower(), (at, path, item))
+    if not rows:
+        return []
+    entries = read_now()
+    found = []
+    for at, path, item in sorted(rows.values(), key=lambda row: row[0]):
+        match = find_uninstaller(path, "", entries)
+        own = item.get("own_uninstaller")
+        if match.entry or match.inside or (own and os.path.exists(own)):
+            continue
+        left = measure(path)
+        if left is None:        # its drive is away: what was there then
+            left = Left(*(item.get("left") or ()))
+        found.append({"path": path, "at": at, "left": left})
+    return found

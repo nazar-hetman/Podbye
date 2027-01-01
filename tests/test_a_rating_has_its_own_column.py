@@ -133,7 +133,8 @@ def test_files_folders_and_kind_can_be_read_in_the_smallest_window(view, languag
             removable_file_paths=["T:/d/a.pdf", "T:/d/b.docx"]), "2 files · Documents"),
     (entity("one.zip", "loose_files", files=1, folders=0, path="T:/d/one.zip",
             removable_file_paths=["T:/d/one.zip"]), "1 file · Archives"),
-    (copies("T:/a/p.jpg", "T:/b/p.jpg", "T:/b/p2.jpg"), "3 files · 2 folders · Images"),
+    (copies("T:/a/p.jpg", "T:/b/p.jpg", "T:/b/p2.jpg"),
+     "200 B can be freed · 300 B in all copies · 2 folders · Images"),
 ])
 def test_the_line_under_a_name_says_only_that(item, line):
     before = get_language()
@@ -157,7 +158,8 @@ def test_duplicates_look_the_same(view):
     v = view("Duplicates", [copies("T:/a/p.jpg", "T:/b/p.jpg")])
     row, = rows(v)
     assert row._risk_badge.text() == tr("Optional").upper()
-    assert row._meta_lbl.full_text() == "2 files · 2 folders · Images"
+    assert row._meta_lbl.full_text() == (
+        "100 B can be freed · 200 B in all copies · 2 folders · Images")
     assert "Locations: " in row._meta_lbl.toolTip()
 
 

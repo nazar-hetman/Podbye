@@ -13,7 +13,7 @@ import os
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
@@ -24,6 +24,7 @@ from app.models.finding import Finding, _format_size
 from app.models.ai_answers import DETAILED, saved_detail
 from app.models.deletion_scope import shown_bytes
 from app.models.item_key import item_key
+from app.models.reasons import Reason
 from app.models.smart_entity import SmartEntity
 from app.state.later_results import (
     LaterResults, about, forget_answer, stale_answers)
@@ -163,6 +164,7 @@ def _entity_from_dict(ed: dict) -> SmartEntity:
         app_publisher=ed.get("app_publisher", ""),
         uninstall_string=ed.get("uninstall_string", ""),
         uninstall_scope=ed.get("uninstall_scope", "") or "",
+        uninstalled_at=float(ed.get("uninstalled_at", 0) or 0),
         is_self=ed.get("is_self", False),
         origin=ed.get("origin", ""),
     )
@@ -834,6 +836,52 @@ class ScanState(QObject):
             self._invalidate_path_index()
             self.ui_refresh.emit()
         return removed
+
+    def program_removed(self, path: str, left, at: float, *,
+                        prepared: Removal | None = None) -> dict | None:
+        """Take the program in the folder *path* out: it was uninstalled.
+
+        *left* is program_check.Left. What it says is still there comes back as
+        a finding of its own ("rest"), with the same path. Returns what the
+        program was, its whole size included, or None when it is not in these results.
+        """
+        from app.models.finding_case import PROGRAM_TYPES
+        key = _norm_key(path)
+        was = next((e for e in self._entities if e.entity_type in PROGRAM_TYPES
+                    and not e.uninstalled_at and _norm_key(e.path) == key), None)
+        if was is None:
+            return None
+        whole = was.size_bytes + was.contained_bytes
+        around = [e for e in self._entities if key in map(_norm_key, e.contained_paths)]
+        self.remove_entities_by_path({was.path}, {was.path: whole}, prepared=prepared)
+        rest = None
+        if left.there and left.files:
+            rest = replace(
+                was, risk="Review", size_bytes=left.size, file_count=left.files,
+                folder_count=left.folders, contained_bytes=0, contained_files=0,
+                contained_paths=[], children_sample=[], uninstall_string="",
+                uninstall_scope="", uninstalled_at=at, ai_status="none", ai_explanation="",
+                ai_advice="", ai_detailed={}, risk_reason=Reason(
+                    "Left behind by a program that was uninstalled"))
+            rest.refresh_metrics()
+            self._entities = self._entities + [rest]
+            # Its bytes are counted again, in every sum they were taken out of.
+            for folder in around:
+                folder.contained_paths = [*folder.contained_paths, was.path]
+                folder.contained_bytes += left.size
+                folder.contained_files += left.files
+                folder.refresh_metrics()
+            self._total_size += left.size
+            for counts, name, amount in ((self._cat_counts, rest.category, 1),
+                                         (self._cat_sizes, rest.category, left.size),
+                                         (self._risk_counts, rest.risk, 1)):
+                counts[name] = counts.get(name, 0) + amount
+            self._presence.pop(item_key(rest), None)
+            self._entity_dict_dirty = self._dict_cache_dirty = True
+            self._invalidate_path_index()
+            self.ui_refresh.emit()
+        return {"path": was.path, "name": was.name, "size": whole,
+                "category": was.category, "risk": was.risk, "rest": rest}
 
     @property
     def ai_explainer(self):
@@ -2221,9 +2269,10 @@ class ScanState(QObject):
         # keep their version and the cleanup gate still refuses them.
         from app.services.entity_detector import (
             CLASSIFIER_VERSION, fold_saved_editor_data, migrate_saved_verdicts,
-            separate_saved_rows)
+            name_saved_env_parts, separate_saved_rows)
         separate_saved_rows(self._entities)
         fold_saved_editor_data(self._entities)
+        name_saved_env_parts(self._entities)
         if self._classifier_version != CLASSIFIER_VERSION:
             changed = migrate_saved_verdicts(
                 self._classifier_version, self._entities, self._findings)
@@ -2254,6 +2303,8 @@ class ScanState(QObject):
 
         # What was cleaned up since is not in the saved file. Before anything is
         # shown, and before a resumed scan counts what it starts from.
+        for row in data.get("uninstalled") or ():
+            self.program_removed(row["path"], row["left"], row["at"])
         if cleaned := data.get("cleaned"):
             self.remove_entities_by_path(set(cleaned), bytes_by_path=cleaned)
 

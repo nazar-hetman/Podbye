@@ -559,9 +559,12 @@ def _as_it_is_now(data: dict | None) -> dict | None:
     """*data*, a saved scan, with what was learned and what was cleaned since."""
     data = _with_later_results(data)
     if data:
-        from app.state.cleaned_since import cleaned_since
-        data["cleaned"] = cleaned_since(
-            data.get("session_id", ""), data.get("results_at") or data.get("last_update") or 0)
+        from app.state.cleaned_since import cleaned_since, not_under, uninstalled_since
+        saved_at = data.get("results_at") or data.get("last_update") or 0
+        data["uninstalled"] = uninstalled_since(saved_at)
+        # A program's folder is measured as it is now, cleanups in it included.
+        data["cleaned"] = not_under([row["path"] for row in data["uninstalled"]],
+                                    cleaned_since(data.get("session_id", ""), saved_at))
     return data
 
 
@@ -857,6 +860,10 @@ def load_history() -> list:
     return []
 
 
+# The mode of a record about a program its own uninstaller removed.
+UNINSTALL = "uninstall"
+
+
 def new_cleanup_record_id() -> str:
     """An id for a cleanup record about to be written; see save_cleanup_record."""
     return f"{int(time.time())}_{uuid.uuid4().hex}"
@@ -872,7 +879,7 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         session_id: ID of the scan session that spawned the cleanup.
         items: list of dicts with path/name/size/risk/category fields.
         result: CleanupResult from cleanup_engine.
-        mode: "recycle_bin" or "permanent".
+        mode: "recycle_bin", "permanent" or UNINSTALL.
         record_id: the id to write under, so a follow-up can name this record.
         follow_up_of: the record_id of the cleanup this one continues: a
             permanent deletion of items that run's Recycle Bin refused. It is
@@ -962,7 +969,7 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
             # (cleanup_totals). A run that removed nothing, or a follow-up of
             # one that did, is not another cleanup.
             summary = load_summary()
-            if succeeded_count and not follow_up_of:
+            if succeeded_count and not follow_up_of and mode != UNINSTALL:
                 summary["cleanup_sessions"] += 1
             summary["total_recovered_bytes"] += int(result.total_bytes_freed or 0)
             summary["total_cleanup_items"] += succeeded_count
@@ -970,6 +977,23 @@ def save_cleanup_record(session_id: str, items: list, result, mode: str, *,
         return True
     except OSError:
         return False
+
+
+def save_uninstall_record(session_id: str, path: str, name: str, freed: int,
+                          left: tuple, *, category: str, risk: str, at: float,
+                          own_uninstaller: str = "") -> bool:
+    """Record that the program in the folder *path* was uninstalled.
+
+    Podbye did not remove it, its uninstaller did. *freed* is what the scan had
+    measured less what is there now; *left* is what that is (program_check.Left).
+    """
+    from app.services.cleanup_engine import CleanupResult
+    result = CleanupResult(succeeded=[path], bytes_by_path={path: freed},
+                           total_bytes_freed=freed)
+    return save_cleanup_record(session_id, [{
+        "path": path, "name": name, "size": freed, "size_bytes": freed, "risk": risk,
+        "category": category, "left": list(left), "uninstalled_at": at,
+        "own_uninstaller": own_uninstaller}], result, UNINSTALL)
 
 
 # Schema 2 splits a cleanup record in two. cleanup_<id>.json is a summary:
@@ -1173,6 +1197,8 @@ def _record_split(record: dict) -> tuple[int, int, int, int]:
             "recycled_bytes", "recycled_items", "permanent_bytes", "permanent_items"))
     total = int(record.get("total_bytes_freed", 0) or 0)
     items = int(record.get("succeeded_count", 0) or 0)
+    if record.get("mode") == UNINSTALL:
+        return 0, 0, 0, 0           # neither: see cleanup_totals
     if record.get("mode") == "permanent":
         return 0, 0, total, items
     outcomes = record.get("outcomes") or {}
@@ -1192,15 +1218,21 @@ def cleanup_totals(records: list[dict] | None = None) -> dict:
     is emptied; permanent_bytes were deleted. Neither is a measurement of
     free space: Podbye does not re-measure the drive after a cleanup.
     ``cleanups`` counts operations that removed something; a permanent
-    follow-up belongs to the cleanup it continued.
+    follow-up belongs to the cleanup it continued. What went with programs
+    that were uninstalled is program_bytes: freed, but not by a cleanup.
     """
     if records is None:
         records = _load_all_cleanup_records()
     totals = {"recycled_bytes": 0, "recycled_items": 0, "permanent_bytes": 0,
-              "permanent_items": 0, "cleanups": 0, "records": len(records)}
+              "permanent_items": 0, "program_bytes": 0, "programs": 0,
+              "cleanups": 0, "records": len(records)}
     removed_something = {r.get("record_id") for r in records
                          if int(r.get("succeeded_count", 0) or 0) > 0}
     for record in records:
+        if record.get("mode") == UNINSTALL:
+            totals["program_bytes"] += int(record.get("total_bytes_freed", 0) or 0)
+            totals["programs"] += int(record.get("succeeded_count", 0) or 0)
+            continue
         rb, ri, pb, pi = _record_split(record)
         totals["recycled_bytes"] += rb
         totals["recycled_items"] += ri
@@ -1210,8 +1242,10 @@ def cleanup_totals(records: list[dict] | None = None) -> dict:
         if (int(record.get("succeeded_count", 0) or 0) > 0
                 and not (parent and parent in removed_something)):
             totals["cleanups"] += 1
-    totals["cleaned_bytes"] = totals["recycled_bytes"] + totals["permanent_bytes"]
-    totals["cleaned_items"] = totals["recycled_items"] + totals["permanent_items"]
+    totals["cleaned_bytes"] = (totals["recycled_bytes"] + totals["permanent_bytes"]
+                               + totals["program_bytes"])
+    totals["cleaned_items"] = (totals["recycled_items"] + totals["permanent_items"]
+                               + totals["programs"])
     return totals
 
 

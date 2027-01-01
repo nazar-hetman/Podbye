@@ -17,6 +17,7 @@ import re
 
 from app.i18n import tr
 from app.models.duplicate_copies import inspection_only
+from app.models.python_env import PART_REASON, is_part_row
 from app.models.reasons import translate_reason
 from app.models.risk import normalize_risk
 from app.models.smart_entity import ENTITY_TYPES, actionability_for_type
@@ -96,8 +97,9 @@ def own_uninstaller(path: str) -> str:
     """The uninstaller lying in a program's own folder, or "".
 
     Windows does not list every program that has one: a PyCharm whose registry
-    entry points at a drive that is gone still has bin/Uninstall.exe. Podbye
-    does not run what it finds this way, it only shows where it is.
+    entry points at a drive that is gone still has bin/Uninstall.exe. Found by
+    its name only: Podbye runs it when own_uninstaller.recognise() can tell what
+    it is, and otherwise shows where it is.
     """
     for folder in (path, os.path.join(path, "bin"), os.path.join(path, "uninstall")):
         try:
@@ -162,6 +164,11 @@ def is_leftover(entity: dict) -> bool:
     return bool(entity.get("leftover")) and is_program(entity)
 
 
+def runs_own_uninstaller(entity: dict) -> bool:
+    """True for a program Windows does not list whose uninstaller was recognised."""
+    return is_program(entity) and bool(entity.get("own_command"))
+
+
 def folder_can_go(entity: dict) -> bool:
     """True for a program whose folder is the only way to remove it.
 
@@ -199,7 +206,7 @@ def leaves_through_windows(entity: dict) -> bool:
     """
     if is_store_data(entity):
         return True
-    if not is_program(entity) or is_leftover(entity):
+    if not is_program(entity) or is_leftover(entity) or runs_own_uninstaller(entity):
         return False
     listed = bool(entity.get("programs_inside") or entity.get("listed_in_windows"))
     if entity.get("entity_type") == "game":
@@ -288,9 +295,14 @@ def with_uninstaller(entity: dict, find=None) -> dict:
         changed["confidence_label"] = "Likely"
     if not found and not match.listed and not match.inside:
         path = entity.get("path", "")
-        changed["own_uninstaller"] = own_uninstaller(path)
-        if (not changed["own_uninstaller"] and holds_no_program(path)
-                and not _known_to_windows(path)):
+        from app.services.own_uninstaller import recognise
+        lying = own_uninstaller(path)
+        own = recognise(path, lying)
+        changed["own_uninstaller"] = own.path if own else lying
+        changed["own_command"] = own.command if own else ""
+        if (not changed["own_uninstaller"]
+                and (entity.get("uninstalled_at") or holds_no_program(path))
+                and (entity.get("uninstalled_at") or not _known_to_windows(path))):
             changed["leftover"] = True
             changed["entity_type_label"] = "Program Leftovers"
     return changed
@@ -389,7 +401,11 @@ def _type_text(entity: dict) -> tuple[str, str]:
         return (tr("Packages downloaded for a JavaScript project."),
                 tr("An install command brings them back, as long as the project "
                    "still lists them."))
-    if kind in ("build_folder", "dev_artifacts", "venv"):
+    if kind == "venv":
+        return (tr("A copy of Python with the packages one project or program needs."),
+                tr("What uses it stops working without it. It can be made again "
+                   "only from a list of its packages."))
+    if kind in ("build_folder", "dev_artifacts"):
         return (tr("Files a development tool generated."),
                 tr("The tool can usually make them again from the project's source."))
     if kind == "log_folder":
@@ -468,6 +484,10 @@ def _program_text(entity: dict) -> tuple[str, str]:
     name = entity.get("uninstall_name") or ""
     inside = int(entity.get("programs_inside") or 0)
     kind = entity.get("entity_type")
+    if is_leftover(entity) and entity.get("uninstalled_at"):
+        return (tr("The program was uninstalled. This is what it left in its folder."),
+                tr("It may be settings, logs or licences, but also something you "
+                   "saved there yourself."))
     if is_leftover(entity):
         return (tr("Windows lists no program for this folder either."),
                 tr("Usually what an uninstaller left behind: settings, logs or "
@@ -478,6 +498,11 @@ def _program_text(entity: dict) -> tuple[str, str]:
                 tr("In Windows' app list with its uninstaller."),
                 tr("Use its uninstaller. Deleting the folder would leave its "
                    "settings and shortcuts behind."))
+    if runs_own_uninstaller(entity):
+        return (tr("Windows does not list this program, but its folder has "
+                   "an uninstaller."),
+                tr("The uninstaller also clears settings and shortcuts that "
+                   "deleting the folder would leave behind."))
     if kind == "game":
         return (tr("No registered uninstaller found. The launcher that installed "
                    "it keeps its own record of it."),
@@ -540,6 +565,8 @@ def describe(entity: dict) -> tuple[str, str]:
         # How it can be removed, always: a reason the scan stored says what it
         # is, and used to take the place of "no uninstaller was found".
         return _program_text(entity)
+    if is_part_row(entity):
+        return tr(PART_REASON), tr("It goes together with the environment, never on its own.")
     what, meaning = _type_text(entity)
     return stored_reason(entity) or what, meaning
 
@@ -571,7 +598,7 @@ def can_tick(entity: dict, kept: bool | None = None) -> bool:
 
     Not what Podbye or the user protects, not a folder of several projects
     unless all of it was asked for (see WHOLE_FOLDER), not
-    copies on different drives, and no program, whether or not an uninstaller was found. The tick used to be
+    copies on different drives, not a part of a Python environment, and no program, whether or not an uninstaller was found. The tick used to be
     refused only where there was one, so the programs Podbye knew least about
     were the ones that could be recycled in bulk. The exception is a folder with
     no program left in it. *kept* spares a second look at the keep list, which
@@ -583,6 +610,6 @@ def can_tick(entity: dict, kept: bool | None = None) -> bool:
     if (entity.get("gone") or action in ("protected", "kept") or kept
             or _is_protected(entity)
             or entity.get("entity_type") == "dev_workspace" and not entity.get(WHOLE_FOLDER)
-            or inspection_only(entity) or goes_alone(entity)):
+            or inspection_only(entity) or goes_alone(entity) or is_part_row(entity)):
         return False
     return kept is False or not is_kept(entity.get("path", ""))

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 from app.models.deletion_scope import deletion_scope_bytes, file_paths_of
 from app.models.finding_case import PROGRAM_TYPES
+from app.models.python_env import is_part_row
 from app.models.risk import normalize_risk
 
 # ── the headline action ───────────────────────────────────────────
@@ -412,7 +413,7 @@ def generated_parts(entity: dict, world: list) -> list:
         path = _norm(other.get("path", ""))
         if (path.startswith(root + "/")
                 and other.get("entity_type") in _GENERATED_TYPES
-                and not other.get("removable_file_paths")
+                and not other.get("removable_file_paths") and not is_part_row(other)
                 and normalize_risk(other.get("risk", "Review")) in ("Safe", "Optional")):
             found.setdefault(path, other)
     outer = [part for path, part in found.items()

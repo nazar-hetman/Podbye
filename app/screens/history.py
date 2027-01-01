@@ -286,6 +286,7 @@ def _cleanup_mode_label(mode: str) -> str:
     return {
         "recycle_bin": tr("Recycle Bin"),
         "permanent":   tr("Permanent"),
+        "uninstall":   tr("Program removed"),
     }.get(mode, (mode or "").replace("_", " ").title())
 
 
@@ -485,6 +486,21 @@ def _cleanup_status(record: dict) -> tuple[str, str]:
     }.get(state, (tr("Complete"), "safe"))
 
 
+def _uninstalled(record: dict) -> dict:
+    """The program a "program removed" record is about."""
+    return next((item for item in record.get("items") or () if isinstance(item, dict)), {})
+
+
+def _uninstall_text(record: dict) -> str:
+    text = tr("Its own uninstaller removed it. Podbye compared the folder with what "
+              "the scan had measured.")
+    left = (_uninstalled(record).get("left") or [0, 0])[:2]
+    if len(left) == 2 and left[1]:
+        text += " " + tr("{size} was left in {path}.", size=_format_size(left[0]),
+                         path=os.path.normpath(_uninstalled(record).get("path", "")))
+    return text
+
+
 def _cleanup_assessment_for_history(record: dict):
     """Use a saved cleanup verdict when History has one.
 
@@ -516,6 +532,8 @@ def _cleanup_assessment_for_history(record: dict):
             and _cleanup_skipped_count(record) > record.get("skipped_protected_count", 0)):
         assessment = replace(assessment, explanation_text=tr(
             "Nothing was removed from {label}.", label=tr("Cleanup run")))
+    if record.get("mode") == "uninstall":
+        return replace(assessment, explanation_text=_uninstall_text(record))
     apart = listed_apart_text(int(record.get("listed_apart_count", 0) or 0))
     if apart and assessment.state == STATE_SUCCESS and stored == STATE_PARTIAL:
         return replace(assessment, state=stored, explanation_text=apart)
@@ -630,7 +648,8 @@ class CleanupRecordDetail(QFrame):
         # already read.
         _bold_keys = (tr("PERMANENTLY DELETED"),)
         stat_rows = [
-            (tr("PERMANENTLY DELETED") if mode == "permanent" else tr("RECYCLED"),
+            (tr("PERMANENTLY DELETED") if mode == "permanent" else
+             tr("FREED") if mode == "uninstall" else tr("RECYCLED"),
              _format_size(freed), p.get("safe", "#7aa88a")),
             (tr("ITEMS MOVED") if mode == "recycle_bin" else tr("ITEMS REMOVED"),
              f"{succeeded:,}", ""),
@@ -652,6 +671,8 @@ class CleanupRecordDetail(QFrame):
         removed = tr_count("{n:,} items removed", succeeded,
                            singular="{n:,} item removed", n=succeeded)
         layout.addWidget(_muted_line(
+            f"{_cleanup_mode_label(mode)} · {_uninstalled(record).get('name', '')}"
+            if mode == "uninstall" else
             f"{_cleanup_mode_label(mode)} · {removed}"
             f" · {_format_size(freed)} "
             # Recycling is a move, and a move on the same volume frees nothing
@@ -1168,6 +1189,9 @@ class HistoryScreen(QWidget):
                cleanups=totals["cleanups"],
                scanned=_format_size(s.get('total_scanned_bytes', 0)),
                analyses=s.get('analyze_sessions', 0))
+            + (("  ·  " + tr("{size} with removed programs",
+                             size=_format_size(totals["program_bytes"])))
+               if totals["programs"] else "")
         )
         lbl.setWordWrap(True)
         lbl.setToolTip(tr("Recycled files still use disk space until the Recycle Bin is "
@@ -1194,6 +1218,9 @@ class HistoryScreen(QWidget):
             subtitle = tr("// {n} records · {recycled} recycled · {deleted} permanently deleted",
                           n=len(records), recycled=_format_size(totals["recycled_bytes"]),
                           deleted=_format_size(totals["permanent_bytes"]))
+            if totals["programs"]:
+                subtitle += " · " + tr("{size} with removed programs",
+                                       size=_format_size(totals["program_bytes"]))
         else:
             subtitle = tr("// no cleanup operations yet")
         v.addLayout(self._section_header(tr("CLEANUP SESSIONS"), subtitle))
@@ -1223,6 +1250,9 @@ class HistoryScreen(QWidget):
             when_item = QTableWidgetItem(_format_when(rec.get("timestamp", 0)))
             if rec.get("mode") == "permanent":
                 when_item.setText(when_item.text() + " · " + tr("Permanent"))
+            elif rec.get("mode") == "uninstall":
+                when_item.setText(when_item.text() + " · " + tr("Program removed"))
+                when_item.setToolTip(str(_uninstalled(rec).get("name", "")))
             when_item.setFlags(when_item.flags() & ~Qt.ItemIsEditable)
             table.setItem(i, 0, when_item)
 

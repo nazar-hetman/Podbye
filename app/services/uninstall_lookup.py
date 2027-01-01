@@ -117,6 +117,11 @@ def installed_entries() -> list[Entry]:
     return _ENTRIES
 
 
+def read_now() -> list[Entry]:
+    """Windows' list as it is now, without touching the snapshot others use."""
+    return _read_registry()
+
+
 def reset_cache() -> None:
     """Forget the registry snapshot, e.g. after an uninstaller has run."""
     global _ENTRIES

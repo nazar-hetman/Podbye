@@ -168,6 +168,7 @@ def test_deep_uninstall_elevates_only_what_needs_it(qapp, monkeypatch, real_exe,
 
     class _Owner:
         _scan_state = None
+        _start_uninstaller = cls._start_uninstaller
 
     handler(_Owner(), {"name": "App", "path": "C:/x",
                        "uninstall_string": f'"{real_exe}"', "uninstall_scope": scope})

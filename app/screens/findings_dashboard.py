@@ -29,9 +29,10 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QTreeWidget,
     QTreeWidgetItem, QMenu
 )
-from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 
+from app.widgets.copy_rows import CopyRows
 from app.widgets.duplicate_strip import DuplicateStrip
 from app.widgets.pills import Badge
 from app.models.finding import _format_size
@@ -56,6 +57,7 @@ from app.models.detail_actions import (
     only_permanently, parts_to_remove, permanent_text, primary_action,
     rebuild_confirmed, refusal_text, together_outlook)
 from app.models import finding_case, whole_folder
+from app.models.python_env import is_part_row
 from app.models.item_key import answer_key, item_key
 from app.models.ai_answers import DETAILED, answers_of
 from app.models.entity_grouping import (group_entities, group_label,
@@ -369,25 +371,12 @@ def _duplicate_subtitle(entity: dict) -> str:
               count=copies, size=_format_size(reclaimable)) + used_by
 
 
-def _duplicate_row_meta(entity: dict) -> str:
-    """Compact one-line meta for a duplicate row.
-
-    The title already shows ``name · N copies`` and the right column shows the
-    total size, so the row meta only needs the reclaimable saving plus a short
-    hint of where the copies live — not full absolute paths.
-    """
-    reclaimable = entity.get("dup_reclaimable", 0) or entity.get("reclaimable_bytes", 0)
-    shorts = _duplicate_short_parents(entity)
-    parts: list[str] = []
-    if reclaimable:
-        parts.append(tr("{size} reclaimable", size=_format_size(reclaimable)))
-    if shorts:
-        shown = shorts[:2]
-        where = tr("Locations: {locations}", locations=", ".join(shown))
-        if len(shorts) > len(shown):
-            where += f" +{len(shorts) - len(shown)}"
-        parts.append(where)
-    return " · ".join(parts) if parts else _duplicate_subtitle(entity)
+def _duplicate_sizes_text(entity: dict) -> str:
+    """"1.8 GB can be freed · 3.6 GB in all copies", each figure by name."""
+    spare = int(entity.get("dup_reclaimable", 0) or 0)
+    return " · ".join(filter(None, (
+        tr("{size} can be freed", size=_format_size(spare)) if spare else "",
+        tr("{size} in all copies", size=_format_size(own_bytes(entity))))))
 
 
 def _duplicate_path_preview(entity: dict) -> str:
@@ -407,22 +396,18 @@ def _duplicate_recommendation(entity: dict) -> str:
               "used by an app or active project.")
 
 
-def _duplicate_locations_text(entity: dict) -> str:
-    locations = _duplicate_locations(entity)
-    if not locations:
-        return tr("No duplicate locations were captured for this saved group.")
-    lines = []
-    for idx, loc in enumerate(locations, 1):
-        # The whole path. Cut to its last folders, copies on two drives or in
-        # two dated folders came out as the same line.
+def _duplicate_copies(entity: dict) -> list[tuple]:
+    """The copies for CopyRows: title, whole path, size and date, reachable."""
+    rows = []
+    for idx, loc in enumerate(_duplicate_locations(entity), 1):
         role = tr(loc.get("role") or "review before removing")
-        lines.append(
-            f"{idx}. {loc.get('drive') or drive_label(loc)} · {role}"
-            + (" · " + tr("drive not connected") if loc.get("offline") else "") + "\n"
-            f"   {_norm_path(loc.get('path', ''))}\n"
-            f"   {loc.get('size', '—')} · {loc.get('modified', '—')}"
-        )
-    return "\n".join(lines)
+        title = f"{idx}. {loc.get('drive') or drive_label(loc)} · {role}"
+        if loc.get("offline"):
+            title += " · " + tr("drive not connected")
+        rows.append((title, _norm_path(loc.get("path", "")),
+                     f"{loc.get('size', '—')} · {loc.get('modified', '—')}",
+                     not loc.get("offline")))
+    return rows
 
 
 def _duplicate_explanation(entity: dict) -> str:
@@ -610,6 +595,8 @@ def _size_split(entity: dict, world: list) -> str:
     """
     from app.models.entity_contents import child_entities
 
+    if entity.get("entity_type") != "dev_workspace":
+        return ""
     whole, own = shown_bytes(entity), own_bytes(entity)
     if not own or whole == own:
         return ""
@@ -635,6 +622,8 @@ def _entity_scale_text(entity: dict, sized: bool = True) -> str:
     """
     if entity.get("gone") in (MISSING, OFFLINE):
         return ""            # every figure here describes something that is gone
+    if entity.get("entity_type") == "duplicate_group":
+        return _duplicate_sizes_text(entity)
     entity = as_whole(entity)
     bits = [(entity.get("size", "") or _format_size(entity.get("size_bytes", 0)))
             if sized else ""]
@@ -738,6 +727,10 @@ def _row_meta_text(entity: dict) -> str:
     kind = kinds.pop() if len(kinds) == 1 else entity.get("category", "")
     parts = [_files_text(files) if files else "", _folders_text(folders) if folders else "",
              tr(kind) if kind else ""]
+    if entity.get("entity_type") == "duplicate_group" and not entity.get("gone"):
+        # The column beside it gives one of these two without saying which. The
+        # name says how many copies there are.
+        parts[0] = _duplicate_sizes_text(entity)
     return " · ".join(part for part in parts if part) or tr("Contents not summarized")
 
 
@@ -2654,18 +2647,8 @@ class _PreallocDetailPanel(QWidget):
         dup_hdr.addStretch()
         dup_l.addLayout(dup_hdr)
 
-        # Same rule as the reasoning block: the panel scrolls, this does not.
-        # A duplicate group with a dozen copies filled this 126 px box and put
-        # its scrollbar alongside the panel's, at every window height.
-        self._dup_text = QTextEdit()
-        self._dup_text.setReadOnly(True)
-        self._dup_text.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._dup_text.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._dup_text.setFrameShape(QFrame.NoFrame)
-        self._dup_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._dup_text.document().documentLayout().documentSizeChanged.connect(
-            self._fit_dup_text_height)
-        dup_l.addWidget(self._dup_text)
+        self._dup_rows = CopyRows(self._open_cb, self._copy_cb)
+        dup_l.addWidget(self._dup_rows)
         self._dup_section.setVisible(False)
 
         # ── Contextual reasoning block (full width, below) ────────────
@@ -2812,38 +2795,6 @@ class _PreallocDetailPanel(QWidget):
     _FILES_PER_PAGE = 50
 
     # ── Slot helpers ──────────────────────────────────────────────────
-
-    def _fit_dup_text_height(self, _size=None):
-        self._fit_text_height(self._dup_text)
-
-    @staticmethod
-    def _fit_text_height(edit):
-        """Grow to the document, with a floor of two lines.
-
-        No ceiling: the block deliberately does not scroll - it used to be a
-        scroll area inside the panel's own scroll area, which put two vertical
-        scrollbars side by side at the right edge - so it grows and the panel
-        scrolls. Nothing is ever cut off; it simply gets taller.
-
-        The floor keeps the section from changing size under the reader every
-        time a shorter answer replaces a longer one - but it is a floor and not
-        a height: a one-sentence answer gets a one-sentence card, and only the
-        text decides where the bottom edge lands.
-
-        The chrome term is what the document does not know about. A QTextEdit
-        carries whatever padding and frame the stylesheet gives it, none of
-        which is in the document's height, so a box sized to the document alone
-        both clipped its own last line and drew the leftover as blank space.
-        Measured rather than assumed, and ignored when the widget has not been
-        laid out yet and the numbers do not mean anything.
-        """
-        doc = edit.document()
-        doc.setTextWidth(max(1, edit.viewport().width()))
-        two_lines = int(edit.fontMetrics().lineSpacing() * 2)
-        chrome = edit.height() - edit.viewport().height()
-        if not 0 <= chrome <= 64:
-            chrome = 0
-        edit.setFixedHeight(max(int(doc.size().height()), two_lines) + chrome + 2)
 
     def _shown_path(self) -> str:
         """The path on screen. For duplicates that is a copy still there, and
@@ -3598,7 +3549,8 @@ class _PreallocDetailPanel(QWidget):
         # tree leaves its registry entries behind. Only a program can have one;
         # this used to match any item in the Applications category, protected
         # Windows components included.
-        if finding_case.is_program(entity) and _has_uninstaller(entity):
+        if finding_case.is_program(entity) and (
+                _has_uninstaller(entity) or finding_case.runs_own_uninstaller(entity)):
             return "uninstall" if self._uninstall_cb is not None else ""
         if self._recycle_cb is None:
             return ""
@@ -3608,7 +3560,7 @@ class _PreallocDetailPanel(QWidget):
             return "whole" if whole_folder.may_go(entity) else ""
         # Copies on different drives, inside programs, or not all accounted
         # for: shown only.
-        if inspection_only(entity):
+        if inspection_only(entity) or is_part_row(entity):
             return ""
         # Nor is an installed program: without its folder it is broken, not
         # gone. A portable one is its folder, which may go after a question of
@@ -4155,7 +4107,7 @@ class _PreallocDetailPanel(QWidget):
                 (self._dup_meta, "sub"), (self._why_author, "caption")):
             label.setStyleSheet(text_qss(role))
         self._verdict_line.restyle()
-        self._dup_text.setStyleSheet(f"QTextEdit {{ {text_qss('caption')} }}")
+        self._dup_rows.restyle()
         self._apply_contents_style()
         self._answers.restyle()
         style_button(self._btn_primary, "main")
@@ -4193,7 +4145,7 @@ class _PreallocDetailPanel(QWidget):
             entity.get("ai_advice", ""),
             entity.get("ai_error", ""),
             str(entity.get("ai_detailed") or ""),
-            entity.get("uninstall_string", ""),
+            entity.get("uninstall_string", ""), entity.get("own_command", ""),
             # A group is its parts, so it has changed when they have.
             tuple((p.get("path", ""), p.get("risk", ""), _entity_actionability(p))
                   for p in entity.get("group_parts") or []),
@@ -4267,7 +4219,7 @@ class _PreallocDetailPanel(QWidget):
 
         source = self._whole_scan_cb or self._entities_cb
         split = (_size_split(entity, source() if source else [])
-                 if shown_bytes(entity) != own_bytes(entity) else "")
+                 if entity.get("entity_type") == "dev_workspace" else "")
         self._split_lbl.setText(split)
         self._split_lbl.setVisible(bool(split))
         scale = _entity_scale_text(entity, sized=not split)
@@ -4290,7 +4242,7 @@ class _PreallocDetailPanel(QWidget):
             locations = _duplicate_locations(entity)
             self._dup_meta.setText(tr("// {n} copies",
                                       n=len(locations) or _duplicate_copy_count(entity)))
-            self._dup_text.setPlainText(_duplicate_locations_text(entity))
+            self._dup_rows.set_copies(_duplicate_copies(entity))
             self._dup_section.setVisible(True)
         else:
             self._dup_section.setVisible(False)
@@ -4305,6 +4257,9 @@ class _PreallocDetailPanel(QWidget):
         is_group = bool(entity.get("is_group"))
         destructive = self._destructive_action(entity)
         self._state_scope(entity, destructive in ("recycle", "folder"))
+        # Every copy has these two of its own.
+        self._btn_open.setVisible(not is_duplicate)
+        self._btn_copy.setVisible(not is_duplicate)
         self._btn_open.setEnabled(has_path and entity.get("gone") not in (MISSING, OFFLINE))
         self._btn_copy.setEnabled(has_path)
 
@@ -4457,6 +4412,10 @@ class RightSidebar(QFrame):
         self._stack.addWidget(self._content_page)
 
         layout.addWidget(self._stack, stretch=1)
+        if self._scroll is not None:
+            bar = self._scroll.verticalScrollBar()
+            bar.valueChanged.connect(self._sync_jump)
+            bar.rangeChanged.connect(self._sync_jump)
         self.apply_style()
         self.clear()
 
@@ -4501,14 +4460,33 @@ class RightSidebar(QFrame):
         else:
             self._meta.setText("")
         self._stack.setCurrentWidget(self._content_page)
-        self._jump.setVisible(self._scroll is not None)
+        self._sync_jump()
+        QTimer.singleShot(0, self, self._sync_jump)     # once it is laid out
+
+    def _first_action(self):
+        """The first button that does something about the item, or None."""
+        panel = self.detail_widget
+        return next((button for button in (
+            panel._btn_primary, panel._btn_uninstall, panel._choose_files,
+            panel._btn_recycle, panel._btn_keep) if button.isVisibleTo(panel)), None)
+
+    def _sync_jump(self, *_):
+        """"Actions ↓" is there only while the buttons are further down."""
+        target = self._first_action() if (
+            self._scroll is not None and self._stack.currentWidget() is self._content_page
+        ) else None
+        below = False
+        if target is not None:
+            bottom = target.mapTo(self.detail_widget, target.rect().bottomLeft()).y()
+            seen = self._scroll.verticalScrollBar().value() + self._scroll.viewport().height()
+            below = bottom > seen
+        self._jump.setVisible(below)
 
     def _show_actions(self):
-        panel = self.detail_widget
-        target = (panel._choose_files if panel._choose_files.isVisible()
-                  else panel._recycle_step if panel._recycle_step.isVisible()
-                  else panel._btn_keep)
-        self._scroll.verticalScrollBar().setValue(target.mapTo(panel, target.rect().topLeft()).y())
+        target = self._first_action()
+        if target is not None:
+            self._scroll.verticalScrollBar().setValue(
+                target.mapTo(self.detail_widget, target.rect().topLeft()).y())
 
     def clear(self):
         self._jump.hide()
@@ -5158,6 +5136,8 @@ class CategoryDetailView(QFrame):
     #: where Settings is.
     ai_settings_requested = Signal()
     #: "Scan again" in the inspector, over results cleanup will not act on.
+    #: The way out of a program was opened: its uninstaller, or Windows' list.
+    leaving = Signal(object)
 
     def __init__(self, parent=None, on_back: Callable = None):
         super().__init__(parent)
@@ -5563,6 +5543,13 @@ class CategoryDetailView(QFrame):
     def _show_total(self):
         total_size = sum(e.get("size_bytes", 0) for e in self.entities)
         n = getattr(self, "_found", 0) or len(self.entities)
+        if self.category == "Duplicates":
+            spare = sum(e.get("dup_reclaimable", 0) or 0 for e in self.entities)
+            self._stats_lbl.setText(tr_count(
+                "// {n:,} groups · {spare} can be freed · {size} in all copies", n,
+                singular="// {n} group · {spare} can be freed · {size} in all copies",
+                n=n, spare=_format_size(spare), size=_format_size(total_size)))
+            return
         # The size of what was loaded: the largest ones, so nearly all of it.
         self._stats_lbl.setText(tr_count(
             "// {n:,} items · {size}", n, singular="// {n} item · {size}",
@@ -5647,6 +5634,9 @@ class CategoryDetailView(QFrame):
             lines.append(tr("Folders that hold several projects have no checkbox. "
                             "Open one to decide about each project, or to delete "
                             "the whole folder."))
+        if any(map(is_part_row, open_to)):
+            lines.append(tr("Parts of a Python environment have no checkbox. It does "
+                            "not work without them."))
         return "\n".join(lines)
 
     def _on_model_data_changed(self, top_left, bottom_right, roles):
@@ -6081,12 +6071,15 @@ class CategoryDetailView(QFrame):
                 return
             target = os.path.abspath(os.path.normpath(path))
             if not os.path.exists(target):
+                self._show_toast(tr("This is already gone. Nothing to do."))
                 return
             if os.name == 'nt':
                 if os.path.isdir(target):
                     subprocess.Popen(['explorer', target])
                 else:
-                    subprocess.Popen(['explorer', f'/select,{target}'])
+                    # Quoted by hand: Explorer wants the quotes around the path
+                    # alone, and opens another folder when they hold /select too.
+                    subprocess.Popen(f'explorer /select,"{target}"')
             elif os.name == 'posix':
                 if not os.path.isdir(target):
                     target = os.path.dirname(target)
@@ -6324,6 +6317,24 @@ class CategoryDetailView(QFrame):
             os.startfile("ms-settings:appsfeatures")
         except (AttributeError, OSError):
             self._show_toast(tr("Windows Settings did not open."))
+            return
+        self.leaving.emit(self._detail_widget._current_entity or {})
+
+    def program_removed(self, row: dict):
+        """A program was uninstalled: its row goes, or shows what was left."""
+        left, path, rest = row["left"], row["path"], row["rest"]
+        if rest is not None:
+            self.update_entity(self._scan_state.as_shown(rest))
+            self.entities = [self._model.get_entity(n)
+                             for n in range(self._model.rowCount())]
+            self._show_total()
+        else:
+            self._drop_rows([path], {path: row["freed"]})
+        self._show_toast(
+            tr("Program removed · {name} · {size} freed", name=row["name"],
+               size=_format_size(row["freed"]))
+            + (" · " + tr("{size} left in its folder", size=_format_size(left.size))
+               if left.files else ""), 9000)
 
     def _choose_folder_files(self):
         self._pick_files(self._inspected_key)
@@ -6481,16 +6492,7 @@ class CategoryDetailView(QFrame):
         if result and result.succeeded and self._scan_state.session_context == context:
             # Remove the cleaned rows from THIS category view immediately so the
             # user can't re-click cleanup on items that are already gone.
-            self._found -= self._model.remove_cleaned(
-                result.succeeded, bytes_by_path=result.bytes_by_path)
-            self._sync_shrunk_rows(result.succeeded)
-            self.entities = [self._model.get_entity(row)
-                             for row in range(self._model.rowCount())]
-            self._show_total()
-            self._rebuild_entity_rows()
-            self._update_footer()
-            self._update_selection_display()
-            self._clear_detail_sidebar()
+            self._drop_rows(result.succeeded, result.bytes_by_path)
             permanently_deleted = set(getattr(result, "not_recycled", ()))
             recycled = [path for path in result.succeeded if path not in permanently_deleted]
             freed = _format_size(sum(result.bytes_by_path.get(path, 0) for path in recycled)
@@ -6510,6 +6512,18 @@ class CategoryDetailView(QFrame):
                     count=n, freed=freed))
             return True
         return False
+
+    def _drop_rows(self, paths, bytes_by_path: dict):
+        """Take the rows of *paths* out of this list and out of its figures."""
+        self._found -= self._model.remove_cleaned(paths, bytes_by_path=bytes_by_path)
+        self._sync_shrunk_rows(paths)
+        self.entities = [self._model.get_entity(row)
+                         for row in range(self._model.rowCount())]
+        self._show_total()
+        self._rebuild_entity_rows()
+        self._update_footer()
+        self._update_selection_display()
+        self._clear_detail_sidebar()
 
     def _sync_shrunk_rows(self, succeeded):
         """Rows that lost files but stay take their size and count from the scan.
@@ -6555,6 +6569,9 @@ class CategoryDetailView(QFrame):
                 or entity.get("path") or tr("this application"))
         uninstall_cmd = (entity.get("uninstall_string") or "").strip()
 
+        if not uninstall_cmd and finding_case.runs_own_uninstaller(entity):
+            self._run_own_uninstaller(entity, name)
+            return
         if not uninstall_cmd:
             QMessageBox.information(
                 self, tr("No uninstaller found"),
@@ -6562,9 +6579,7 @@ class CategoryDetailView(QFrame):
             )
             return
 
-        from app.services.uninstaller import (
-            CANCELLED, LAUNCHED, launch_uninstaller, uninstaller_is_runnable,
-        )
+        from app.services.uninstaller import uninstaller_is_runnable
 
         # A registry entry outlives the program it describes. Say so plainly
         # rather than launching nothing and reporting success.
@@ -6607,6 +6622,48 @@ class CategoryDetailView(QFrame):
                           "This launches the application's own uninstaller. Windows will "
                           "ask for permission first, because uninstalling needs "
                           "administrator rights.").format(name=name)
+        self._start_uninstaller(entity, name, question, uninstall_cmd, not per_user)
+
+    def _run_own_uninstaller(self, entity: dict, name: str):
+        """The uninstaller in the folder of a program Windows does not list."""
+        from app.services import own_uninstaller as own
+        path = entity.get("path", "")
+        # Looked at again now, not as it was when the list was filled: what is
+        # started must be what was recognised.
+        found = own.recognise_now(path, finding_case.own_uninstaller(path))
+        if found is None or found.command != entity.get("own_command"):
+            QMessageBox.information(
+                self, tr("Nothing was started"),
+                tr("The uninstaller in the folder of {name} has changed or is gone.",
+                   name=name))
+            self.update_entity(entity)
+            return
+        what = {
+            own.INNO: tr("It was made with Inno Setup."),
+            own.NSIS: tr("It was made with NSIS."),
+            own.MSI: tr("It is a Windows Installer package, and Windows has it "
+                        "recorded as installed."),
+            own.SIGNED: tr("It is signed by {publisher}, like the program itself.",
+                           publisher=found.publisher),
+        }[found.kind]
+        question = "\n\n".join((
+            tr("Run the uninstaller of {name}?", name=name),
+            os.path.normpath(found.path),
+            tr("Windows does not list this program, so Podbye looked at the "
+               "uninstaller in its folder.") + " " + what))
+        self._start_uninstaller(entity, name, question, found.command,
+                                own.needs_administrator(path))
+
+    def _start_uninstaller(self, entity: dict, name: str, question: str,
+                           command: str, elevate: bool):
+        """Ask once, then start *command* and wait for what it does."""
+        from app.services.own_uninstaller import user_data_in
+        from app.services.uninstaller import CANCELLED, LAUNCHED, launch_uninstaller
+        if yours := user_data_in(entity.get("path", "")):
+            question += "\n\n" + tr(
+                "Careful: this folder seems to hold things of your own, and the "
+                "uninstaller may delete them: {names}. Copy what you need first.",
+                names=", ".join(yours))
         reply = QMessageBox.question(
             self, tr("Run uninstaller"), question,
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
@@ -6614,29 +6671,18 @@ class CategoryDetailView(QFrame):
         if reply != QMessageBox.Yes:
             return
 
-        outcome, message = launch_uninstaller(uninstall_cmd, elevate=not per_user)
+        outcome, message = launch_uninstaller(command, elevate=elevate)
         if self._scan_state and hasattr(self._scan_state, "log_line"):
             self._scan_state.log_line.emit(f"[uninstall] {name}: {message}")
         if outcome == CANCELLED:
             return          # the user declined UAC; nothing to report
         if outcome == LAUNCHED:
-            # Both caches are now stale. The registry snapshot is obvious; the
-            # presence evidence (Start Menu, installed folders, PATH, processes)
-            # matters just as much — without clearing it, a re-scan still reports
-            # the app as installed and tells the user to KEEP the very leftovers
-            # they just uninstalled, which is the case this detection exists for.
-            try:
-                from app.services.entity_detector import invalidate_installed_programs_cache
-                from app.services.app_presence import reset_cache as reset_presence_cache
-                from app.services.uninstall_lookup import reset_cache as reset_uninstallers
-                invalidate_installed_programs_cache()
-                reset_uninstallers()
-                reset_presence_cache()
-            except Exception:
-                pass
+            from app.state.program_watch import forget_programs
+            forget_programs()
+            self.leaving.emit(entity)
             self._show_toast(tr(
-                "Uninstaller launched · {name} — re-scan to confirm removal",
-                name=name))
+                "Uninstaller started · {name}. Podbye will check what it freed when "
+                "it has finished.", name=name))
         else:
             QMessageBox.warning(self, tr("The uninstaller did not start"), message)
 
@@ -7911,6 +7957,26 @@ class FindingsDashboard(QWidget):
         ss.scan_phase_changed.connect(self._on_phase_changed)
         ss.scan_halted.connect(self._on_scan_halted)
         ss.entity_progress.connect(self._on_entity_progress)
+        # Programs of these results that get uninstalled, here or in Windows.
+        from app.state.program_watch import ProgramWatch
+        self._programs = ProgramWatch(ss, self)
+        self._programs.removed.connect(self._on_program_removed)
+        ss.entities_ready.connect(self._programs.look)
+        self._category_view.leaving.connect(self._programs.expect)
+
+    def event(self, event):
+        # Back from an uninstaller or from Windows Settings, perhaps.
+        if event.type() == QEvent.WindowActivate and getattr(self, "_programs", None):
+            self._programs.look()
+        return super().event(event)
+
+    def _on_program_removed(self, row: dict):
+        self._last_category_data = None
+        self._scan_state.log_line.emit(
+            f"[uninstall] {row['name']}: removed, {_format_size(row['freed'])} freed")
+        if (self._current_view == "category"
+                and canonical_category(row["category"]) == self._current_category):
+            self._category_view.program_removed(row)
 
 
     def _update_for_current_state(self):

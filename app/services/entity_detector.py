@@ -2389,6 +2389,117 @@ def fold_saved_editor_data(entities: list) -> int:
     return folded
 
 
+# ── Python environments ───────────────────────────────────────────
+
+_GENERIC_ENV_NAMES = frozenset({
+    "venv", ".venv", "env", ".env", "virtualenv", ".virtualenv", ".conda-env",
+    "conda-env", ".conda", "standalone-env", ".conda-pkgs", "conda-pkgs", "pkgs",
+})
+_PYTHON_INSTALL_NAME = re.compile(r"python[\d.\-]*(-32|-arm64)?")
+
+
+def _python_env_root(ctx: "_DetectionContext", norm: str) -> str:
+    """The environment that the folder at *norm* belongs to, or "".
+
+    *norm* is a site-packages or a conda-meta folder. Its name says what is in it;
+    what stands beside it says whether this is an environment: pyvenv.cfg,
+    conda-meta or a python.exe of its own. A package that conda unpacked has
+    none of them, and the folder of all such packages, with its urls.txt, is
+    the one thing they are part of.
+    """
+    parts = norm.split("/")
+    if parts[-1] == "conda-meta":
+        return "/".join(parts[:-1])
+    if parts[-2:-1] == ["lib"]:
+        root = parts[:-2]
+    elif parts[-3:-2] == ["lib"] and parts[-2].startswith("python"):
+        root = parts[:-3]
+    else:
+        return ""
+    if len(root) < 2:
+        return ""
+    beside = {c.name.lower() for c in ctx.gather_direct("/".join(root))}
+    if beside & {"pyvenv.cfg", "conda-meta"}:
+        return "/".join(root)
+    if beside & {"python.exe", "pythonw.exe"}:
+        return "/".join(root)
+    store = "/".join(root[:-1])
+    if len(root) > 2 and "urls.txt" in {c.name.lower() for c in ctx.gather_direct(store)}:
+        return store
+    return ""
+
+
+def _pass_python_envs(ctx: "_DetectionContext"):
+    """An environment is one item, with its Lib and site-packages in it.
+
+    Each of them used to be read by its name: site-packages came back as a
+    folder nobody knows, and the __pycache__ folders in it as 130 rows that were
+    Safe to remove, in every copy of the same environment. None of them is a
+    decision of its own: without its packages the environment is broken.
+    """
+    ctx.confidence = 0.9
+    roots = {}
+    for f in ctx.all_dirs:
+        if f.name.lower() in ("site-packages", "conda-meta"):
+            root = _python_env_root(ctx, f.path.replace("\\", "/").lower().rstrip("/"))
+            if root:
+                roots[root] = None
+    for f in ctx.all_dirs:
+        norm = f.path.replace("\\", "/").lower().rstrip("/")
+        if norm in roots:
+            roots[norm] = f
+    found = 0
+    for norm in sorted(roots, key=lambda r: r.count("/")):
+        f = roots[norm]
+        # Claimed already: a part of an outer environment, or of an item that
+        # was recognised as a whole. Miniconda's own folder is named elsewhere.
+        if (f is None or norm in ctx.claimed_paths
+                or set(norm.split("/")) & _DEVELOPMENT_ENV_NAMES):
+            continue
+        if (_is_program_files_path(norm) or set(norm.split("/")) & _APP_DATA_SEGMENTS
+                or _is_installed_app(f.path, ctx.installed_apps)):
+            # An application's own: it goes with the application, so what is in
+            # it gets no rows and the folder is left to the passes that follow.
+            for child in ctx.gather_direct(norm):
+                child_norm = child.path.replace("\\", "/").lower().rstrip("/")
+                if child.is_dir and child_norm not in ctx.claimed_paths:
+                    ctx.claim(child_norm)
+            continue
+        if _PYTHON_INSTALL_NAME.fullmatch(norm.rpartition("/")[2]):
+            continue            # C:/Python312 is Python itself, a program
+        cache = "urls.txt" in {c.name.lower() for c in ctx.gather_direct(norm)}
+        label = f.name
+        if label.lower() in _GENERIC_ENV_NAMES and f.parent.replace("\\", "/").count("/"):
+            label = os.path.basename(f.parent.rstrip("/\\")) or label
+        ent = _build_entity(
+            ctx, f.path, f"{'Conda packages' if cache else 'Python environment'} – {label}",
+            "venv", ctx.sample(norm), Reason(_VENV_NOT_REBUILDABLE))
+        ctx.emit_entity(ent, ctx.claim(norm))
+        found += 1
+    if found:
+        ctx.log(f"[smart]   → {found} Python environment(s), each as one item")
+
+
+def name_saved_env_parts(entities: list) -> int:
+    """For a scan saved before _pass_python_envs: packages in an environment are
+    not something unknown. They stay rows of their own until the next scan."""
+    from app.models.python_env import PART_REASON, is_part
+
+    changed = 0
+    for row in entities:
+        whole = reason_key_of(row.risk_reason) == _VENV_NOT_REBUILDABLE
+        if (row.entity_type not in ("unknown_folder", "mixed_folder")
+                or not (whole or is_part(row.path))):
+            continue
+        row.entity_type = "venv"
+        if not whole:
+            row.risk = row.risk if row.risk == "Protected" else "Review"
+            row.risk_reason = Reason(PART_REASON)
+        row.refresh_metrics()
+        changed += 1
+    return changed
+
+
 def _norm_self_data_dirs() -> tuple[str, ...]:
     from app.services.self_paths import data_dirs
     return data_dirs()
@@ -4952,6 +5063,11 @@ def _has_pyvenv_cfg(ctx: "_DetectionContext", norm: str) -> bool:
     return any(c.name.lower() == "pyvenv.cfg" for c in ctx.gather_direct(norm))
 
 
+def _holds_site_packages(ctx: "_DetectionContext", norm: str) -> bool:
+    return (f"{norm}/lib/site-packages" in ctx.subtree_stats
+            or any(c.name.lower() in ("conda-meta", "urls.txt") for c in ctx.gather_direct(norm)))
+
+
 def _parent_lists_requirements(ctx: "_DetectionContext", norm_path: str) -> bool:
     """True when the folder beside *norm_path* says what Python packages it needs."""
     parent = norm_path.rsplit("/", 1)[0] if "/" in norm_path else ""
@@ -5044,8 +5160,12 @@ def _enforce_safe_evidence(ctx: "_DetectionContext", entities: list,
             continue
         norm = e.path.replace("\\", "/").lower().rstrip("/")
         evidence = _safe_evidence(ctx, e)
-        if not evidence and e.entity_type == "venv" and _has_pyvenv_cfg(ctx, norm):
-            reason = Reason(_VENV_NOT_REBUILDABLE)
+        if not evidence and e.entity_type == "venv" and (
+                _has_pyvenv_cfg(ctx, norm) or _holds_site_packages(ctx, norm)):
+            # Still an environment, whether or not anyone can rebuild it.
+            e.risk, e.risk_reason = "Review", Reason(_VENV_NOT_REBUILDABLE)
+            demoted += 1
+            continue
         elif not evidence:
             reason = Reason("A name alone does not make this safe to remove "
                             "— review what is inside before removing it")
@@ -5404,6 +5524,8 @@ def detect_entities(
     # Explode diverse dump roots BEFORE pass 1, otherwise generic names like
     # "documents"/"downloads" in _DIR_ENTITY_MAP get claimed as one blob first.
     _pass_explode_user_roots(ctx)
+    # Environments before any pass that goes by a folder's name.
+    _pass_python_envs(ctx)
     # Browser caches before pass 1: "Cache"/"GPUCache" are also generic names in
     # _DIR_ENTITY_MAP, so whichever pass reached them first decided the label.
     # That made presentation depend on how deep a profile happened to sit —

@@ -209,7 +209,7 @@ def test_the_panel_names_every_copy_and_offers_nothing(qapp):
                                     recycle_cb=lambda *_: None)
     try:
         panel.populate(finding_case.prepare(_group(HERE, BACKUP).to_dict()))
-        text = panel._dup_text.toPlainText()
+        text = panel._dup_rows.text()
         assert "F: · newest copy" in text and "E: · older copy" in text
         assert "F:/Backup/Year/May/mine.jpg" in text and "E:/Photos/Year/May/mine.jpg" in text
         assert "backup" in panel._bottom_lbl.text()
@@ -232,7 +232,7 @@ def test_the_panel_says_what_is_missing(qapp):
     try:
         group = ss._entity_from_dict(_saved(ONE, TWO, duplicate_locations=[_row(TWO)]))
         panel.populate(finding_case.prepare(group.to_dict()))
-        text = panel._dup_text.toPlainText()
+        text = panel._dup_rows.text()
         assert "C: · details were not saved" in text and "C:/a/x.iso" in text
         assert "0 B" not in text
         assert "missing from the list" in panel._bottom_lbl.text()

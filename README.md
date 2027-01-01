@@ -52,14 +52,14 @@ The Qt and PySide source archives attached to the release are provided for depen
 | --- | --- |
 | One scan | Scan folders or whole drives. Duplicate comparison and optional AI explanations are stages of the same run, each with its own progress bar. |
 | Home | See what you have cleaned up so far, the result of the last scan and the free space of each drive. |
-| Findings with ratings | See what takes up space, by category and size. Each item is rated Safe, Optional, Review or Protected, with the reason. What has no checkbox still has an action: a program opens its uninstaller or Windows Settings, and a folder of several projects can be deleted as a whole after two questions. |
+| Findings with ratings | See what takes up space, by category and size. Each item is rated Safe, Optional, Review or Protected, with the reason. What has no checkbox still has an action: a program opens its uninstaller or Windows Settings, and once it is gone Podbye records what that freed; a folder of several projects can be deleted as a whole after two questions. |
 | Ask AI | Ask what one item is and what happens if you remove it, using an AI runtime you run yourself. Nothing is asked automatically unless you turn that on. |
 | Duplicates | **Your files** can be cleaned up: **Keep one copy, select the rest** keeps the newest copy of each. **Copies inside apps and builds** are listed read-only, because programs need them. |
 | Selecting | **Choose files…** picks individual files in a folder, **Select what fits** stays within the Recycle Bin's limit, and **Select by risk…** works in disposable categories such as caches, logs and archives. |
 | Quick Cleanup | Review common cleanup targets without starting a full storage analysis. |
 | Recycle Bin by default | Nothing moves until you confirm. Permanent deletion always has its own confirmation. |
 | Keep and protection | Mark important paths to keep. Kept and protected items are never cleaned up. |
-| History | See each cleanup, with recycled and permanently deleted sizes kept apart, and which folders grew between two scans of the same place. |
+| History | See each cleanup, with recycled sizes, permanently deleted sizes and removed programs kept apart, and which folders grew between two scans of the same place. |
 | Startups | Understand startup entries, including apps installed as packages (Microsoft Store or MSIX), and turn packaged apps and supported user-level entries off or on again. |
 
 Podbye includes four visual themes (Forest, Amber, Black and Paper) and six interface languages: English, Ukrainian, German, Spanish, French and Polish. Some technical identifiers intentionally remain in English.

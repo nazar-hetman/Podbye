@@ -30,6 +30,7 @@ class DriveInfo:
     total: int               # bytes
     used: int                # bytes
     free: int                # bytes
+    place: str = ""          # as slow_kind() says; only space_of() fills it in
 
     @property
     def percent_used(self) -> float:
@@ -177,8 +178,9 @@ def space_of(root: str) -> DriveInfo | None:
         return None
     # With a quota the total is this user's and the free space everybody's.
     free = min(free, total)
+    # A USB disk calls itself a fixed one, so the kind alone would hide it.
     return DriveInfo(mountpoint=root, device=root, fstype="", kind=kind,
-                     total=total, used=total - free, free=free)
+                     total=total, used=total - free, free=free, place=slow_kind(root))
 
 
 def confirmed_volume(path: str) -> str:

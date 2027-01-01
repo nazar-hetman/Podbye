@@ -38,7 +38,8 @@ and both panels stop growing at 680 px.
 
 Every panel has the same order: name, the plain line, type and figures on one
 line, path, verdict, Why, action, then the small row (Open in Explorer, Copy path, Keep). Open in Explorer is
-always in the small row and never anywhere else.
+always in the small row and never anywhere else, except for duplicates: there each copy has its own
+"Show in Explorer" and "Copy path" beside its path.
 
 | Case | Real examples | The line under the name | Leading button | Also offered |
 |---|---|---|---|---|
@@ -46,7 +47,10 @@ always in the small row and never anywhere else.
 | Folder holding several programs | Steam, NVIDIA Corporation (4 each) | Looks like installed software. If you don't need it, remove it through Installed apps. | **Uninstall in Settings…** | – |
 | Program without a findable uninstaller | gstreamer, Fortinet, Tailscale, Microsoft SDKs | Same | **Uninstall in Settings…** | – |
 | Program outside the install folders that Windows lists only by name | FFmpeg in C:/ffmpeg | Same | **Uninstall in Settings…** | Remove program folder…, asks first |
-| Program with an uninstaller Windows does not list | PyCharm | …run the uninstaller in its folder. | **Show its uninstaller** (opens the folder, runs nothing) | – |
+| Program with a recognised uninstaller Windows does not list | PyCharm | Installed software. If you don't need it, run its uninstaller. | **Uninstall…**, asks once | – |
+| The same, but the uninstaller is not recognised | tests only | …run the uninstaller in its folder. | **Show its uninstaller** (opens the folder, runs nothing) | – |
+| What a program left after it was uninstalled | tests only | Left behind by a program you uninstalled. Look inside, then remove it if you don't need what is there. | none | Recycle, outlined; has a checkbox |
+| Part of a Python environment, in an older scan | site-packages, its `__pycache__` folders | Part of a Python environment. Leave it: the environment does not work without it. | none | – |
 | Program Windows does not list, no uninstaller | Discord | …but no registered uninstaller was found. Look in Windows Settings > Apps, then in its folder. | none | Remove program folder…, asks first |
 | Portable program | C:/AMD | No registered uninstaller found. … look in Windows Settings > Apps, then in its folder. | none | Remove program folder…, asks first |
 | Game Windows does not list | tests only | An installed game. … uninstall it in its launcher. | **Uninstall in Settings…** | – |
@@ -198,7 +202,7 @@ PowerShell and Razer are listed under names their folders do not carry.
 |---|---|---|---|
 | Has an uninstaller | 52 | no | Uninstall… |
 | In Program Files, or Windows lists it where installers put things | 37 | no | Uninstall in Settings… |
-| Uninstaller only in its own folder (PyCharm, Webots) | 2 | no | Show its uninstaller |
+| Uninstaller only in its own folder (PyCharm, Webots) | 2 | no | Uninstall… if it is recognised, else Show its uninstaller |
 | No other way out (Discord, C:/ffmpeg, C:/AMD) | 9 | no | Remove program folder…, asks first |
 | Confirmed leftover | 5 | yes | Move to Recycle Bin, never pre-selected |
 

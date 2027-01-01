@@ -20,7 +20,7 @@ from app.screens.findings_dashboard import (
     CategoryDetailView, _detected_as_text, _detection_confidence_text,
     _why_lines,
 )
-from app.services import uninstall_lookup
+from app.services import own_uninstaller, uninstall_lookup
 
 
 def _entity(**over):
@@ -96,6 +96,8 @@ def test_the_inspector_shows_them_as_separate_rows(view, monkeypatch, uninstalle
     # Set here, not read from this PC: it may have a real E:/Steam.
     monkeypatch.setattr(uninstall_lookup, "installed_entries", lambda: [])
     monkeypatch.setattr(finding_case, "own_uninstaller", lambda _path: uninstaller)
+    # That one is real on some PCs, and then it is recognised.
+    monkeypatch.setattr(own_uninstaller, "recognise", lambda *_: None)
     view.set_category("Applications", [_entity()])
     view._show_detail_sidebar(_entity())
     panel = view._right_sidebar.detail_widget

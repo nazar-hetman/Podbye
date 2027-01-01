@@ -199,6 +199,17 @@ def _home_does_not_read_this_machines_drives(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nobody_looks_for_uninstalled_programs(monkeypatch):
+    """Findings asks Windows, on a thread, which programs are still installed.
+    Made-up programs never are, so their rows would go a few seconds later.
+
+    tests/test_a_program_that_was_uninstalled.py asks with a made-up list.
+    """
+    from app.state.program_watch import ProgramWatch
+    monkeypatch.setattr(ProgramWatch, "look", lambda self, **_: None)
+
+
+@pytest.fixture(autouse=True)
 def _history_does_not_compare_scans(monkeypatch):
     """History compares a scan with the one before, read on a thread as well.
 
