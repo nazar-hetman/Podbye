@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle
 
+from app.models.deletion_scope import as_whole, shown_bytes
 from app.models.item_key import item_key
 from app.models.reasons import display_age
 from app.models.risk import normalize_risk, risk_sort_index, risk_colors as _risk_colors
@@ -323,9 +324,10 @@ class FindingsTableModel(QAbstractTableModel):
             if col == COL_NAME:
                 return entity.get("name", entity.get("path", "Unknown"))
             if col == COL_SIZE:
-                return entity.get("size", "—")
+                return as_whole(entity).get("size", "—")
             if col == COL_ITEMS:
-                total = entity.get("file_count", 0) + entity.get("folder_count", 0)
+                whole = as_whole(entity)
+                total = whole.get("file_count", 0) + whole.get("folder_count", 0)
                 return f"{total:,}"
             if col == COL_RISK:
                 return normalize_risk(entity.get("risk", "Review"))
@@ -661,27 +663,27 @@ class FindingsFilterProxy(QSortFilterProxyModel):
 
         k = self._sort_key
         if k == "largest":
-            return le.get("size_bytes", 0) > re.get("size_bytes", 0)
+            return shown_bytes(le) > shown_bytes(re)
         if k == "smallest":
-            return le.get("size_bytes", 0) < re.get("size_bytes", 0)
+            return shown_bytes(le) < shown_bytes(re)
         if k == "risk":
             lo = risk_sort_index(le.get("risk"))
             ro = risk_sort_index(re.get("risk"))
             if lo != ro:
                 return lo < ro
-            return le.get("size_bytes", 0) > re.get("size_bytes", 0)
+            return shown_bytes(le) > shown_bytes(re)
         if k == "ai_analyzed":
             la = le.get("ai_status", "none") in ("ready", "done")
             ra = re.get("ai_status", "none") in ("ready", "done")
             if la != ra:
                 return la > ra
-            return le.get("size_bytes", 0) > re.get("size_bytes", 0)
+            return shown_bytes(le) > shown_bytes(re)
         if k == "reclaimable":
             lr = le.get("reclaimable_bytes", 0)
             rr = re.get("reclaimable_bytes", 0)
             if lr != rr:
                 return lr > rr
-            return le.get("size_bytes", 0) > re.get("size_bytes", 0)
+            return shown_bytes(le) > shown_bytes(re)
         if k == "safe_cleanup":
             # What can go with the least thought, biggest win first. Safe and
             # Optional lead; Review follows; Protected sinks to the bottom
@@ -699,15 +701,15 @@ class FindingsFilterProxy(QSortFilterProxyModel):
             ra = re.get("accessed") or float("inf")
             if la != ra:
                 return la < ra
-            return le.get("size_bytes", 0) > re.get("size_bytes", 0)
+            return shown_bytes(le) > shown_bytes(re)
         if k == "oldest":
             # Oldest *modified* first (smallest mtime = oldest).
             lm = le.get("modified") or float("inf")
             rm = re.get("modified") or float("inf")
             if lm != rm:
                 return lm < rm
-            return le.get("size_bytes", 0) > re.get("size_bytes", 0)
-        return le.get("size_bytes", 0) > re.get("size_bytes", 0)
+            return shown_bytes(le) > shown_bytes(re)
+        return shown_bytes(le) > shown_bytes(re)
 
 
 # ── Item delegate ─────────────────────────────────────────────────

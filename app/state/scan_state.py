@@ -22,6 +22,7 @@ from app.services import gc_pause
 from app.services.scan_memory import ScanMemory
 from app.models.finding import Finding, _format_size
 from app.models.ai_answers import DETAILED, saved_detail
+from app.models.deletion_scope import shown_bytes
 from app.models.item_key import item_key
 from app.models.smart_entity import SmartEntity
 from app.state.later_results import (
@@ -1400,7 +1401,7 @@ class ScanState(QObject):
         if self._entity_dict_dirty:
             t0 = time.time()
             self._entity_dict_cache = [self.as_shown(e) for e in self._entities]
-            self._entity_dict_cache.sort(key=lambda d: d["size_bytes"], reverse=True)
+            self._entity_dict_cache.sort(key=shown_bytes, reverse=True)
             self._entity_dict_dirty = False
             elapsed_ms = (time.time() - t0) * 1000
             if elapsed_ms > 50:

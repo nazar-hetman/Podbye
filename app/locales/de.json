@@ -1667,6 +1667,8 @@
   "You can empty the Recycle Bin when the cleanup is finished.": "Der Papierkorb lässt sich leeren, sobald die Bereinigung fertig ist.",
   "You can empty the Recycle Bin when the analysis is finished.": "Der Papierkorb lässt sich leeren, sobald die Analyse fertig ist.",
   "{count:,} duplicate groups": "{count:,} Duplikatgruppen",
+  "{total} total: {inside} in projects inside, {other} other files": "{total} insgesamt: {inside} in enthaltenen Projekten, {other} sonstige Dateien",
+  "{total} total: {inside} in projects and other items inside, {other} other files": "{total} insgesamt: {inside} in enthaltenen Projekten und anderen Elementen, {other} sonstige Dateien",
   "{size} more is in files that belong to none of these. Open the folder in Explorer to see them.": "Weitere {size} liegen in Dateien, die zu keinem davon gehören. Öffnen Sie den Ordner im Explorer, um sie zu sehen.",
   "No registered uninstaller found for this program.": "Für dieses Programm wurde kein registriertes Deinstallationsprogramm gefunden.",
   "Windows lists a program with this name, but Podbye found no uninstaller registered for this folder.": "Windows führt ein Programm mit diesem Namen, aber Podbye hat kein für diesen Ordner registriertes Deinstallationsprogramm gefunden.",

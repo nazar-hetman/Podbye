@@ -944,16 +944,21 @@ class AIExplainer(QObject):
                 self._publish(request, entity)
                 return
 
+        from app.models.deletion_scope import as_whole
         from app.models.smart_entity import ENTITY_TYPES
+        # The figures the panel shows beside the answer.
+        shown = as_whole({key: getattr(entity, key, None) for key in (
+            "entity_type", "size", "size_bytes", "contained_bytes",
+            "file_count", "contained_files", "folder_count")})
         prompt = build_entity_prompt(
             path=entity.path,
             name=entity.name,
             entity_type=entity.entity_type,
             entity_type_label=ENTITY_TYPES.get(entity.entity_type, entity.entity_type),
-            size=entity.size,
-            size_bytes=int(getattr(entity, "size_bytes", 0) or 0),
-            file_count=entity.file_count,
-            folder_count=entity.folder_count,
+            size=shown["size"],
+            size_bytes=int(shown["size_bytes"] or 0),
+            file_count=shown["file_count"],
+            folder_count=shown["folder_count"],
             category=entity.category,
             risk=entity.risk,
             risk_reason=str(entity.risk_reason or ""),

@@ -32,6 +32,7 @@ import os
 import time
 from dataclasses import dataclass, field
 
+from app.models.deletion_scope import shown_bytes
 from app.models.item_key import item_key
 
 # ── modes ─────────────────────────────────────────────────────────
@@ -186,7 +187,7 @@ def child_entities(entity: dict, everything: list,
         if max_depth is not None and len(steps) > max_depth:
             continue
         kept.append(other)
-    kept.sort(key=lambda e: -int(e.get("size_bytes", 0) or 0))
+    kept.sort(key=lambda e: -shown_bytes(e))
     return kept
 
 
@@ -240,7 +241,7 @@ def items_summary(entity: dict, everything: list, exclude=None,
     if not children:
         return Contents()
     rows = [ContentRow(label=child.get("name", ""),
-                       size_bytes=int(child.get("size_bytes", 0) or 0),
+                       size_bytes=shown_bytes(child),
                        path=child.get("path", ""), named=True, key=item_key(child),
                        file_count=int(child.get("file_count", 0) or 0))
             for child in children]

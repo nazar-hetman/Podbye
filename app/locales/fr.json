@@ -1942,6 +1942,8 @@
   "You can empty the Recycle Bin when the cleanup is finished.": "Vous pourrez vider la Corbeille une fois le nettoyage terminé.",
   "You can empty the Recycle Bin when the analysis is finished.": "Vous pourrez vider la Corbeille une fois l’analyse terminée.",
   "{count:,} duplicate groups": "{count:,} groupes de doublons",
+  "{total} total: {inside} in projects inside, {other} other files": "{total} au total : {inside} dans les projets qu'il contient, {other} d'autres fichiers",
+  "{total} total: {inside} in projects and other items inside, {other} other files": "{total} au total : {inside} dans les projets et autres éléments qu'il contient, {other} d'autres fichiers",
   "{size} more is in files that belong to none of these. Open the folder in Explorer to see them.": "{size} de plus se trouvent dans des fichiers qui n'appartiennent à aucun d'eux. Ouvrez le dossier dans l'Explorateur pour les voir.",
   "No registered uninstaller found for this program.": "Aucun désinstalleur enregistré n'a été trouvé pour ce programme.",
   "Windows lists a program with this name, but Podbye found no uninstaller registered for this folder.": "Windows liste un programme de ce nom, mais Podbye n'a trouvé aucun désinstalleur enregistré pour ce dossier.",

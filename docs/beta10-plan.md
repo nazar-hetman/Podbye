@@ -164,6 +164,12 @@ trust it, but 1.0 doesn't depend on it.
     the extensions are no longer rated Safe, and copies of extension files are only shown.
     Scans saved before are put right when they are opened.
     Test: `tests/test_vs_code_data_is_one_item.py`.
+15. **One size for a folder of projects. Done.** The list and the panel gave only the files
+    that belong to none of the projects (6.7 GB), while "Delete whole folder" gave all of
+    it (33.2 GB). The row, the panel, the sorting and the AI question use the whole folder
+    now, and the panel says how much of it is inside and how much is other files. Category
+    and Home totals count each row's own bytes as before, so nothing is counted twice.
+    Test: `tests/test_a_folder_of_projects_shows_its_full_size.py`.
 
 ## Left over from beta.9
 

@@ -1939,6 +1939,8 @@
   "You can empty the Recycle Bin when the cleanup is finished.": "Очистити Кошик можна буде після завершення прибирання.",
   "You can empty the Recycle Bin when the analysis is finished.": "Очистити Кошик можна буде після завершення аналізу.",
   "{count:,} duplicate groups": "груп дублікатів: {count:,}",
+  "{total} total: {inside} in projects inside, {other} other files": "Усього {total}: {inside} у проєктах усередині, {other} в інших файлах",
+  "{total} total: {inside} in projects and other items inside, {other} other files": "Усього {total}: {inside} у проєктах та інших елементах усередині, {other} в інших файлах",
   "{size} more is in files that belong to none of these. Open the folder in Explorer to see them.": "Ще {size} займають файли, які не належать до жодного з них. Відкрийте теку в провіднику, щоб їх побачити.",
   "No registered uninstaller found for this program.": "Для цієї програми не знайдено зареєстрованого деінсталятора.",
   "Windows lists a program with this name, but Podbye found no uninstaller registered for this folder.": "Windows має у списку програму з такою назвою, але Podbye не знайшов деінсталятора, зареєстрованого для цієї теки.",

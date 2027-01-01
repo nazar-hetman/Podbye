@@ -123,6 +123,48 @@ def own_bytes(entity: dict) -> int:
     return int(entity.get("size_bytes", 0) or 0)
 
 
+def shown_bytes(entity: dict) -> int:
+    """The size a row and its panel give.
+
+    What the finding owns, except for a folder of several projects: that one is
+    the whole folder, as "Delete whole folder" counts it. Never add these up.
+    The projects inside are rows of their own: use ``own_bytes``, or
+    ``shown_total`` for rows listed together.
+    """
+    if entity.get("entity_type") == "dev_workspace" and not entity.get("gone"):
+        return own_bytes(entity) + contained_bytes(entity)
+    return own_bytes(entity)
+
+
+def as_whole(entity: dict) -> dict:
+    """*entity* with the size and the files its row gives, for display only."""
+    size = shown_bytes(entity)
+    if size == own_bytes(entity):
+        return entity
+    from app.models.finding import _format_size
+    return {**entity, "size_bytes": size, "size": _format_size(size),
+            "file_count": (int(entity.get("file_count", 0) or 0)
+                           + int(entity.get("contained_files", 0) or 0)),
+            "folder_count": 0}      # those of the projects inside are not known
+
+
+def shown_total(entities: list) -> int:
+    """The size of several rows as one thing, each byte once."""
+    whole = {_norm(e.get("path", "")) for e in entities
+             if shown_bytes(e) != own_bytes(e)}
+
+    def counted(entity):
+        """True for what a folder in *whole* has in its figure already."""
+        path = _norm(entity.get("path", ""))
+        if shown_bytes(entity) != own_bytes(entity):
+            path = path.rpartition("/")[0]      # the folder itself is not
+        while path and path not in whole:
+            path = path.rpartition("/")[0]
+        return bool(path)
+
+    return sum(shown_bytes(e) for e in entities if not (whole and counted(e)))
+
+
 def deletion_scope_bytes(entity: dict) -> int:
     """What removing this finding takes off the disk.
 

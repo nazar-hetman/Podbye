@@ -44,7 +44,8 @@ from app.models.risk import (
     RISK_ORDER, normalize_risk, risk_fg as _risk_fg, risk_variant as _risk_variant,  # noqa: E501
 )
 from app.models.smart_entity import actionability_for_type
-from app.models.deletion_scope import deletion_scope_bytes, own_bytes
+from app.models.deletion_scope import (
+    as_whole, deletion_scope_bytes, own_bytes, shown_bytes, shown_total)
 from app.models.duplicate_copies import (
     drive_label, drives_of, in_programs, incomplete, inspection_only, spans_volumes)
 from app.models.detail_actions import (
@@ -599,16 +600,44 @@ def _file_type_breakdown(paths: list, limit: int = 3) -> str:
     return " · ".join(shown)
 
 
-def _entity_scale_text(entity: dict) -> str:
+def _size_split(entity: dict, world: list) -> str:
+    """"33.2 GB total: 26.4 GB in projects inside, 6.7 GB other files".
+
+    For a folder of several projects, "" for anything else. The row gives the
+    whole folder, and "Delete whole folder" takes it; this says what it is made
+    of. What is inside need not be a project: in one real folder 26.1 of
+    26.4 GB were databases beside the projects, so the words follow *world*.
+    """
+    from app.models.entity_contents import child_entities
+
+    whole, own = shown_bytes(entity), own_bytes(entity)
+    if not own or whole == own:
+        return ""
+    inside = [e for e in child_entities(entity, world, None)
+              if e.get("entity_type") != "duplicate_group"]
+    sizes = dict(total=_format_size(whole), inside=_format_size(whole - own),
+                 other=_format_size(own))
+    if inside and all(e.get("entity_type") == "dev_project" for e in inside):
+        return tr("{total} total: {inside} in projects inside, {other} other files",
+                  **sizes)
+    return tr("{total} total: {inside} in projects and other items inside, "
+              "{other} other files", **sizes)
+
+
+def _entity_scale_text(entity: dict, sized: bool = True) -> str:
     """"160.1 GB · 40,349 files · 4,344 folders · updated Aug 22".
 
     When it last changed, and nothing about use. "Last active" used to appear
     where the access time was a week newer than the change. Windows does not
     keep that time by default, and a backup or a virus scan moves it too.
+
+    *sized* False leaves the size to the line of _size_split.
     """
     if entity.get("gone") in (MISSING, OFFLINE):
         return ""            # every figure here describes something that is gone
-    bits = [entity.get("size", "") or _format_size(entity.get("size_bytes", 0))]
+    entity = as_whole(entity)
+    bits = [(entity.get("size", "") or _format_size(entity.get("size_bytes", 0)))
+            if sized else ""]
     files = int(entity.get("file_count", 0) or 0)
     folders = int(entity.get("folder_count", 0) or 0)
     # "412 MB · 1 files" on a row that *is* one file counts the thing the
@@ -642,6 +671,7 @@ def _entity_contains_text(entity: dict) -> str:
         where = os.path.dirname(entity.get("path", "")) or entity.get("path", "")
         return tr("{kind} · in {folder}", kind=kind_of(entity.get("path", "")),
                   folder=where)
+    entity = as_whole(entity)
     file_count = entity.get("file_count", 0)
     folder_count = entity.get("folder_count", 0)
     parts = []
@@ -689,6 +719,7 @@ def _row_meta_text(entity: dict) -> str:
     if entity.get("gone"):
         return _gone_lines(entity)[0]
     from app.models.file_grouping import kind_of
+    entity = as_whole(entity)
     files = int(entity.get("file_count", 0) or 0)
     folders = int(entity.get("folder_count", 0) or 0)
     listed = [p for p in (entity.get("removable_file_paths") or []) if p]
@@ -809,6 +840,7 @@ def _part_scale_text(entity: dict) -> str:
         return _gone_lines(entity)[0]
     if is_kept(entity.get("path", "")):
         return _part_reason_text(entity)
+    entity = as_whole(entity)
     file_count = int(entity.get("file_count", 0) or 0)
     folder_count = int(entity.get("folder_count", 0) or 0)
     bits = []
@@ -1072,7 +1104,7 @@ def _finding_recommendation(entity: dict) -> tuple[str, str, str, str]:
     is_duplicate = entity.get("entity_type") == "duplicate_group"
     is_app = _is_application_action_target(entity)
     category = entity.get("category", "Unknown")
-    size = entity.get("size", "—")
+    size = as_whole(entity).get("size", "—")
     accent_safe = p.get("safe", "#7cc596")
     accent_review = p.get("review", "#d8b46a")
     accent_risk = p.get("risk", "#d68a78")
@@ -2455,6 +2487,12 @@ class _PreallocDetailPanel(QWidget):
         self._kind_lbl = self._facts_row.kind
         self._scale_lbl = self._facts_row.figures
         facts.addWidget(self._facts_row)
+        # What a folder of several projects is made of. It wraps: cut short, the
+        # part that belongs to none of them would be the one to go.
+        self._split_lbl = QLabel("")
+        self._split_lbl.setWordWrap(True)
+        self._split_lbl.setVisible(False)
+        facts.addWidget(self._split_lbl)
         # Elided in the middle so the drive and the leaf both survive; the
         # whole path is the tooltip.
         self._path_lbl = ElidedLabel("", mode=Qt.ElideMiddle)
@@ -3326,7 +3364,7 @@ class _PreallocDetailPanel(QWidget):
     def _set_parts_meta(self):
         """Scale, count, and how much of it is armed — the line that has to
         stay true while someone ticks their way down the list."""
-        total_bytes = sum(int(e.get("size_bytes", 0) or 0) for _sr, e in self._parts)
+        total_bytes = shown_total([e for _sr, e in self._parts])
         bits = [_format_size(total_bytes),
                 tr("{n} parts", n=len(self._parts)) if len(self._parts) != 1
                 else tr("1 part")]
@@ -3706,7 +3744,7 @@ class _PreallocDetailPanel(QWidget):
                            size_bytes=own_bytes(entity), named=True)]
         rows += [ContentRow(label=child.get("name", ""), named=True,
                             path=child.get("path", ""), key=item_key(child),
-                            size_bytes=int(child.get("size_bytes", 0) or 0))
+                            size_bytes=shown_bytes(child))
                  for child in child_entities(entity, world)
                  if child.get("path", "") not in shown]
         return RemovalSplit(remain=Branch(
@@ -4108,6 +4146,7 @@ class _PreallocDetailPanel(QWidget):
                 (self._name_lbl, "title"), (self._bottom_lbl, "bottom"),
                 (self._kind_lbl, "kind"),
                 (self._path_lbl, "path"), (self._scale_lbl, "caption"),
+                (self._split_lbl, "caption"),
                 (self._rec_text_lbl, "reason"), (self._rec_evidence_lbl, "advice"),
                 (self._scope_lbl, "note"),
                 (self._contents_title, "sub"), (self._remain_title, "sub"),
@@ -4226,7 +4265,12 @@ class _PreallocDetailPanel(QWidget):
             _norm_path(_duplicate_path_preview(entity)) if is_duplicate
             else (_norm_path(path) if path else "—"))
 
-        scale = _entity_scale_text(entity)
+        source = self._whole_scan_cb or self._entities_cb
+        split = (_size_split(entity, source() if source else [])
+                 if shown_bytes(entity) != own_bytes(entity) else "")
+        self._split_lbl.setText(split)
+        self._split_lbl.setVisible(bool(split))
+        scale = _entity_scale_text(entity, sized=not split)
         self._scale_lbl.setText(scale)
         self._scale_lbl.setVisible(bool(scale))
 
@@ -4844,7 +4888,7 @@ class PartRow(QFrame):
         is_duplicate = entity.get("entity_type") == "duplicate_group"
         self._name_lbl.setText(_duplicate_title(entity) if is_duplicate
                                else entity.get("name", tr("Unknown")))
-        self._size_lbl.setText(entity.get("size", "\u2014"))
+        self._size_lbl.setText(as_whole(entity).get("size", "\u2014"))
         self._why_lbl.setText(_part_scale_text(entity))
         self.setToolTip(_part_reason_text(entity))
 
@@ -6692,6 +6736,9 @@ class CategoryDetailView(QFrame):
 
     def _things_of(self, entities: list, row_of: dict) -> list[dict]:
         groups = group_entities(entities, self._app_index())
+        for group in groups:
+            group["size_bytes"] = shown_total(
+                ([group["root"]] if group["root"] else []) + group["members"])
 
         # A thing's row shows the whole thing's total, so it has to be RANKED
         # by that total. Left in first-appearance order it was positioned by
@@ -6709,7 +6756,7 @@ class CategoryDetailView(QFrame):
             parts = ([root] if root else []) + list(group.get("members") or [])
             if not parts:
                 continue
-            parts.sort(key=lambda e: -int(e.get("size_bytes", 0) or 0))
+            parts.sort(key=lambda e: -shown_bytes(e))
             rows = [row_of.get(id(e), -1) for e in parts]
             solo = parts[0] if len(parts) == 1 else None
             if solo is not None:
@@ -6718,7 +6765,7 @@ class CategoryDetailView(QFrame):
                         else solo.get("name", ""))
                 meta, more = _row_meta_text(solo), _entity_contains_text(solo)
                 risk = normalize_risk(solo.get("risk", "Review"))
-                size_bytes = int(solo.get("size_bytes", 0) or 0)
+                size_bytes = shown_bytes(solo)
             else:
                 key = "group:" + (group.get("owner") or "").lower()
                 header = self._group_header_entity(group, len(parts))
