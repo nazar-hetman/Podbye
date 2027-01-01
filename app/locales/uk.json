@@ -933,7 +933,7 @@
   "TARGET": "ЦІЛЬ",
   "TARGETS": "ЦІЛІ",
   "THAT'S ME": "ЦЕ Я",
-  "TOP CATEGORY": "НАЙБІЛЬША КАТЕГОРІЯ",
+  "TOP CATEGORY": "НАЙБІЛЬША",
   "TOP CLEANED": "НАЙБІЛЬШЕ ОЧИЩЕНО",
   "TOP FINDINGS": "ГОЛОВНІ ЗНАХІДКИ",
   "TOTAL ENTRIES": "ВСЬОГО ЗАПИСІВ",
@@ -2490,5 +2490,10 @@
   "[dedup] {n} files share a size with another": "[dedup] файлів, однакових за розміром з іншими: {n}",
   "[cloud] detected {app} sync root at {folder}": "[cloud] знайдено теку синхронізації {app}: {folder}",
   "[cloud] {n} entities in cloud-synced paths": "[cloud] знахідок у хмарних теках: {n}",
-  "[cleanup] skipped: {name}: {reason}": "[cleanup] пропущено: {name}: {reason}"
+  "[cleanup] skipped: {name}: {reason}": "[cleanup] пропущено: {name}: {reason}",
+  "[dedup] done · {n} duplicate groups · {size} read · {time}s": "[dedup] готово · груп дублікатів: {n} · прочитано {size} · {time} с",
+  "[dedup] stopped · {n} duplicate groups · {size} read · {time}s": "[dedup] зупинено · груп дублікатів: {n} · прочитано {size} · {time} с",
+  "[dedup] skipped · {n} duplicate groups · {size} read · {time}s": "[dedup] пропущено · груп дублікатів: {n} · прочитано {size} · {time} с",
+  "[dedup] drive_lost · {n} duplicate groups · {size} read · {time}s": "[dedup] диск від’єднано · груп дублікатів: {n} · прочитано {size} · {time} с",
+  "[dedup] failed · {n} duplicate groups · {size} read · {time}s": "[dedup] помилка · груп дублікатів: {n} · прочитано {size} · {time} с"
 }

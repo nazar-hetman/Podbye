@@ -2262,10 +2262,11 @@ class AnalyzeScreen(QWidget):
             self._selected_pf_row = -1
         for i, (cat, info) in enumerate(cats):
             set_row(self._pf_table, i, [
-                cat,
+                tr(cat),
                 f"{info['count']:,}",
                 _format_size(info["size_bytes"]),
             ], align_right=[1, 2])
+            self._pf_table.item(i, 0).setData(Qt.UserRole, cat)
         self._refresh_partial_table_row_styles()
 
     def _on_category_row_clicked(self, row, col):
@@ -2278,7 +2279,7 @@ class AnalyzeScreen(QWidget):
         self._refresh_partial_table_row_styles()
         cat_item = self._pf_table.item(row, 0)
         if cat_item:
-            self.category_clicked.emit(cat_item.text())
+            self.category_clicked.emit(cat_item.data(Qt.UserRole) or cat_item.text())
 
     # ─── Resume ──────────────────────────────────────────────
 

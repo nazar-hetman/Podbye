@@ -387,7 +387,7 @@
   "STORAGE OVERVIEW": "PRZEGLĄD MIEJSCA",
   "Browse by folder": "Przeglądaj według folderów",
   "SUMMARY": "PODSUMOWANIE",
-  "TOP CATEGORY": "GŁÓWNA KATEGORIA",
+  "TOP CATEGORY": "GŁÓWNA",
   "CATEGORIES": "KATEGORIE",
   "Ask AI": "Zapytaj AI",
   "View result": "Zobacz wynik",
@@ -2223,5 +2223,10 @@
   "[dedup] {n} files share a size with another": "[dedup] pliki o takim samym rozmiarze jak inny: {n}",
   "[cloud] detected {app} sync root at {folder}": "[cloud] folder synchronizacji {app}: {folder}",
   "[cloud] {n} entities in cloud-synced paths": "[cloud] znaleziska w folderach chmury: {n}",
-  "[cleanup] skipped: {name}: {reason}": "[cleanup] pominięto: {name}: {reason}"
+  "[cleanup] skipped: {name}: {reason}": "[cleanup] pominięto: {name}: {reason}",
+  "[dedup] done · {n} duplicate groups · {size} read · {time}s": "[dedup] gotowe · grupy duplikatów: {n} · odczytano {size} · {time} s",
+  "[dedup] stopped · {n} duplicate groups · {size} read · {time}s": "[dedup] zatrzymano · grupy duplikatów: {n} · odczytano {size} · {time} s",
+  "[dedup] skipped · {n} duplicate groups · {size} read · {time}s": "[dedup] pominięto · grupy duplikatów: {n} · odczytano {size} · {time} s",
+  "[dedup] drive_lost · {n} duplicate groups · {size} read · {time}s": "[dedup] dysk odłączony · grupy duplikatów: {n} · odczytano {size} · {time} s",
+  "[dedup] failed · {n} duplicate groups · {size} read · {time}s": "[dedup] błąd · grupy duplikatów: {n} · odczytano {size} · {time} s"
 }

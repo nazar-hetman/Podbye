@@ -646,7 +646,7 @@
   "Copy list": "Liste kopieren",
   "Browse by folder": "Nach Ordner durchsuchen",
   "CATEGORIES": "KATEGORIEN",
-  "TOP CATEGORY": "GRÖSSTE KATEGORIE",
+  "TOP CATEGORY": "GRÖSSTE",
   "SUMMARY": "ZUSAMMENFASSUNG",
   "FINDINGS INSIDE": "ENTHALTENE ERGEBNISSE",
   "DUPLICATE": "DUPLIKAT",
@@ -2195,5 +2195,10 @@
   "[dedup] {n} files share a size with another": "[dedup] Dateien mit gleicher Größe wie eine andere: {n}",
   "[cloud] detected {app} sync root at {folder}": "[cloud] Synchronisierungsordner von {app}: {folder}",
   "[cloud] {n} entities in cloud-synced paths": "[cloud] Funde in Cloud-Ordnern: {n}",
-  "[cleanup] skipped: {name}: {reason}": "[cleanup] übersprungen: {name}: {reason}"
+  "[cleanup] skipped: {name}: {reason}": "[cleanup] übersprungen: {name}: {reason}",
+  "[dedup] done · {n} duplicate groups · {size} read · {time}s": "[dedup] fertig · Duplikatgruppen: {n} · {size} gelesen · {time} s",
+  "[dedup] stopped · {n} duplicate groups · {size} read · {time}s": "[dedup] angehalten · Duplikatgruppen: {n} · {size} gelesen · {time} s",
+  "[dedup] skipped · {n} duplicate groups · {size} read · {time}s": "[dedup] übersprungen · Duplikatgruppen: {n} · {size} gelesen · {time} s",
+  "[dedup] drive_lost · {n} duplicate groups · {size} read · {time}s": "[dedup] Laufwerk getrennt · Duplikatgruppen: {n} · {size} gelesen · {time} s",
+  "[dedup] failed · {n} duplicate groups · {size} read · {time}s": "[dedup] Fehler · Duplikatgruppen: {n} · {size} gelesen · {time} s"
 }

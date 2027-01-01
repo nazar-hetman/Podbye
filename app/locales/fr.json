@@ -958,7 +958,7 @@
   "TARGET": "CIBLE",
   "TARGETS": "CIBLES",
   "THAT'S ME": "C'EST MOI",
-  "TOP CATEGORY": "CATÉGORIE PRINCIPALE",
+  "TOP CATEGORY": "PRINCIPALE",
   "TOP CLEANED": "PLUS NETTOYÉS",
   "TOP FINDINGS": "PRINCIPAUX RÉSULTATS",
   "TOTAL ENTRIES": "TOTAL DES ENTRÉES",
@@ -2467,5 +2467,10 @@
   "[dedup] {n} files share a size with another": "[dedup] fichiers de même taille qu’un autre : {n}",
   "[cloud] detected {app} sync root at {folder}": "[cloud] dossier de synchronisation {app} : {folder}",
   "[cloud] {n} entities in cloud-synced paths": "[cloud] résultats dans des dossiers cloud : {n}",
-  "[cleanup] skipped: {name}: {reason}": "[cleanup] ignoré : {name} : {reason}"
+  "[cleanup] skipped: {name}: {reason}": "[cleanup] ignoré : {name} : {reason}",
+  "[dedup] done · {n} duplicate groups · {size} read · {time}s": "[dedup] terminé · groupes de doublons : {n} · {size} lus · {time} s",
+  "[dedup] stopped · {n} duplicate groups · {size} read · {time}s": "[dedup] arrêté · groupes de doublons : {n} · {size} lus · {time} s",
+  "[dedup] skipped · {n} duplicate groups · {size} read · {time}s": "[dedup] ignoré · groupes de doublons : {n} · {size} lus · {time} s",
+  "[dedup] drive_lost · {n} duplicate groups · {size} read · {time}s": "[dedup] lecteur déconnecté · groupes de doublons : {n} · {size} lus · {time} s",
+  "[dedup] failed · {n} duplicate groups · {size} read · {time}s": "[dedup] échec · groupes de doublons : {n} · {size} lus · {time} s"
 }

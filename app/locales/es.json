@@ -517,7 +517,7 @@
   "Other": "Otros",
   "Browse by folder": "Explorar por carpeta",
   "SUMMARY": "RESUMEN",
-  "TOP CATEGORY": "CATEGORÍA PRINCIPAL",
+  "TOP CATEGORY": "PRINCIPAL",
   "CATEGORIES": "CATEGORÍAS",
   "View result": "Ver resultado",
   "Other data": "Otros datos",
@@ -2209,5 +2209,10 @@
   "[dedup] {n} files share a size with another": "[dedup] archivos del mismo tamaño que otro: {n}",
   "[cloud] detected {app} sync root at {folder}": "[cloud] carpeta de sincronización de {app}: {folder}",
   "[cloud] {n} entities in cloud-synced paths": "[cloud] hallazgos en carpetas de la nube: {n}",
-  "[cleanup] skipped: {name}: {reason}": "[cleanup] omitido: {name}: {reason}"
+  "[cleanup] skipped: {name}: {reason}": "[cleanup] omitido: {name}: {reason}",
+  "[dedup] done · {n} duplicate groups · {size} read · {time}s": "[dedup] listo · grupos de duplicados: {n} · {size} leídos · {time} s",
+  "[dedup] stopped · {n} duplicate groups · {size} read · {time}s": "[dedup] detenido · grupos de duplicados: {n} · {size} leídos · {time} s",
+  "[dedup] skipped · {n} duplicate groups · {size} read · {time}s": "[dedup] omitido · grupos de duplicados: {n} · {size} leídos · {time} s",
+  "[dedup] drive_lost · {n} duplicate groups · {size} read · {time}s": "[dedup] unidad desconectada · grupos de duplicados: {n} · {size} leídos · {time} s",
+  "[dedup] failed · {n} duplicate groups · {size} read · {time}s": "[dedup] error · grupos de duplicados: {n} · {size} leídos · {time} s"
 }

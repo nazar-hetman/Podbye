@@ -155,6 +155,7 @@ def write(path, size=0, data=None):
 
 
 def about(freed, promised, slack=MB):
+    """*slack*: what the file system writes for itself meanwhile."""
     return abs(freed - promised) <= slack
 
 
@@ -167,6 +168,8 @@ def run(root, checks):
 
     base = os.path.join(root, "Podbye — тест")
     policy = Policy(root)
+    # ReFS writes its own records anew elsewhere, which moves the figure by 1-2 MB.
+    slack = 4 * MB if volume(root)[1] == "REFS" else MB
 
     def folder(name):
         path = os.path.join(base, name)
@@ -216,7 +219,7 @@ def run(root, checks):
     empty()
     space, took = gained(root, before, 20 * MB)
     checks.add("emptying the bin gives the promised space", "20 MB", f"{space / MB:.1f} MB in {took:.0f} s",
-               about(space, 20 * MB))
+               about(space, 20 * MB, slack))
 
     # ── a folder ──
     here = folder("folder")
@@ -297,7 +300,7 @@ def run(root, checks):
         print("   ", final.errors_by_path)
     space, took = gained(root, before, 20 * MB)
     checks.add("the disk gains the promised space", "20 MB", f"{space / MB:.1f} MB in {took:.0f} s",
-               about(space, 20 * MB))
+               about(space, 20 * MB, slack))
     checks.add("nothing of it went to the bin", 0, in_bin()[1])
     for what, change in (("replaced", replaced), ("edited", edited)):
         for keep_time in (False, True):
@@ -333,8 +336,9 @@ def run(root, checks):
         before = settled(root)
         final = for_good(result)
         space = settled(root) - before
-        checks.add("deleting one of a file's two names frees and reports nothing", ("0 MB", "0 MB"),
-                   (f"{abs(space) / MB:.0f} MB", f"{final.total_bytes_freed / MB:.0f} MB"))
+        checks.add("deleting one of a file's two names frees and reports nothing", "0 MB, 0 MB",
+                   f"{space / MB:.0f} MB, {final.total_bytes_freed / MB:.0f} MB",
+                   abs(space) < slack and final.total_bytes_freed == 0)
     policy.set()
 
     # ── duplicates ──
