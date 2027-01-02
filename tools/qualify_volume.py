@@ -116,11 +116,11 @@ def settled(root):
     seconds later, which would be credited to the next check."""
     if volume(root)[1] == "REFS":
         since, last = time.time(), free(root)
-        for _ in range(60):
+        for _ in range(150):
             time.sleep(1)
             if (now := free(root)) != last:
                 since, last = time.time(), now
-            elif time.time() - since > 12:
+            elif time.time() - since > 40:
                 break
     return free(root)
 
@@ -387,7 +387,7 @@ def main():
     refuse_other_disks(root, args.filesystem)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     # A step that never ends says where it stands, and the disks are still removed.
-    faulthandler.dump_traceback_later(420, exit=True, file=sys.stdout)
+    faulthandler.dump_traceback_later(900, exit=True, file=sys.stdout)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     # Never the user's settings, Keep list or History.
     profile = tempfile.mkdtemp(prefix="podbye-qualify-")
