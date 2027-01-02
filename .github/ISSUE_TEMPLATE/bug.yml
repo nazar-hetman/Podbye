@@ -48,7 +48,7 @@ body:
     attributes:
       label: Podbye version
       description: Shown under the wordmark in the sidebar.
-      placeholder: v1.0.0-beta.10
+      placeholder: v1.0.0
     validations:
       required: true
 

@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.10"><strong>Download beta.10</strong></a> ·
+  <a href="https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0"><strong>Download 1.0.0</strong></a> ·
   <a href="https://github.com/nazar-hetman/Podbye/issues">Report an issue</a> ·
   <a href="https://github.com/nazar-hetman/Podbye/discussions">Discussions</a>
 </p>
@@ -23,14 +23,14 @@ It runs locally, sends no telemetry and does not require an account or an AI mod
 
 ## Download
 
-**Current public beta: 1.0.0-beta.10 · Windows 10 (1809+) / Windows 11 · x64**
+**Current version: 1.0.0 · Windows 10 (1809+) / Windows 11 · x64**
 
 | Download | Description |
 | --- | --- |
-| [Windows installer](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.10/PodbyeSetup-1.0.0-beta.10.exe) | Standard installation with Start Menu shortcuts and an uninstaller. |
-| [Portable ZIP](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.10/Podbye-1.0.0-beta.10-windows-x64.zip) | Extract the entire folder and run `Podbye.exe`. |
-| [SHA256SUMS.txt](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0-beta.10/SHA256SUMS.txt) | Checksums of every file in the release. |
-| [Release notes](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0-beta.10) | What changed, known issues and dependency source archives. |
+| [Windows installer](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0/PodbyeSetup-1.0.0.exe) | Standard installation with Start Menu shortcuts and an uninstaller. |
+| [Portable ZIP](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0/Podbye-1.0.0-windows-x64.zip) | Extract the entire folder and run `Podbye.exe`. |
+| [SHA256SUMS.txt](https://github.com/nazar-hetman/Podbye/releases/download/v1.0.0/SHA256SUMS.txt) | Checksums of every file in the release. |
+| [Release notes](https://github.com/nazar-hetman/Podbye/releases/tag/v1.0.0) | What changed, known issues and dependency source archives. |
 
 Podbye is free software under the [GNU GPL, version 3 or later](LICENSE).
 
@@ -39,7 +39,7 @@ Podbye is free software under the [GNU GPL, version 3 or later](LICENSE).
 The Windows builds are unsigned, so SmartScreen may show a warning. Download only from the project's official release page. To check the installer, run this in PowerShell in the folder you downloaded it to:
 
 ```powershell
-(Get-FileHash .\PodbyeSetup-1.0.0-beta.10.exe -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\PodbyeSetup-1.0.0.exe -Algorithm SHA256).Hash.ToLower()
 ```
 
 The result must be the same as the line for that file in `SHA256SUMS.txt`. If it is not, do not run the file. If it is, choose **More info → Run anyway** in the SmartScreen window.
@@ -66,7 +66,7 @@ Podbye includes four visual themes (Forest, Amber, Black and Paper) and six inte
 
 ## Screenshots
 
-The animation at the top shows beta.9. The pictures below show beta.10 with sample data only: the programs, files and sizes are made up. There are also [Ukrainian screenshots](docs/screenshots/uk).
+The animation at the top shows beta.9. The pictures below show a build shortly before 1.0.0, with sample data only: the programs, files and sizes are made up. There are also [Ukrainian screenshots](docs/screenshots/uk).
 
 ![Home dashboard with the all-time cleanup total, storage totals, the free space of each drive and a completed Adaptive scan](docs/screenshots/en/home.png)
 
@@ -81,7 +81,7 @@ The animation at the top shows beta.9. The pictures below show beta.10 with samp
 | ![Quick Cleanup with temporary files and browser cache candidates before confirmation](docs/screenshots/en/quick-cleanup.png) | ![Startups with a rating for every entry and an AI explanation of the selected one](docs/screenshots/en/startups.png) |
 
 
-## What to expect from the beta
+## What to expect
 
 - **Memory:** scanning several large drives at once can use about 4.5 GB of RAM (measured with 5.1 million files and folders). On a PC with 8–16 GB, scan one drive at a time.
 - **Large categories:** a category with thousands of items can take a few seconds to open the first time.

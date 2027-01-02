@@ -216,11 +216,28 @@ jobs:
             SHA256SUMS.txt
             dependency-sources/*.tar.xz
 
+      # What changed, written by hand in docs/release-notes/<tag>.md.
+      - name: Read the release notes
+        id: notes
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          file="docs/release-notes/$GITHUB_REF_NAME.md"
+          {
+            echo "text<<END_OF_RELEASE_NOTES"
+            if [ -f "$file" ]; then cat "$file"; fi
+            echo
+            echo "END_OF_RELEASE_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Publish release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v3
         with:
-          draft: true          # you review it before anyone sees it
+          # A draft: you review it before anyone sees it. 1.0.0 was approved in
+          # advance and is published at once.
+          draft: ${{ github.ref_name != 'v1.0.0' }}
+          name: Podbye ${{ needs.version.outputs.version }}
           # 1.0.0-rc.1, 1.0.0-beta.5: anything with a pre-release suffix is
           # marked as one, so it is never offered as the latest stable build.
           prerelease: ${{ contains(needs.version.outputs.version, '-') }}
@@ -231,7 +248,8 @@ jobs:
             SHA256SUMS.txt
             dependency-sources/*.tar.xz
           body: |
-            Podbye ${{ github.ref_name }} — Windows x64
+            ${{ steps.notes.outputs.text }}
+            ## Download
 
             **Two ways to install**
             - `PodbyeSetup-*.exe` — installer, adds a Start Menu entry and an uninstaller.

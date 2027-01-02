@@ -12,7 +12,7 @@ CO ZOSTANIE ZAINSTALOWANE
   przez Twoją sieć.
 
 ZANIM ZACZNIESZ
-  Podbye to program w wersji beta, który przenosi pliki. Czyszczenie
+  Podbye przenosi pliki, gdy o to poprosisz. Czyszczenie
   domyślnie korzysta z Kosza systemu Windows, więc elementy można
   przywrócić. Opróżnienie Kosza to dodatkowa, osobno potwierdzana czynność:
   jest trwała i nie można jej cofnąć. Jeśli Kosz jest wyłączony, za mały lub

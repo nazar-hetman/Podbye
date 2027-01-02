@@ -12,7 +12,7 @@ WAS INSTALLIERT WIRD
   nötigen Angaben über Ihr Netzwerk an diesen Server gesendet.
 
 BEVOR SIE BEGINNEN
-  Podbye ist Beta-Software, die Dateien verschiebt. Die Bereinigung nutzt
+  Podbye verschiebt Dateien, wenn Sie es wünschen. Die Bereinigung nutzt
   standardmäßig den Windows-Papierkorb, sodass sich Elemente
   wiederherstellen lassen. Das Leeren des Papierkorbs ist ein freiwilliger,
   eigens bestätigter Schritt, der endgültig ist und nicht rückgängig gemacht

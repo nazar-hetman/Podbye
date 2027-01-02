@@ -11,7 +11,7 @@ WHAT THIS INSTALLS
   network.
 
 BEFORE YOU START
-  Podbye is beta software that moves files. Cleanup uses the Windows Recycle
+  Podbye moves files when you ask it to. Cleanup uses the Windows Recycle
   Bin by default, so items can be restored. Emptying the Recycle Bin is an
   optional, separately confirmed permanent action and cannot be undone. If
   Windows' Recycle Bin policy is disabled, too small or cannot be verified,

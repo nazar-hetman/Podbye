@@ -12,7 +12,7 @@ CE QUI EST INSTALLÉ
   l’analyse lui sont envoyées par votre réseau.
 
 AVANT DE COMMENCER
-  Podbye est un logiciel en version bêta qui déplace des fichiers. Le
+  Podbye déplace des fichiers quand vous le lui demandez. Le
   nettoyage utilise par défaut la Corbeille de Windows, les éléments peuvent
   donc être restaurés. Vider la Corbeille est une action facultative,
   confirmée séparément, définitive et irréversible. Si la Corbeille est

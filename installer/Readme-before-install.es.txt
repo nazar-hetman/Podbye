@@ -12,7 +12,7 @@ QUÉ SE INSTALA
   través de tu red.
 
 ANTES DE EMPEZAR
-  Podbye es un programa beta que mueve archivos. La limpieza usa de forma
+  Podbye mueve archivos cuando se lo pides. La limpieza usa de forma
   predeterminada la Papelera de reciclaje de Windows, así que los elementos
   se pueden restaurar. Vaciar la Papelera es una acción opcional que se
   confirma aparte, es permanente y no se puede deshacer. Si la Papelera está

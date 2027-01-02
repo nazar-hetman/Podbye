@@ -49,7 +49,7 @@ or checksum the Qt DLLs in a way that stops them being replaced.
   fallback is used when COM is unavailable. The startup detector retains its
   MS-SHLLINK parsing fallback; both shortcut-reading paths are exercised.
 
-## Beta distribution
+## Distribution
 
 Zip `dist\Podbye\` for the portable release. The repository also includes an
 Inno Setup installer source at `installer\Podbye.iss`; build and test it for a

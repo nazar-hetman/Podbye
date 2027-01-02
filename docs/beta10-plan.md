@@ -5,6 +5,9 @@ during beta.9 and not picked for beta.10 yet. Measurements come from one PC.
 
 ## The way to 1.0
 
+Beta.10 was not published, and there was no release candidate: everything below went
+into 1.0.0 directly (January 2027). The earlier plan is kept as it was.
+
 Podbye stays in beta until it has proved itself on other people's PCs.
 
 1. **Beta.10:** everything under "Planned" is built. Still open: a real all-drives
@@ -253,7 +256,7 @@ Not picked yet, in suggested order.
 ### Work waiting on a local branch
 
 - **Left over, `proto/beta9-restore`:** a prototype for restoring items from the
-  Recycle Bin. See "Later": it is the main candidate for beta.11.
+  Recycle Bin. See "Later": it is planned for 1.0.1.
 
 ### Build
 
@@ -268,7 +271,8 @@ Not picked yet, in suggested order.
 
 Ideas from a review of the app's features, not planned for beta.10.
 
-- **Restore from History: the main candidate for beta.11.** Today items are
+- **Restore from History: planned for 1.0.1.** Checked before 1.0.0 and found too
+  large to add right before the release. Today items are
   restored by hand in the Recycle Bin. It moves real files, so it needs thorough
   testing on Windows. The prototype is in `proto/beta9-restore`.
 - **Folders to leave out of a scan.** Keep prevents cleanup, but a kept folder is
