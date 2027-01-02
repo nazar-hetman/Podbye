@@ -94,12 +94,16 @@ def watched(qapp, pc):
     watch.rows = []
     watch.removed.connect(watch.rows.append)
     yield state, watch
-    watch._timer.stop()
+    # What the last look found starts the timer again. Without this the watch
+    # would look once more during the next test and save a record there.
+    watch.look = lambda **_: None
     end = time.monotonic() + 3
     while time.monotonic() < end and any(
             t.name == "program-watch" for t in threading.enumerate()):
         QApplication.processEvents()
         time.sleep(.005)
+    QApplication.processEvents()
+    watch._timer.stop()
 
 
 def test_an_uninstalled_program_is_recorded_and_its_rest_is_listed(pc, watched):
