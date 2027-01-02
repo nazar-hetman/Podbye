@@ -30,12 +30,15 @@ function Open-Podbye {
     $env:QT_QPA_PLATFORM = ""
     $p = Start-Process "$app\Podbye.exe" -PassThru
     $env:QT_QPA_PLATFORM = "offscreen"
-    for ($i = 0; $i -lt 60 -and $p.MainWindowTitle -ne "PODBYE"; $i++) { Start-Sleep -Milliseconds 500; $p.Refresh() }
-    if ($p.HasExited -or $p.MainWindowTitle -ne "PODBYE") { throw "Podbye did not open" }
+    for ($i = 0; $i -lt 60 -and $p.MainWindowTitle -cne "PODBYE"; $i++) { Start-Sleep -Milliseconds 500; $p.Refresh() }
+    if ($p.HasExited -or $p.MainWindowTitle -cne "PODBYE") { throw "Podbye did not open" }
     Start-Sleep 3
     $p
 }
 function Close-Podbye($p) {
+    # Ask again which window it is: older versions show another one for a moment
+    # at start, and a request to that one is lost.
+    $p.Refresh()
     $asked = $p.CloseMainWindow()
     if (-not $asked -or -not $p.WaitForExit(60000)) {
         # What it is waiting for: the stack of every thread.

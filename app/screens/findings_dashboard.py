@@ -2685,7 +2685,8 @@ class _PreallocDetailPanel(QWidget):
         self._rec_evidence_lbl.setWordWrap(True)
         ai_frame_layout.addWidget(self._rec_evidence_lbl)
 
-        self._answers = AnswerBox()
+        # It shows itself when made, which without a parent is a window of its own.
+        self._answers = AnswerBox(self)
         self._answers.asked.connect(self._on_ask_ai)
         self._ai_ask_btn = self._answers.button
         self._ai_state_badge = self._answers.caption

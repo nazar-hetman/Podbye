@@ -121,3 +121,29 @@ def test_clearing_a_layout_hides_rather_than_unparents(app):
     host.close()
     host.deleteLater()
     app.processEvents()
+
+
+def test_building_a_screen_shows_no_window(app):
+    """A part that shows itself before it has a parent flashed up at every start."""
+    from PySide6.QtCore import QEvent, QObject
+    from app.screens.findings_dashboard import FindingsDashboard
+    from app.screens.startups import StartupsScreen
+
+    shown = []
+
+    class Watch(QObject):
+        def eventFilter(self, widget, event):
+            if event.type() == QEvent.Show and isinstance(widget, QWidget) and widget.isWindow():
+                shown.append(type(widget).__name__)
+            return False
+
+    watch = Watch()
+    app.installEventFilter(watch)
+    try:
+        screens = [FindingsDashboard(), StartupsScreen()]
+    finally:
+        app.removeEventFilter(watch)
+    for screen in screens:
+        screen.deleteLater()
+    app.processEvents()
+    assert shown == []
