@@ -62,7 +62,7 @@ The Qt and PySide source archives attached to the release are provided for depen
 | History | See each cleanup, with recycled sizes, permanently deleted sizes and removed programs kept apart, and which folders grew between two scans of the same place. |
 | Startups | Understand startup entries, including apps installed as packages (Microsoft Store or MSIX), and turn packaged apps and supported user-level entries off or on again. |
 
-Podbye includes four visual themes (Forest, Amber, Black and Paper) and six interface languages: English, Ukrainian, German, Spanish, French and Polish. Some technical identifiers intentionally remain in English.
+Podbye includes four visual themes (Forest, Amber, Black and Paper) and six interface languages: English, Ukrainian, German, Spanish, French and Polish. Paths, model names and a few diagnostic lines stay as they are.
 
 ## Screenshots
 
@@ -90,7 +90,11 @@ Podbye is under active development. Classification is a recommendation, not a gu
 
 If something cannot be classified with enough confidence, Podbye leaves it for review. Unusual application layouts, custom sync locations and other unfamiliar data may still be classified incorrectly or remain unrecognized.
 
-Feedback on incorrect classifications, confusing workflows and unexpected behavior is particularly useful. Please use [GitHub Issues](https://github.com/nazar-hetman/Podbye/issues/new/choose) for bug reports and feature requests. Include your Podbye version, steps to reproduce and a screenshot if helpful. Remove personal paths and sensitive information before posting. For general discussion, use [GitHub Discussions](https://github.com/nazar-hetman/Podbye/discussions).
+Feedback on incorrect classifications, confusing workflows and unexpected behavior is particularly useful. Please use [GitHub Issues](https://github.com/nazar-hetman/Podbye/issues/new/choose) for bug reports and feature requests. Include your Podbye version, steps to reproduce and a screenshot if helpful. Remove personal paths and sensitive information before posting.
+
+If Podbye crashed, add its log: **Settings → About → Open diagnostics folder**, or `%LOCALAPPDATA%\Podbye\diagnostics` if Podbye no longer opens. The newest file that is not empty says where it stopped. Logs stay on your computer and hold no scan results, but an error can name the file it was about, so read the log before you post it.
+
+For general discussion, use [GitHub Discussions](https://github.com/nazar-hetman/Podbye/discussions).
 
 ## Installation and updates
 
@@ -116,7 +120,19 @@ Downloading an AI model from Settings asks your Ollama runtime to fetch it from 
 
 Cleanup uses the Windows Recycle Bin by default. Selecting the Recycle Bin is not consent to permanent deletion.
 
-Windows can permanently delete items that exceed its Recycle Bin quota or reside on a drive where recycling is disabled. Podbye checks the Recycle Bin on fixed NTFS, ReFS, exFAT, FAT and FAT32 drives. It treats removable and network drives as having no bin. It checks the drive's policy, skips targets known not to fit and refuses recycling when the policy is disabled or cannot be verified. It uses Windows' explicit recycle-on-delete API, refuses permanent-delete callbacks and requires a per-item Recycle Bin receipt before reporting success. On exFAT, FAT, FAT32 and ReFS that receipt is Windows' record of the path and size, which cannot tell apart a file replaced by another of the same size at the last moment. [Checks on every file system](docs/native-qualification.md) are not finished: recycling and restoring have been tried by hand on NTFS and exFAT only.
+Windows can permanently delete items that exceed its Recycle Bin quota or reside on a drive where recycling is disabled. Podbye checks the Recycle Bin on fixed NTFS, ReFS, exFAT, FAT and FAT32 drives. It treats removable and network drives as having no bin. It checks the drive's policy, skips targets known not to fit and refuses recycling when the policy is disabled or cannot be verified. It uses Windows' explicit recycle-on-delete API, refuses permanent-delete callbacks and requires a per-item Recycle Bin receipt before reporting success. On exFAT, FAT, FAT32 and ReFS that receipt is Windows' record of the path and size, which cannot tell apart a file replaced by another of the same size at the last moment.
+
+Real cleanups on small test disks, through Podbye's own code ([how, and what is not covered](docs/native-qualification.md)):
+
+| | NTFS | exFAT, FAT32, FAT | ReFS |
+| --- | --- | --- | --- |
+| Files and folders reach the Recycle Bin, unchanged and counted correctly | Yes | Yes | Yes |
+| Bin off or item too large: nothing goes, permanent deletion is asked separately | Yes | Yes | Yes |
+| The space gained is the space promised | Yes | Yes | Yes, after up to half a minute |
+| A replaced file, or an edited one, is left alone | Yes | Yes, except the case below | Yes |
+| Duplicates: one copy always stays | Yes | Yes | Yes |
+
+exFAT, FAT32 and FAT do not record when a file was last changed. If a program edits a file there after the scan and keeps both its size and its date, as some encrypted containers do, Podbye cannot notice. The confirmation says so when a selection is on such a drive. Deleting one of a file's two names (a hard link) frees nothing, and Podbye counts it as zero.
 
 When recycling a folder selection, Podbye recycles each scanned file individually after checking it against the scan, and leaves the folders on disk — even after they become empty. (This applies to recycling; permanent deletion still removes emptied folders.) Windows moves whatever file is at a path when it acts: if another program replaces a file at that moment, a different file can reach the Recycle Bin. Podbye checks the outcome Windows reports for each file: if it detects that Windows moved a different file than the one checked, cleanup stops, the result says so, and that file is not counted as freed space. This check has been tested only with simulated Windows responses. Avoid cleaning folders other programs are writing to, and check the Recycle Bin before emptying it. If Windows cannot confirm an outcome, cleanup stops — check both the original location and the Recycle Bin, then scan again. File-level cleanup also leaves in place any file that lacks matching scan identity evidence, including all results saved by beta.7 or earlier; those need a new scan before they can be cleaned file-by-file.
 

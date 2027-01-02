@@ -173,7 +173,8 @@ def _advice(entity: dict, lead: str, refused: bool) -> tuple[str, bool]:
                   "program, look in Windows Settings > Apps, then in its folder."), False
     if lead == PRIMARY_REVIEW_PARTS:
         return tr("Your project. Keep it, and clear only the parts tools made."), False
-    if kind == "dev_project":
+    # Several projects in one row go by their parts, below.
+    if kind == "dev_project" and lead != PRIMARY_RECYCLE_PARTS:
         return tr("Your project. Keep it. This scan found no separate parts to "
                   "clear in it."), False
     if kind == "dev_workspace":

@@ -48,7 +48,7 @@ body:
     attributes:
       label: Podbye version
       description: Shown under the wordmark in the sidebar.
-      placeholder: v1.0.0-beta.5
+      placeholder: v1.0.0-beta.10
     validations:
       required: true
 
@@ -88,7 +88,10 @@ body:
     attributes:
       label: Screenshot or anything else
       description: >
-        A screenshot is worth a lot for anything visual. If Podbye crashed, run
-        it from a terminal with `PODBYE_DEBUG=1` and paste what it printed.
+        A screenshot is worth a lot for anything visual. If Podbye crashed,
+        open it again, go to Settings > About > Open diagnostics folder, and
+        paste the newest `podbye-….log` that is not empty here. If Podbye does not open, that
+        folder is `%LOCALAPPDATA%\Podbye\diagnostics`. Read the log first and
+        remove anything private: it can name the file an error was about.
     validations:
       required: false

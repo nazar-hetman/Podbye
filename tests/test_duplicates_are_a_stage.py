@@ -185,6 +185,33 @@ def test_pause_stands_beside_stop_only_while_duplicates_are_compared(run):
     assert _buttons(run) == (None, None, "Stop scan", True), "the AI is still at work"
 
 
+@pytest.mark.parametrize("language", ["English", "Ukrainian", "German", "Spanish",
+                                      "French", "Polish"])
+def test_pause_does_not_push_stop_out_of_a_small_window(qapp, language):
+    from app.i18n import get_language, set_language
+    from app.screens.analyze import AnalyzeScreen
+    before = get_language()
+    set_language(language)
+    screen = AnalyzeScreen()
+    try:
+        screen.resize(884, 620)         # what the smallest window leaves a screen
+        screen._drive_lbl.setText("E: · Fixed · 432.6 GB free of 953.9 GB")
+        screen._drive_lbl.setVisible(True)
+        screen.show()
+        screen._btn_pause.setVisible(True)
+        screen._fit_header()
+        qapp.processEvents()
+        stop = screen._btn_scan
+        assert stop.mapTo(screen, stop.rect().topRight()).x() < screen.width()
+        screen._btn_pause.setVisible(False)
+        screen._fit_header()
+        assert not screen._mode_combo.isHidden()
+    finally:
+        set_language(before)
+        screen.close()
+        screen.deleteLater()
+
+
 def test_a_comparison_asked_for_later_can_be_paused_and_stopped(run):
     """No scan is running then: the button said Start scan and was dead."""
     run.state._settings_store["ai_findings_enabled"] = False

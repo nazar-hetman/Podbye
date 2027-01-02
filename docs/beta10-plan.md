@@ -227,9 +227,8 @@ Not picked yet, in suggested order.
   after. They are now left out for folders. Every entry inside is still compared.
   Reproduced on one of the seven; the other six fit the pattern. Which program had
   them open is unknown. Test: `tests/test_an_open_folder_is_not_a_changed_one.py`.
-- **Left over: Windows qualification.** NTFS, exFAT, FAT, FAT32 and ReFS are
-  still "Pending" in `docs/native-qualification.md`. Recycling and restoring were
-  tried by hand on NTFS and exFAT only.
+- **Windows qualification.** Done after beta.10 on test disks, see
+  `docs/native-qualification.md`.
 
 ### Speed
 

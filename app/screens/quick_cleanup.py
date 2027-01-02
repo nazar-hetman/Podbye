@@ -1261,7 +1261,8 @@ class QuickCleanupScreen(QWidget):
             return  # bin notifications must not replace outcomes with scan estimates
         selected = [r for r in self._rows if r.is_checked]
         total_bytes = sum(r.category.size_bytes for r in selected)
-        total_items = len({p for r in selected for p in r.category.paths})
+        # Files, as each row counts them: the folders that hold them are fewer.
+        total_items = sum(r.category.file_count for r in selected)
         n_sel, n_total = len(selected), len(self._rows)
 
         self._sel_badge.set_badge(

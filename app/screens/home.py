@@ -35,7 +35,7 @@ from app.models.finding import _format_size, split_size
 from app.models.risk import normalize_risk, normalized_risk_totals
 from app.widgets.controls import ElidedLabel, style_container
 from app.themes.theme_manager import get_palette, theme_signaller
-from app.i18n import tr
+from app.i18n import tr, tr_count
 
 
 # ── Helpers ──────────────────────────────────────────────────────
@@ -128,10 +128,13 @@ def _add_session_details(layout, lines, *, target_line: int):
     layout.addLayout(details)
 
 
-def _unit_label(unit: str) -> str:
+def _unit_label(unit: str, count: int) -> str:
     """Same for the display unit: "items" / "entities" / "files" are stored in
     English by session_store and were printed raw next to a localised count."""
-    return tr(unit) if unit else ""
+    if not unit:
+        return ""
+    one = {"items": "item", "entities": "entity", "files": "file"}.get(unit, unit)
+    return tr_count(unit, count, singular=one)
 
 
 def _display_mode(mode: str) -> str:
@@ -393,7 +396,9 @@ class HomeScreen(QWidget):
         l.setObjectName("Muted")
         l.setStyleSheet("font-size: 10px;")
         l.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
-        l.setMinimumWidth(78)
+        # Wider where the words are longer: "elementów wyczyszczono".
+        l.ensurePolished()
+        l.setMinimumWidth(max(78, l.sizeHint().width()))
         col.addWidget(l)
         return col
 
@@ -446,6 +451,7 @@ class HomeScreen(QWidget):
         hero_unit.setObjectName("Dim")
         hero_unit.setStyleSheet(f"{_MONO} font-size: 14px; padding-bottom: 5px;")
         hero_val.addWidget(hero_unit)
+        hero_val.addStretch()
         hero.addLayout(hero_val)
         hero_lbl = QLabel(tr("cleaned up all-time"))
         hero_lbl.setObjectName("Dim")
@@ -463,11 +469,12 @@ class HomeScreen(QWidget):
         split = QLabel(said)
         split.setObjectName("Muted")
         split.setStyleSheet("font-size: 10px;")
+        # On one line it was wider than a small window leaves beside the counts.
+        split.setWordWrap(True)
         split.setToolTip(tr("Recycled files still use disk space until the Recycle Bin is "
                             "emptied. Podbye does not re-measure the drive after a cleanup."))
         hero.addWidget(split)
-        row.addLayout(hero)
-        row.addStretch()
+        row.addLayout(hero, stretch=1)
 
         for value, label in [
             (f"{scans:,}",            tr("scans")),
@@ -495,7 +502,7 @@ class HomeScreen(QWidget):
         n = _session_display_count(s)
         unit = _session_display_unit(s)
         self._header_sub.setText(
-            f"{status} · {n:,} {_unit_label(unit)} · {ts} · {mode} "
+            f"{status} · {n:,} {_unit_label(unit, n)} · {ts} · {mode} "
             f"· {_scope_label(target)}")
 
     def _update_header_live(self):
@@ -598,12 +605,12 @@ class HomeScreen(QWidget):
             legend = QHBoxLayout()
             legend.setSpacing(12)
             for lbl, val, color in [
-                (tr("Safe"),   str(safe_n),   _p.get("safe",   "#7cc596")),
+                (tr("Safe"),   f"{safe_n:,}",   _p.get("safe",   "#7cc596")),
                 # Its own key, not the "Review" the risk chips use: this is a
                 # legend with room for a status phrase, and those are compact
                 # badges that would clip one.
-                (tr("Needs review"), str(review_n), _p.get("review", "#d8b46a")),
-                (tr("Protected"), str(risk_n), _p.get("risk",   "#d68a78")),
+                (tr("Needs review"), f"{review_n:,}", _p.get("review", "#d8b46a")),
+                (tr("Protected"), f"{risk_n:,}", _p.get("risk",   "#d68a78")),
             ]:
                 dot = QLabel("■")
                 dot.setStyleSheet(f"color: {color}; font-size: 8px; background: transparent; border: none;")
@@ -898,7 +905,7 @@ class HomeScreen(QWidget):
         # len(items) this row read "0 / 1278 analyzed" on a stock install, which
         # describes a backlog rather than a feature that was never switched on.
         self._add_stat(row, "AI",
-                       f"{ai_done} / {ai_queued} {tr('analyzed')}" if ai_queued
+                       tr("{done} / {queued} analyzed", done=ai_done, queued=ai_queued) if ai_queued
                        else tr("not analyzed"),
                        _p.get("text_dim", "#8a9b8f"))
 
@@ -1001,7 +1008,7 @@ class HomeScreen(QWidget):
 
         _add_session_details(lay, (
             tr("Target: {target}", target=_scope_label(summary.get("target", ""))),
-            tr("Summary: {count:,} {unit} · {size}", count=display_count, unit=_unit_label(display_unit), size=_format_size(total_size)),
+            tr("Summary: {count:,} {unit} · {size}", count=display_count, unit=_unit_label(display_unit, display_count), size=_format_size(total_size)),
             tr("Completed: {timestamp} · {mode} mode", timestamp=_ts_str(saved_t or start_t), mode=mode),
         ), target_line=0)
 
@@ -1044,7 +1051,7 @@ class HomeScreen(QWidget):
         self._live_target_lbl.setText(tr("Target: {target}", target=target))
         self._live_stats_lbl.setText(tr(
             "{count:,} {unit} · {size} · {mode} mode · {duration}",
-            count=count, unit=unit, size=size, mode=mode,
+            count=count, unit=_unit_label(unit, count), size=size, mode=mode,
             duration=_duration_str(elapsed)))
 
     # ─── Signal handlers ─────────────────────────────────────

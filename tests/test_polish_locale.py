@@ -12,11 +12,11 @@ def test_polish_is_registered_and_ships_a_locale_file():
     assert display_name("Polish") == "Polski"
 
 
-def test_polish_preserves_product_taxonomy_and_technical_values():
+def test_polish_translates_categories_and_keeps_technical_values():
     set_language("Polish")
     try:
-        assert tr("Images") == "Images"
-        assert tr("Cache & Temp") == "Cache & Temp"
+        assert tr("Images") == "Obrazy"
+        assert tr("Cache & Temp") == "Cache i tymczasowe"
         assert tr("All drives") == "Wszystkie dyski"
         assert tr("Polski") == "Polski"
     finally:

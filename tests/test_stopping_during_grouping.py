@@ -357,7 +357,31 @@ def test_the_partial_findings_table_fills_in(dressed):
             dressed.processEvents()
 
         assert s._pf_table.rowCount() > 0
-        assert "Partial" in s._pf_sub.text(), s._pf_sub.text()
+        assert "Partial" in s._pf_sub.full_text(), s._pf_sub.full_text()
     finally:
+        s.deleteLater()
+        dressed.processEvents()
+
+
+def test_the_table_speaks_the_language_and_a_click_names_the_category(dressed):
+    from app.i18n import get_language, set_language, tr
+    before = get_language()
+    set_language("Ukrainian")
+    ss = _grouping()
+    s = _analyze(dressed, ss)
+    opened = []
+    s.category_clicked.connect(opened.append)
+    try:
+        ss._pending_entities = _entities(5)
+        ss.stop_all()
+        ss._apply_entity_results()
+        for _ in range(8):
+            dressed.processEvents()
+        category = next(iter(ss.category_summary()))
+        assert s._pf_table.item(0, 0).text() == tr(category) != category
+        s._on_category_row_clicked(0, 0)
+        assert opened == [category]
+    finally:
+        set_language(before)
         s.deleteLater()
         dressed.processEvents()

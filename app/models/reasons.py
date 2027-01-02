@@ -72,6 +72,7 @@ def translate_reason(entity: dict) -> str:
     rest is translated when it is a sentence without values.
     """
     from app.i18n import tr
+    from app.models.stored_text import reason_text
 
     key = (entity.get("reason_key") or "").strip()
     stored = entity.get("risk_reason", "") or ""
@@ -83,8 +84,7 @@ def translate_reason(entity: dict) -> str:
             text = stored or key
     else:
         text = _SAVED_AGE.sub("", stored)
-        if text != stored:
-            text = tr(text)
+        text = tr(text) if text != stored else reason_text(text)
     if text and entity.get("age_boost") and entity.get("age"):
         text += tr(" · {age} old", age=display_age(entity["age"]))
     return text

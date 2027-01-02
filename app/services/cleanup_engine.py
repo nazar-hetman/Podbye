@@ -507,6 +507,19 @@ class PermanentCandidate:
     keeper: str = ""
     reason: str = ""        # why the Recycle Bin cannot take it, one of NEVER_FITS
     files: int = 1
+    linked: int = 0         # files that stay on the disk under another name
+
+
+def _with_other_names(members) -> tuple[int, int]:
+    """How many of *members* have a second name (a hard link), and their size."""
+    count = size = 0
+    for member in members:
+        try:
+            if os.lstat(member.path).st_nlink > 1:
+                count, size = count + 1, size + member.size
+        except OSError:
+            pass            # the check right before deletion deals with it
+    return count, size
 
 
 # The refusals that leave permanent deletion as the only way: the drive has no
@@ -895,7 +908,8 @@ def _delete_one(entries: dict, result: CleanupResult, cancelled=None, check_stre
 
         remove_verified(item, expected, authorize, check_streams=check_streams or is_dir,
                         change=changes.get(item) if changes is not None else None)
-        removed[item] = 0 if is_dir else expected.st_size
+        # A file with another name keeps its space until that one is gone too.
+        removed[item] = 0 if is_dir or expected.st_nlink > 1 else expected.st_size
 
     try:
         for item, expected in entries.items():
@@ -1597,9 +1611,10 @@ class CleanupWorker(QThread):
                             and self._approved_scope is not None and live is not None
                             and not provider and _local_delete_path(path)
                             and self._may_go_for_good(path)):
+                        linked, linked_size = _with_other_names(members)
                         result.permanent_candidates[path] = PermanentCandidate(
-                            live, size, path in self._temp_targets, keeper or "",
-                            refusal, len(members))
+                            live, max(0, size - linked_size), path in self._temp_targets,
+                            keeper or "", refusal, len(members), linked)
                     self.log_line.emit(
                         f"[cleanup] kept on disk: {path}; Recycle Bin policy refused it. "
                         "Permanent deletion requires separate approval.")
@@ -1658,8 +1673,9 @@ class CleanupWorker(QThread):
                     )
             else:
                 if permanent:
+                    # A file with another name keeps its space until that one goes too.
                     size = sum(info.st_size for info in entries.values()
-                               if stat.S_ISREG(info.st_mode))
+                               if stat.S_ISREG(info.st_mode) and info.st_nlink < 2)
                 _record_success(result, path, size, permanent=permanent)
 
         if self._cancel or result.session_changed or result.unverified:

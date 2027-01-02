@@ -1,0 +1,103 @@
+# Checks that need a whole disposable computer: real cleanups on small disks with
+# each file system, and upgrading an installed release. They are slow and change
+# rarely, so they run when something they depend on changes, or by hand.
+name: Qualify
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/qualify.yml"
+      - "tools/qualify_*"
+      - "tools/upgrade_*"
+      - "installer/**"
+      - "podbye.spec"
+      - "app/config/settings_store.py"
+      - "app/state/session_store.py"
+      - "app/services/cleanup_*"
+      - "app/services/recycle_*"
+      - "app/services/windows_file_metadata.py"
+      - "app/services/duplicate_detector.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qualify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  file-systems:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Clean up on each file system
+        shell: pwsh
+        run: |
+          tools/qualify_volumes.ps1 -Out qualification *>&1 | Tee-Object output.txt
+          exit $LASTEXITCODE
+      # The result without opening the log: one note on the run's page.
+      - name: Say what came out
+        if: always()
+        shell: pwsh
+        run: |
+          $lines = @(Get-Content output.txt -Encoding utf8 | Where-Object { $_.Trim() })
+          for ($i = 0; $i -lt [math]::Min($lines.Count, 240); $i += 30) {
+            $part = $lines[$i..([math]::Min($i + 29, $lines.Count - 1))] -join "`n"
+            "::notice title=result $($i / 30 + 1)::" + $part.Replace("%", "%25").Replace("`n", "%0A")
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: file-systems
+          path: qualification
+
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        old: [v1.0.0-beta.9, v1.0.0-beta.8]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.old }}
+          path: old-version
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt pyinstaller==6.21.0 py-spy==0.4.4
+      - name: Build the program and its installer
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --log-level WARN podbye.spec
+          if ($LASTEXITCODE) { throw "build failed" }
+          $iscc = Get-ChildItem "C:\Program Files (x86)\Inno Setup*\ISCC.exe" | Select-Object -First 1 -Expand FullName
+          & $iscc /Q "/DAppVersion=$(python tools/release_version.py)" installer\Podbye.iss
+          if ($LASTEXITCODE) { throw "installer compile failed" }
+      - name: Upgrade from ${{ matrix.old }}
+        shell: pwsh
+        run: |
+          tools/upgrade_check.ps1 -OldTag ${{ matrix.old }} -OldSource (Resolve-Path old-version).Path `
+            -NewSetup (Get-Item installer\Output\*.exe).FullName -NewFolder dist\Podbye *>&1 | Tee-Object output.txt
+          exit $LASTEXITCODE
+      # The result without opening the log: one note on the run's page.
+      - name: Say what came out
+        if: always()
+        shell: pwsh
+        run: |
+          $lines = @(Get-Content output.txt -Encoding utf8 | Where-Object { $_.Trim() })
+          for ($i = 0; $i -lt [math]::Min($lines.Count, 240); $i += 30) {
+            $part = $lines[$i..([math]::Min($i + 29, $lines.Count - 1))] -join "`n"
+            "::notice title=result $($i / 30 + 1)::" + $part.Replace("%", "%25").Replace("`n", "%0A")
+          }

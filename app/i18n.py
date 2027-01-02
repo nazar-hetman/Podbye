@@ -130,42 +130,103 @@ def get_language() -> str:
     return _lang
 
 
+# The number in a text that decides its form. Named in every template by one of
+# these; a text with several numbers counts by the first one its key names.
+_COUNTS = ("n", "count", "moved", "files", "n_cats")
+
+# English is the source and has no file, so its singulars are here.
+_ENGLISH_ONE = {
+    "// {n} sessions · {size} scanned": "// {n} session · {size} scanned",
+    "across {n_cats} categories": "across {n_cats} category",
+    "{n} categories": "{n} category",
+    "{n} smaller categories": "{n} smaller category",
+    "+{n} more kinds": "+{n} more kind",
+    "{count:,} items were found before it stopped.": "{count:,} item was found before it stopped.",
+    "{count:,} items ({size}) were found before it stopped.":
+        "{count:,} item ({size}) was found before it stopped.",
+    "The {n:,} smallest items are not listed or searched here.":
+        "The smallest item is not listed or searched here.",
+    "Removing this deletes {files:,} files.": "Removing this deletes {files:,} file.",
+}
+
+
+def plural_form(code: str, count) -> str:
+    """Which form of a word goes with *count*: "one", "few" or "many".
+
+    Ukrainian: 1, 21, 31 | 2-4, 22-24 | 0, 5-20, 25. Polish has "one" for 1 alone.
+    The other languages have "one" for 1 and "many" for the rest.
+    """
+    if count == 1:
+        return "one"
+    if code not in ("uk", "pl") or count != int(count):
+        return "many"
+    tens, units = abs(int(count)) % 100, abs(int(count)) % 10
+    if 11 <= tens <= 14:
+        return "many"
+    if units == 1 and code == "uk":
+        return "one"
+    return "few" if 2 <= units <= 4 else "many"
+
+
+def _as_number(value):
+    """*value* as a number; the screens also pass "1,234" already formatted."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    digits = value.replace(",", "") if isinstance(value, str) else ""
+    return int(digits) if digits.isdigit() else None
+
+
+def _counted(key: str, kwargs: dict):
+    """The number that *key* is about, or None."""
+    named = [(key.find("{" + name), name) for name in _COUNTS if name in kwargs]
+    for position, name in sorted(named):
+        if position >= 0 and key[position + len(name) + 1] in "}:":
+            return _as_number(kwargs[name])
+    return None
+
+
+def _template(key: str, count=None, singular: str = "") -> str:
+    """The active language's text for *key*, in the form that goes with *count*.
+
+    A locale files the other forms beside the template: "key.__one" and, for
+    Ukrainian and Polish, "key.__few". The template itself is the form for many,
+    and stands in for a form that is not there.
+    """
+    code = LANGUAGES.get(_lang, "en")
+    form = "many" if count is None else plural_form(code, count)
+    if code == "en":
+        return (singular or _ENGLISH_ONE.get(key, key)) if form == "one" else key
+    table = _load(code)
+    return (table.get(f"{key}.__{form}") if form != "many" else "") or table.get(key, key)
+
+
+def _filled(text: str, kwargs: dict) -> str:
+    if kwargs:
+        try:
+            return text.format(**kwargs)
+        except Exception:
+            return text
+    return text
+
+
 def tr(key: str, **kwargs) -> str:
     """Return the translated string for *key* in the active language.
 
     Falls back to *key* itself when the language is English or the key is not
-    translated, so a partial locale file degrades to English per string.
+    translated, so a partial locale file degrades to English per string. A text
+    with a number in it takes the form that goes with the number.
     """
-    code = LANGUAGES.get(_lang, "en")
-    text = _load(code).get(key, key) if code != "en" else key
-    if kwargs:
-        try:
-            return text.format(**kwargs)
-        except Exception:
-            return text
-    return text
+    return _filled(_template(key, _counted(key, kwargs) if kwargs else None), kwargs)
 
 
 def tr_count(key: str, count: int | float, /, *, singular: str = "", **kwargs) -> str:
-    """Translate a count-bearing template, using a locale's singular form.
+    """tr() for a text whose number is *count*, whatever its template calls it.
 
-    Locale entries may add ``.__one`` beside an existing plural template when
-    English's ``item(s)`` shape cannot produce natural grammar.  Locales that
-    do not need or provide the alternate form continue to use ``key``.
     English callers can supply a singular template directly.
     """
-    code = LANGUAGES.get(_lang, "en")
-    text = ""
-    if count == 1:
-        text = singular if code == "en" else _load(code).get(f"{key}.__one", "")
-    if not text:
-        text = _load(code).get(key, key) if code != "en" else key
-    if kwargs:
-        try:
-            return text.format(**kwargs)
-        except Exception:
-            return text
-    return text
+    return _filled(_template(key, count, singular), kwargs)
 
 
 # Qt draws the standard dialog buttons (Yes, No, Cancel, Close) itself and asks
@@ -185,11 +246,26 @@ _QT_DETAILS_KEYS = {
     "Hide Details…": "Hide Details…",
 }
 
+# The menu on a right click in a text field or a text that can be selected.
+_QT_MENU_CONTEXTS = frozenset({"QLineEdit", "QWidgetTextControl"})
+_QT_MENU_KEYS = {
+    "&Undo": "Undo",
+    "&Redo": "Redo",
+    "Cu&t": "Cut",
+    "&Copy": "Copy",
+    "&Paste": "Paste",
+    "Delete": "Delete",
+    "Select All": "Select All",
+    "Copy &Link Location": "Copy link address",
+}
+
 
 def qt_button_text(source: str) -> str | None:
-    """The active language's text for one of Qt's standard buttons, or None
+    """The active language's text for one of Qt's standard buttons or menu
+    commands, or None
     to let Qt keep its own (English, or no translation available)."""
-    key = QT_BUTTON_KEYS.get(source) or _QT_DETAILS_KEYS.get(source)
+    key = (QT_BUTTON_KEYS.get(source) or _QT_DETAILS_KEYS.get(source)
+           or _QT_MENU_KEYS.get(source))
     if not key or LANGUAGES.get(_lang, "en") == "en":
         return None
     text = tr(key)
@@ -211,7 +287,8 @@ def install_qt_button_translator(app) -> None:
         def translate(self, context, source, disambiguation=None, n=-1):
             # None, not "": Qt treats an empty string as the translation.
             if (context == "QPlatformTheme"
-                    or (context == "QMessageBox" and source in _QT_DETAILS_KEYS)):
+                    or (context == "QMessageBox" and source in _QT_DETAILS_KEYS)
+                    or (context in _QT_MENU_CONTEXTS and source in _QT_MENU_KEYS)):
                 return qt_button_text(source)
             return None
 

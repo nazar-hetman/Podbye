@@ -64,6 +64,7 @@ from app.models.entity_grouping import (group_entities, group_label,
                                         group_locations, location_label,
                                         owner_key)
 from app.models.reasons import display_age, translate_reason
+from app.models.stored_text import shown_name
 from app.models.bottom_line import (
     AGREES, LESS_CAREFUL, MORE_CAREFUL, bottom_line, disagreement, verdict_help)
 from app.services.still_there import KEEPER_GONE, LAST_COPY, MISSING, OFFLINE
@@ -535,7 +536,7 @@ def _group_members_text(entity: dict) -> str:
         if where and name.lower().endswith(f"({where.lower()})"):
             where = ""
         size = member.get("size") or _format_size(member.get("size_bytes", 0))
-        lines.append(f"{size:>10}  {name}" + (f"  ({where})" if where else ""))
+        lines.append(f"{size:>10}  {shown_name(member)}" + (f"  ({where})" if where else ""))
     return "\n".join(lines)
 
 
@@ -1154,7 +1155,7 @@ def _finding_recommendation(entity: dict) -> tuple[str, str, str, str]:
         return (
             tr("LOW CONCERN"),
             tr("Recommendation: safe to move to the Recycle Bin if you do not need this cache or generated data."),
-            translate_reason(entity) or tr("{category} · {size} · usually recoverable from the Recycle Bin.").format(category=category, size=size),
+            translate_reason(entity) or tr("{category} · {size} · usually recoverable from the Recycle Bin.").format(category=tr(category), size=size),
             accent_safe,
         )
     if risk == "Optional":
@@ -1372,8 +1373,8 @@ class DonutChartWidget(QWidget):
         if active and self._segments:
             seg = next((s for s in self._segments if s["cat"] == active), None)
             if seg:
-                label = (tr("{n} smaller categories").format(n=seg["pooled"])
-                         if seg.get("is_other") else seg["cat"])
+                label = (tr("{n} smaller categories", n=seg["pooled"])
+                         if seg.get("is_other") else tr(seg["cat"]))
                 self._draw_center_text(painter, cx, cy,
                     f"{seg['pct']:.1f}%",
                     label,
@@ -2684,7 +2685,8 @@ class _PreallocDetailPanel(QWidget):
         self._rec_evidence_lbl.setWordWrap(True)
         ai_frame_layout.addWidget(self._rec_evidence_lbl)
 
-        self._answers = AnswerBox()
+        # It shows itself when made, which without a parent is a window of its own.
+        self._answers = AnswerBox(self)
         self._answers.asked.connect(self._on_ask_ai)
         self._ai_ask_btn = self._answers.button
         self._ai_state_badge = self._answers.caption
@@ -3254,7 +3256,7 @@ class _PreallocDetailPanel(QWidget):
             from app.models.entity_contents import (
                 MODE_ITEMS, ContentRow, Contents)
             rows = [ContentRow(
-                        label=part.get("name", ""), path=part.get("path", ""),
+                        label=shown_name(part), path=part.get("path", ""),
                         size_bytes=int(part.get("size_bytes", 0) or 0), named=True,
                         key=item_key(part),
                         file_count=int(part.get("file_count", 0) or 0),
@@ -3694,7 +3696,7 @@ class _PreallocDetailPanel(QWidget):
         world = self._entities_cb() if self._entities_cb else []
         rows = [ContentRow(label=tr("Source and other project files"),
                            size_bytes=own_bytes(entity), named=True)]
-        rows += [ContentRow(label=child.get("name", ""), named=True,
+        rows += [ContentRow(label=shown_name(child), named=True,
                             path=child.get("path", ""), key=item_key(child),
                             size_bytes=shown_bytes(child))
                  for child in child_entities(entity, world)
@@ -3772,7 +3774,7 @@ class _PreallocDetailPanel(QWidget):
         root_row = None
         if self._shows_split and entity.get("path"):
             root_row = ContentRow(
-                label=entity.get("name") or os.path.basename(
+                label=shown_name(entity) or os.path.basename(
                     str(entity.get("path", "")).rstrip("/\\")),
                 size_bytes=own_bytes(entity),
                 path=entity.get("path", ""), named=True)
@@ -4180,7 +4182,7 @@ class _PreallocDetailPanel(QWidget):
                              if self._destructive_action(entity) in ("recycle", "folder")
                              else BinOutlook())
 
-        name = entity.get("name", "Unknown")
+        name = shown_name(entity) or tr("Unknown")
         risk = normalize_risk(entity.get("risk", "Review"))
         self._current_risk = risk
         self._activity_lbl_text = _entity_activity_text(entity)
@@ -4865,7 +4867,7 @@ class PartRow(QFrame):
         self._entity = entity
         is_duplicate = entity.get("entity_type") == "duplicate_group"
         self._name_lbl.setText(_duplicate_title(entity) if is_duplicate
-                               else entity.get("name", tr("Unknown")))
+                               else shown_name(entity) or tr("Unknown"))
         self._size_lbl.setText(as_whole(entity).get("size", "\u2014"))
         self._why_lbl.setText(_part_scale_text(entity))
         self.setToolTip(_part_reason_text(entity))
@@ -6001,7 +6003,7 @@ class CategoryDetailView(QFrame):
             self._select_key(self._selected_key)
 
     def _trail_names(self) -> list:
-        return [entity.get("name") or entity.get("path", "")
+        return [shown_name(entity) or entity.get("path", "")
                 for key in self._inspect_trail
                 if (entity := self._finding_by_key(key)) is not None]
 
@@ -6565,7 +6567,7 @@ class CategoryDetailView(QFrame):
     def _handle_deep_uninstall(self, entity: dict):
         # As Windows lists it: that is what the uninstaller removes, and it is
         # not always the name of the folder.
-        name = (entity.get("uninstall_name") or entity.get("name")
+        name = (entity.get("uninstall_name") or shown_name(entity)
                 or entity.get("path") or tr("this application"))
         uninstall_cmd = (entity.get("uninstall_string") or "").strip()
 
@@ -6808,14 +6810,14 @@ class CategoryDetailView(QFrame):
             if solo is not None:
                 key = f"row:{rows[0]}"
                 name = (_duplicate_title(solo) if solo.get("entity_type") == "duplicate_group"
-                        else solo.get("name", ""))
+                        else shown_name(solo))
                 meta, more = _row_meta_text(solo), _entity_contains_text(solo)
                 risk = normalize_risk(solo.get("risk", "Review"))
                 size_bytes = shown_bytes(solo)
             else:
                 key = "group:" + (group.get("owner") or "").lower()
                 header = self._group_header_entity(group, len(parts))
-                name = header["name"]
+                name = shown_name(header)
                 meta, more = _row_meta_text(header), _entity_contains_text(header)
                 risk = header["risk"]
                 size_bytes = header["size_bytes"]
@@ -6939,8 +6941,9 @@ class CategoryDetailView(QFrame):
         else:
             self._list_count_lbl.setText(
                 tr("// {n:,} visible", n=shown) if shown == visible
-                else tr("// {shown:,} rows · {total:,} items",
-                        shown=shown, total=visible))
+                else tr_count("// {shown:,} rows · {total:,} items", shown,
+                              singular="// {shown:,} row · {total:,} items",
+                              shown=shown, total=visible))
 
         self._apps_header.setVisible(bool(theirs))
         self._apps_header.show_group(theirs, self._apps_open, self._ROW_RENDER_CAP)
@@ -8195,14 +8198,14 @@ class FindingsDashboard(QWidget):
                     if self._current_view != "category":
                         self._show_dashboard()
                 else:
-                    self._loading_view.set_phase("error", "No semantic entities were created")
+                    self._loading_view.set_phase("error", tr("The scan finished, but its files could not be grouped."))
                 return
             self._last_category_data = None
             self._refresh_dashboard()
             if self._current_view != "category":
                 self._show_dashboard()
         except Exception as e:
-            self._loading_view.set_phase("error", f"Storage map could not be rendered: {e}")
+            self._loading_view.set_phase("error", tr("The storage map could not be drawn: {error}", error=e))
 
     def _on_scan_halted(self):
         """Handle scan halted - show stopped state."""

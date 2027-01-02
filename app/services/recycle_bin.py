@@ -123,6 +123,13 @@ class RecyclePolicy:
 FILE_ID_SURVIVES = frozenset({"NTFS"})
 QUALIFIED_FILESYSTEMS = FILE_ID_SURVIVES | {"EXFAT", "FAT32", "FAT", "REFS"}
 
+# Windows keeps two dates for a file: the one programs see and can set, and the
+# time of the last change, which they cannot. exFAT and FAT have only the first.
+# There a file edited after the scan looks untouched if the edit kept its size
+# and put its date back (encrypted containers do that), so the confirmation
+# says it. tools/qualify_volume.py checks this on real disks.
+NO_CHANGE_TIME = frozenset({"EXFAT", "FAT32", "FAT"})
+
 
 # File system by volume, keyed by the st_dev of a file on it. Cleanup asks for
 # every file it recycles, and finding the volume of a path
@@ -199,6 +206,19 @@ def filesystem_refusal(path: str) -> str:
     if volume_filesystem(path).upper() in QUALIFIED_FILESYSTEMS:
         return ""
     return "filesystem_unsupported"
+
+
+def quiet_edit_note(paths) -> str:
+    """What the confirmation says about drives without a time of last change, or ""."""
+    import os
+    from app.i18n import tr
+    one_each = {os.path.splitdrive(os.path.abspath(path))[0].upper(): path for path in paths}
+    return "\n".join(
+        tr("{drive} uses {filesystem}. There Podbye can't notice a file edited after the scan "
+           "if its size and date stayed the same, as with some encrypted containers.",
+           drive=drive, filesystem=filesystem)
+        for drive, path in sorted(one_each.items())
+        if (filesystem := volume_filesystem(path)).upper() in NO_CHANGE_TIME)
 
 
 def file_id_survives(path: str) -> bool:

@@ -212,6 +212,21 @@ def _set_determinate(bar: QProgressBar, value: int, color: str = None):
 _ELAPSED_COL_WIDTH = 260
 
 
+# What the grouping is doing, by the name its worker gives the step.
+_GROUPING_STAGES = {
+    "started":          "Detecting applications…",
+    "known_dirs":       "Detecting known directories…",
+    "applications":     "Detecting applications…",
+    "browser_profiles": "Grouping browser profiles…",
+    "cache_folders":    "Grouping cache and temp folders…",
+    "protected_paths":  "Grouping system files…",
+    "content_grouping": "Grouping media folders…",
+    "grouping":         "Grouping remaining folders…",
+    "unknown_sweep":    "Sweeping remaining folders…",
+    "complete":         "Grouping complete",
+}
+
+
 class AnalyzeScreen(QWidget):
     
     # Signal emitted when user clicks a category row in Partial Findings
@@ -472,7 +487,7 @@ class AnalyzeScreen(QWidget):
         self._sub.setStyleSheet("font-size: 12px;")
         title_col.addWidget(self._sub)
         # Drive capacity / type readout for the selected target (psutil-backed).
-        self._drive_lbl = QLabel("")
+        self._drive_lbl = ElidedLabel("")
         self._drive_lbl.setObjectName("Muted")
         self._drive_lbl.setStyleSheet("font-size: 11px;")
         self._drive_lbl.setVisible(False)
@@ -740,11 +755,11 @@ class AnalyzeScreen(QWidget):
         self._pf_title = QLabel(tr("PARTIAL FINDINGS"))
         self._pf_title.setStyleSheet("font-family: 'Silkscreen', 'JetBrains Mono'; font-size: 9px; letter-spacing: 2px;")
         pf_hdr.addWidget(self._pf_title)
-        self._pf_sub = QLabel(tr("// Waiting for scan"))
+        # Gives way to the counts beside it, which are longer in most languages.
+        self._pf_sub = ElidedLabel(tr("// Waiting for scan"))
         self._pf_sub.setObjectName("Muted")
         self._pf_sub.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 9px;")
-        pf_hdr.addWidget(self._pf_sub)
-        pf_hdr.addStretch()
+        pf_hdr.addWidget(self._pf_sub, stretch=1)
         self._pf_count = QLabel("")
         self._pf_count.setObjectName("Dim")
         self._pf_count.setStyleSheet("font-family: 'JetBrains Mono'; font-size: 10px;")
@@ -907,6 +922,14 @@ class AnalyzeScreen(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._layout_pipeline()
+        self._fit_header()
+
+    def _fit_header(self):
+        """Room for Pause in a small window: the mode cannot be changed until
+        the comparison ends, so its box gives way. All of them together pushed
+        the screen past the window's edge, and Stop with it."""
+        if hasattr(self, "_btn_pause"):
+            self._mode_combo.setVisible(self._btn_pause.isHidden() or self.width() >= 1100)
 
     def _on_mode_changed(self, _index):
         self._rebuild_chips()
@@ -1129,7 +1152,7 @@ class AnalyzeScreen(QWidget):
     def _update_drive_readout(self):
         """Show the target drive's type and capacity (psutil-backed, optional)."""
         if not self._selected_folder:
-            self._drive_lbl.clear()
+            self._drive_lbl.setText("")
             self._drive_lbl.setVisible(False)
             return
         from app.services import drives
@@ -1163,6 +1186,7 @@ class AnalyzeScreen(QWidget):
         """Pause while duplicates are compared, and a Stop that ends it."""
         busy = bool(self.duplicate_activity()) and not self._dup_worker.is_off
         self._btn_pause.setVisible(busy)
+        self._fit_header()
         if not busy:
             return
         worker = self._dup_worker
@@ -1439,19 +1463,7 @@ class AnalyzeScreen(QWidget):
 
         total_files = self._scan_state.total_count if self._scan_state else 0
 
-        _phase_labels = {
-            "started":          "Detecting applications…",
-            "known_dirs":       "Detecting known directories…",
-            "applications":     "Detecting applications…",
-            "browser_profiles": "Grouping browser profiles…",
-            "cache_folders":    "Grouping cache and temp folders…",
-            "protected_paths":  "Grouping system files…",
-            "content_grouping": "Grouping media folders…",
-            "grouping":         "Grouping remaining folders…",
-            "unknown_sweep":    "Sweeping remaining folders…",
-            "complete":         "Grouping complete",
-        }
-        stage_text = _phase_labels.get(phase, "Grouping storage…")
+        stage_text = tr(_GROUPING_STAGES.get(phase, "Grouping storage…"))
 
         if phase == "complete":
             self._grouping_complete = True
@@ -2250,10 +2262,11 @@ class AnalyzeScreen(QWidget):
             self._selected_pf_row = -1
         for i, (cat, info) in enumerate(cats):
             set_row(self._pf_table, i, [
-                cat,
+                tr(cat),
                 f"{info['count']:,}",
                 _format_size(info["size_bytes"]),
             ], align_right=[1, 2])
+            self._pf_table.item(i, 0).setData(Qt.UserRole, cat)
         self._refresh_partial_table_row_styles()
 
     def _on_category_row_clicked(self, row, col):
@@ -2266,7 +2279,7 @@ class AnalyzeScreen(QWidget):
         self._refresh_partial_table_row_styles()
         cat_item = self._pf_table.item(row, 0)
         if cat_item:
-            self.category_clicked.emit(cat_item.text())
+            self.category_clicked.emit(cat_item.data(Qt.UserRole) or cat_item.text())
 
     # ─── Resume ──────────────────────────────────────────────
 

@@ -32,7 +32,7 @@ def test_german_home_cleanup_and_analysis_use_product_terms():
         assert tr("FINDINGS") == "ERGEBNISSE"
         assert tr("Start scan") == "Analyse starten"
         assert tr("Stopped") == "Gestoppt"
-        assert tr("Images") == "Images"
+        assert tr("Images") == "Bilder"
     finally:
         set_language(previous)
 

@@ -1,4 +1,4 @@
-; Inno Setup script for Podbye — https://jrsoftware.org/isinfo.php
+﻿; Inno Setup script for Podbye — https://jrsoftware.org/isinfo.php
 ;
 ; Build the app first, then compile this, handing it the version that
 ; app/version.py holds (PowerShell, from the repository root):
@@ -106,11 +106,39 @@ MinVersion=10.0.17763
 ; i18n.LANGUAGES). An installer that speaks fewer languages than the
 ; program it installs greets someone in English and then switches on them.
 Name: "english";   MessagesFile: "compiler:Default.isl"
-Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl"
-Name: "german";    MessagesFile: "compiler:Languages\German.isl"
-Name: "spanish";   MessagesFile: "compiler:Languages\Spanish.isl"
-Name: "french";    MessagesFile: "compiler:Languages\French.isl"
-Name: "polish";    MessagesFile: "compiler:Languages\Polish.isl"
+Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl"; InfoBeforeFile: "Readme-before-install.uk.txt"
+Name: "german";    MessagesFile: "compiler:Languages\German.isl"; InfoBeforeFile: "Readme-before-install.de.txt"
+Name: "spanish";   MessagesFile: "compiler:Languages\Spanish.isl"; InfoBeforeFile: "Readme-before-install.es.txt"
+Name: "french";    MessagesFile: "compiler:Languages\French.isl"; InfoBeforeFile: "Readme-before-install.fr.txt"
+Name: "polish";    MessagesFile: "compiler:Languages\Polish.isl"; InfoBeforeFile: "Readme-before-install.pl.txt"
+
+[CustomMessages]
+; Podbye's own texts. This file starts with a UTF-8 mark so that Inno Setup reads
+; them as Unicode.
+english.LicenseShortcut=License
+english.NoticesShortcut=Third-party notices
+english.DeleteData=Also delete Podbye's saved scan results and settings?
+english.KeepData=Choose No to keep them for a future reinstall.
+ukrainian.LicenseShortcut=Ліцензія
+ukrainian.NoticesShortcut=Ліцензії сторонніх компонентів
+ukrainian.DeleteData=Видалити також збережені результати сканувань і налаштування Podbye?
+ukrainian.KeepData=Виберіть «Ні», щоб залишити їх на випадок повторного встановлення.
+german.LicenseShortcut=Lizenz
+german.NoticesShortcut=Hinweise zu Drittanbietern
+german.DeleteData=Auch die gespeicherten Scanergebnisse und Einstellungen von Podbye löschen?
+german.KeepData=Wählen Sie „Nein“, um sie für eine spätere Neuinstallation zu behalten.
+spanish.LicenseShortcut=Licencia
+spanish.NoticesShortcut=Avisos de terceros
+spanish.DeleteData=¿Eliminar también los resultados de análisis y los ajustes guardados de Podbye?
+spanish.KeepData=Elige «No» para conservarlos por si vuelves a instalarlo.
+french.LicenseShortcut=Licence
+french.NoticesShortcut=Mentions des composants tiers
+french.DeleteData=Supprimer aussi les résultats d’analyse et les réglages enregistrés de Podbye ?
+french.KeepData=Choisissez « Non » pour les conserver en vue d’une réinstallation.
+polish.LicenseShortcut=Licencja
+polish.NoticesShortcut=Informacje o składnikach innych firm
+polish.DeleteData=Usunąć także zapisane wyniki skanowania i ustawienia Podbye?
+polish.KeepData=Wybierz „Nie”, aby zachować je na wypadek ponownej instalacji.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -201,6 +229,10 @@ Type: files; Name: "{app}\_internal\PySide6\plugins\platforms\qoffscreen.dll"
 Type: files; Name: "{app}\_internal\PySide6\plugins\tls\qcertonlybackend.dll"
 Type: files; Name: "{app}\_internal\PySide6\plugins\tls\qopensslbackend.dll"
 Type: files; Name: "{app}\_internal\PySide6\plugins\tls\qschannelbackend.dll"
+; Shortcuts that have a translated name now. Without this an upgrade would leave
+; the English one beside it.
+Type: files; Name: "{group}\License.lnk"
+Type: files; Name: "{group}\Third-party notices.lnk"
 ; The plugin folders those files leave empty. dirifempty removes a folder
 ; only when nothing is left in it.
 Type: dirifempty; Name: "{app}\_internal\PySide6\plugins\generic"
@@ -216,8 +248,8 @@ Type: dirifempty; Name: "{app}\_internal\PySide6\plugins\tls"
 ; no icon. The other three entries open a document or the uninstaller, so they
 ; are not this application and must not claim its identity.
 Name: "{group}\{#AppName}";                 Filename: "{app}\{#AppExeName}"; AppUserModelID: "{#AppUserModelID}"
-Name: "{group}\License";                    Filename: "{app}\_internal\LICENSE"
-Name: "{group}\Third-party notices";        Filename: "{app}\_internal\THIRD-PARTY-NOTICES.md"
+Name: "{group}\{cm:LicenseShortcut}";         Filename: "{app}\_internal\LICENSE"
+Name: "{group}\{cm:NoticesShortcut}";         Filename: "{app}\_internal\THIRD-PARTY-NOTICES.md"
 Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}";           Filename: "{app}\{#AppExeName}"; Tasks: desktopicon; AppUserModelID: "{#AppUserModelID}"
 
@@ -249,9 +281,9 @@ begin
     // MB_DEFBUTTON2 makes No the default for the interactive case as well,
     // so leaning on Enter keeps the data rather than removing it.
     if DirExists(DataDir) and (not UninstallSilent) then
-      if MsgBox('Also delete Podbye''s saved scan results and settings?' + #13#10 + #13#10 +
+      if MsgBox(CustomMessage('DeleteData') + #13#10 + #13#10 +
                 DataDir + #13#10 + #13#10 +
-                'Choose No to keep them for a future reinstall.',
+                CustomMessage('KeepData'),
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(DataDir, True, True, True);
   end;

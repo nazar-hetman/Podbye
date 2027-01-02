@@ -324,3 +324,17 @@ def test_gui_cancellation_during_first_item_keeps_next_item(qapp, tmp_path, monk
     assert record["outcomes"]["unattempted"] == [str(second)]
     assert "1 not attempted" in dialog._warning.text()
     dialog.close()
+
+
+def test_a_file_with_another_name_frees_nothing(tmp_path, monkeypatch):
+    """Its space comes back only when the last name is gone."""
+    file, other = tmp_path / "one.bin", tmp_path / "other.bin"
+    file.write_bytes(b"fixture")
+    os.link(file, other)
+    receipt = refuse([file], monkeypatch)
+    candidate = receipt.permanent_candidates[str(file)]
+    assert (candidate.estimated_bytes, candidate.linked) == (0, 1)
+    result = run(engine.CleanupWorker.for_permanent_retry(receipt.permanent_candidates))
+    assert result.succeeded == [str(file)] and not file.exists()
+    assert other.read_bytes() == b"fixture"
+    assert result.total_bytes_freed == 0

@@ -24,6 +24,7 @@ from app.widgets.controls import ElidedLabel, TacticalCheckBox
 from app.models.finding import _format_size
 from app.models.deletion_scope import deletion_scope_bytes, files_listed_apart
 from app.models.duplicate_copies import inspection_only
+from app.models.stored_text import shown_name
 from app.models.risk import (
     is_protected, normalize_risk, risk_fg as _risk_fg, risk_sort_index,
 )
@@ -34,6 +35,7 @@ from app.services.cleanup_engine import (
     count_verification_failures)
 from app.services.folder_look import Seen
 from app.services.keep_list import is_kept
+from app.services.recycle_bin import quiet_edit_note
 from app.services.cleanup_result_classifier import assess_cleanup_counts, listed_apart_text
 
 
@@ -1067,6 +1069,8 @@ class CleanupConfirmDialog(QDialog):
                 "If another program replaces a file during cleanup, Windows may "
                 "recycle the replacement instead. Check the Recycle Bin before "
                 "emptying it.")).strip())
+            if note := quiet_edit_note(f.path for group in capture.files.values() for f in group):
+                self._scope_lbl.setText(self._scope_lbl.text() + "\n" + note)
         self._scope_lbl.setVisible(bool(self._scope_lbl.text()))
         if self._nothing_fits:
             # The auto-confirm route dressed the dialog as progress.
@@ -1105,7 +1109,7 @@ class CleanupConfirmDialog(QDialog):
             self._way_on = [roomy]
             self._btn_fit.show()
             note = tr("Some files in {name} fit on their own. Choose which ones to move; "
-                      "everything else stays.", name=self._items[roomy].get("name") or
+                      "everything else stays.", name=shown_name(self._items[roomy]) or
                       os.path.basename(self._items[roomy]["path"]))
         elif self._scan_state is not None:
             self._way_on = only_permanent_now(self._items, forecast)

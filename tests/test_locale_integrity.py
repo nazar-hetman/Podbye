@@ -6,6 +6,7 @@ reverts that one string to English, which is exactly the kind of defect that
 survives to release. Check the files instead.
 """
 import json
+import re
 import string
 
 import pytest
@@ -48,7 +49,7 @@ def test_translations_keep_every_placeholder(path):
             problems.append(f"source key does not parse: {key!r}")
         elif got is None:
             problems.append(f"translation does not parse: {value!r}")
-        elif want != got:
+        elif want != got and not (key.endswith(".__one") and want - got <= {"n", "count"}):
             problems.append(
                 f"{key!r}\n      expects {sorted(want)}, translation has {sorted(got)}"
             )
@@ -58,13 +59,47 @@ def test_translations_keep_every_placeholder(path):
 
 @pytest.mark.parametrize("path", _locale_files())
 def test_every_singular_form_belongs_to_a_template(path):
-    """tr_count() looks up the template's own key plus ".__one". A singular
+    """tr() looks up the template's own key plus ".__one" or ".__few". A form
     filed under any other key is never used: Spanish wrote "Hay 1 elementos"
     because its entry dropped the template's closing full stop."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    orphans = [k for k in data
-               if k.endswith(".__one") and k[:-len(".__one")] not in data]
-    assert not orphans, f"{path.name}: singular forms with no template: {orphans}"
+    forms = [k.rpartition(".__") for k in data if ".__" in k]
+    orphans = [key for key, _, form in forms
+               if key not in data or form not in ("one", "few")]
+    assert not orphans, f"{path.name}: forms with no template: {orphans}"
+    if path.stem not in ("uk", "pl"):
+        assert not [key for key, _, form in forms if form == "few"]
+
+
+@pytest.mark.parametrize("code", ["uk", "pl"])
+def test_a_number_before_a_word_has_both_slavic_forms(code):
+    """One form without the other is how "2 категорій" got on the screen."""
+    data = json.loads((_locales_dir() / f"{code}.json").read_text(encoding="utf-8"))
+    used = _tr_keys()
+    one = {k.removesuffix(".__one") for k in data if k.endswith(".__one")} & used
+    few = {k.removesuffix(".__few") for k in data if k.endswith(".__few")} & used
+    # Left out: a word that is the same after 2 and after 5.
+    same = {k for k in one - few if _word_after_the_number(data[k]) not in _CHANGES[code]}
+    assert one - few == same, sorted(one - few - same)
+    missing = sorted(k for k in used if k not in few
+                     and _word_after_the_number(data.get(k, "")) in _CHANGES[code])
+    assert not missing, missing
+
+
+# Words that are right after 5 and wrong after 2.
+_CHANGES = {
+    "uk": {"елементів", "файлів", "тек", "категорій", "операцій", "сесій", "копій",
+           "однакових", "груп", "записів", "моделей", "знахідок", "проєктів",
+           "параметрів", "частин", "програм", "типів"},
+    "pl": {"elementów", "plików", "folderów", "kategorii", "operacji", "sesji",
+           "kopii", "grup", "wpisów", "modeli", "projektów", "parametrów",
+           "części", "programów", "typów", "kolejnych"},
+}
+
+
+def _word_after_the_number(text: str) -> str:
+    found = re.search(r"\{(?:n|count|moved|files|n_cats)(?::,)?\} ([^\W\d_]+)", text)
+    return found[1] if found else ""
 
 
 @pytest.mark.parametrize("path", _locale_files())
@@ -99,19 +134,27 @@ def test_shipped_languages_are_substantially_complete():
         )
 
 
-@pytest.mark.parametrize("locale", ["uk", "fr"])
-def test_locales_keep_the_canonical_podbye_categories_in_english(locale):
-    """Category labels are shared taxonomy identifiers, not translated UI copy."""
-    data = json.loads((_locales_dir() / f"{locale}.json").read_text(encoding="utf-8"))
-    categories = {
-        "Images", "Dev Artifacts", "AI / ML", "Applications", "Unknown",
-        "Downloads", "System", "Application Data", "Databases", "Cache & Temp",
-        "Browser Data", "System Logs", "Archives", "Installers", "Desktop",
-        "Documents", "Media",
-    }
-    assert {key: data.get(key) for key in categories} == {
-        key: key for key in categories
-    }
+CATEGORIES = (
+    "Images", "Dev Artifacts", "AI / ML", "Applications", "Unknown",
+    "Downloads", "System", "Application Data", "Databases", "Cache & Temp",
+    "Browser Data", "System Logs", "Archives", "Installers", "Desktop",
+    "Documents", "Media",
+)
+
+
+@pytest.mark.parametrize("path", _locale_files())
+def test_the_category_names_are_translated(path):
+    """A scan stores them in English; the screens show them in the reader's language."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    names = [data.get(name) for name in CATEGORIES]
+    assert all(names)
+    assert len(set(names)) == len(names), "two categories share one name"
+    # "System", "Downloads" and a few more are the same word in some languages.
+    same = [name for name in CATEGORIES if data[name] == name]
+    assert len(same) <= 4, same
+    named_in_english = [key for key, text in data.items()
+                        if "Dev Artifacts" in text and key != "Dev Artifacts"]
+    assert not named_in_english
 
 
 def test_ukrainian_findings_names_the_persistent_cleanup_exclusion():

@@ -163,7 +163,9 @@ def test_upgrade_cleanup_names_only_files_inside_the_program_folder():
         assert m, f"unexpected [InstallDelete] entry: {entry}"
         kind, name = m.groups()
         assert kind in {"files", "dirifempty"}, entry
-        assert name.startswith("{app}\\_internal\\"), entry
+        # Two Start menu shortcuts have translated names since 1.0.
+        assert name.startswith("{app}\\_internal\\") or name in {
+            "{group}\\License.lnk", "{group}\\Third-party notices.lnk"}, entry
         assert not set(name) & set("*?"), f"no wildcards: {entry}"
         assert ".." not in name and "userappdata" not in name.lower(), entry
 
@@ -488,3 +490,25 @@ def test_podbye_uses_qt_network_only_for_a_same_user_local_pipe():
     for name in ("QNetworkAccessManager", "QTcpSocket", "QUdpSocket", "QSslSocket",
                  "QHostInfo", "QNetworkInformation", "QDnsLookup", "QTcpServer"):
         assert name not in text
+
+
+def test_every_installer_language_has_podbyes_own_texts():
+    """Inno Setup translates its own pages; these four and the page shown before
+    installing are Podbye's."""
+    script = (ROOT / "installer" / "Podbye.iss").read_bytes()
+    assert script.startswith(b"\xef\xbb\xbf"), "Inno Setup reads it as ANSI without the mark"
+    text = script.decode("utf-8-sig")
+    languages = re.findall(r'^Name: "(\w+)"; +MessagesFile:', text, re.M)
+    assert len(languages) == 6
+    for language in languages:
+        for message in ("LicenseShortcut", "NoticesShortcut", "DeleteData", "KeepData"):
+            assert re.search(rf"^{language}\.{message}=\S", text, re.M), (language, message)
+    shown = re.findall(r'InfoBeforeFile: "([^"]+)"', text)
+    assert len(shown) == 5
+    english = (ROOT / "installer" / "Readme-before-install.txt").read_text(encoding="utf-8")
+    for name in shown:
+        raw = (ROOT / "installer" / name).read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf"), name
+        translated = raw.decode("utf-8-sig")
+        for fact in ("https://github.com/nazar-hetman/Podbye", "_internal/DEPENDENCY-SOURCES.md"):
+            assert fact in english and fact in translated, (name, fact)
